@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -13,10 +13,9 @@
 #pragma once
 #endif
 
-
 #include "togl/rendermechanism.h"
-#include "shaderapi/IShaderDevice.h"
-#include "IHardwareConfigInternal.h"
+#include "shaderapi/ishaderdevice.h"
+#include "ihardwareconfiginternal.h"
 #include "bitmap/imageformat.h"
 #include "materialsystem/imaterialsystem.h"
 #include "hardwareconfig.h"
@@ -40,14 +39,15 @@ class KeyValues;
 //#define USE_REFERENCE_RASTERIZER 1
 
 //-----------------------------------------------------------------------------
-// Uncomment to check for -nulldevice on command line and use D3DDEVTYPE_NULLREF.
+// Hack to force ATI fetch4 usage on DX10 capable ATI parts, intended only 
+// for testing purposes.
 //-----------------------------------------------------------------------------
-#define ENABLE_NULLREF_DEVICE_SUPPORT
+//#define FORCE_ATI_FETCH4 1
 
 //-----------------------------------------------------------------------------
 // The Base implementation of the shader device
 //-----------------------------------------------------------------------------
-class CShaderDeviceMgrBase : public IShaderDeviceMgr
+class CShaderDeviceMgrBase : public CBaseAppSystem< IShaderDeviceMgr >
 {
 public:
 	// constructor, destructor
@@ -63,6 +63,7 @@ public:
 	virtual bool GetRecommendedConfigurationInfo( int nAdapter, int nDXLevel, KeyValues *pCongifuration );
 	virtual void AddModeChangeCallback( ShaderModeChangeCallbackFunc_t func );
 	virtual void RemoveModeChangeCallback( ShaderModeChangeCallbackFunc_t func );
+	virtual bool GetRecommendedVideoConfig( int nAdapter, KeyValues *pConfiguration );
 
 	// Reads in the hardware caps from the dxsupport.cfg file
 	void ReadHardwareCaps( HardwareCaps_t &caps, int nDxLevel );
@@ -99,10 +100,14 @@ private:
 	void LoadHardwareCaps( KeyValues *pGroup, HardwareCaps_t &caps );
 
 	// Gets the recommended configuration associated with a particular dx level
+	bool GetRecommendedVideoConfig( int nAdapter, int nVendorID, int nDeviceID, KeyValues *pConfiguration );
 	bool GetRecommendedConfigurationInfo( int nAdapter, int nDXLevel, int nVendorID, int nDeviceID, KeyValues *pConfiguration );
 
 	// Returns the amount of video memory in bytes for a particular adapter
 	virtual int GetVidMemBytes( int nAdapter ) const = 0;
+
+	// Returns the physical screen desktop resolution
+	virtual void GetDesktopResolution( int *pWidth, int *pHeight, int nAdapter ) const = 0;
 
 	// Looks for override keyvalues in the dxsupport cfg keyvalues
 	KeyValues *FindDXLevelSpecificConfig( KeyValues *pKeyValues, int nDxLevel );

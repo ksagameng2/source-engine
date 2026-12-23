@@ -16,6 +16,7 @@
 #endif
 
 #include <KeyValues.h>
+#include "tier1/exprevaluator.h"
 #include "filesystem.h"
 #include <vstdlib/IKeyValuesSystem.h>
 #include "tier0/icommandline.h"
@@ -597,10 +598,11 @@ const char *KeyValues::ReadToken( CUtlBuffer &buf, bool &wasQuoted, bool &wasCon
 		if ( *c == ']' && bConditionalStart )
 		{
 			wasConditional = true;
+			bConditionalStart = false;
 		}
 
-		// break on whitespace
-		if ( isspace(*c) )
+		// A bracketed expression such as [$WIN32 && !$X360] is one token.
+		if ( isspace(*c) && !bConditionalStart )
 			break;
 
 		if (nCount < (KEYVALUES_TOKEN_SIZE-1) )
@@ -988,6 +990,13 @@ KeyValues *KeyValues::FindKey(intp keySymbol) const
 //-----------------------------------------------------------------------------
 KeyValues *KeyValues::FindKey(const char *keyName, bool bCreate)
 {
+	// Validate NULL == this early out
+	if ( !this )
+	{
+		Assert( !bCreate );
+		return NULL;
+	}
+
 	// return the current key if a NULL subkey is asked for
 	if (!keyName || !keyName[0])
 		return this;
@@ -1167,6 +1176,37 @@ void KeyValues::AddSubkeyUsingKnownLastChild( KeyValues *pSubkey, KeyValues *pLa
 //-----------------------------------------------------------------------------
 // Adds a subkey. Make sure the subkey isn't a child of some other keyvalues
 //-----------------------------------------------------------------------------
+void KeyValues::ElideSubKey( KeyValues *pSubKey )
+{
+	KeyValues **ppPointerToFix = &m_pSub;
+	for ( KeyValues *pKeyIter = m_pSub; pKeyIter != NULL; ppPointerToFix = &pKeyIter->m_pPeer, pKeyIter = pKeyIter->GetNextKey() )
+	{
+		if ( pKeyIter == pSubKey )
+		{
+			if ( pSubKey->m_pSub == NULL )
+			{
+				*ppPointerToFix = pSubKey->m_pPeer;
+				pSubKey->deleteThis();
+			}
+			else
+			{
+				*ppPointerToFix = pSubKey->m_pSub;
+				KeyValues *pChildIter = pSubKey->m_pSub;
+				while ( pChildIter->m_pPeer != NULL )
+				{
+					pChildIter = pChildIter->m_pPeer;
+				}
+				pChildIter->m_pPeer = pSubKey->m_pPeer;
+				pSubKey->m_pSub = NULL;
+				pSubKey->m_pPeer = NULL;
+				pSubKey->deleteThis();
+			}
+			return;
+		}
+	}
+	Assert( 0 );
+}
+
 void KeyValues::AddSubKey( KeyValues *pSubkey )
 {
 	// Make sure the subkey isn't a child of some other keyvalues
@@ -2208,43 +2248,13 @@ bool IsSteamDeck()
 }
 
 //-----------------------------------------------------------------------------
-// Returns whether a keyvalues conditional evaluates to true or false
-// Needs more flexibility with conditionals, checking convars would be nice.
+// Resource files can combine several platform and display flags in one condition.
 //-----------------------------------------------------------------------------
 bool EvaluateConditional( const char *str )
 {
-	if ( !str )
-		return false;
-
-	if ( *str == '[' )
-		str++;
-
-	bool bNot = false; // should we negate this command?
-	if ( *str == '!' )
-		bNot = true;
-
-	if ( Q_stristr( str, "$DECK" ) )
-		return IsSteamDeck() ^ bNot;
-
-	if ( Q_stristr( str, "$X360" ) )
-		return IsX360() ^ bNot;
-
-	if ( Q_stristr( str, "$WIN32" ) )
-		return IsPC() ^ bNot; // hack hack - for now WIN32 really means IsPC
-
-	if ( Q_stristr( str, "$WINDOWS" ) )
-		return IsWindows() ^ bNot;
-
-	if ( Q_stristr( str, "$OSX" ) )
-		return bNot;
-
-	if ( Q_stristr( str, "$LINUX" ) )
-		return ( IsLinux() || IsBSD() || IsOSX() || IsIOS() ) ^ bNot;
-
-	if ( Q_stristr( str, "$POSIX" ) )
-		return IsPosix() ^ bNot;
-
-	return false;
+	CExpressionEvaluator evaluator;
+	bool result = false;
+	return evaluator.Evaluate( result, str ) && result;
 }
 
 
@@ -3244,3 +3254,114 @@ bool CKeyValuesDumpContextAsDevMsg::KvWriteText( char const *szText )
 	}
 	return true;
 }
+
+static char const * ParseStringToken( char const *szStringVal, char const **ppEndOfParse )
+{
+	// Eat whitespace
+	while ( V_isspace( *szStringVal ) )
+		++ szStringVal;
+
+	char const *pszResult = szStringVal;
+
+	while ( *szStringVal && !V_isspace( *szStringVal ) )
+		++ szStringVal;
+
+	if ( ppEndOfParse )
+	{
+		*ppEndOfParse = szStringVal;
+	}
+
+	return pszResult;
+}
+
+KeyValues * KeyValues::FromString( char const *szName, char const *szStringVal, char const **ppEndOfParse )
+{
+	if ( !szName )
+		szName = "";
+
+	if ( !szStringVal )
+		szStringVal = "";
+
+	KeyValues *kv = new KeyValues( szName );
+	if ( !kv )
+		return NULL;
+
+	char chName[256] = {0};
+	char chValue[256] = {0};
+
+	for ( ; ; )
+	{
+		char const *szEnd;
+
+		char const *szVarValue = NULL;
+		char const *szVarName = ParseStringToken( szStringVal, &szEnd );
+		if ( !*szVarName )
+			break;
+		if ( *szVarName == '}' )
+		{
+			szStringVal = szVarName + 1;
+			break;
+		}
+		Q_strncpy( chName, szVarName, MIN( sizeof( chName ), szEnd - szVarName + 1 ) );
+		szVarName = chName;
+		szStringVal = szEnd;
+
+		if ( *szVarName == '{' )
+		{
+			szVarName = "";
+			goto do_sub_key;
+		}
+
+		szVarValue = ParseStringToken( szStringVal, &szEnd );
+		if ( *szVarValue == '}' )
+		{
+			szStringVal = szVarValue + 1;
+			kv->SetString( szVarName, "" );
+			break;
+		}
+		Q_strncpy( chValue, szVarValue, MIN( sizeof( chValue ), szEnd - szVarValue + 1 ) );
+		szVarValue = chValue;
+		szStringVal = szEnd;
+
+		if ( *szVarValue == '{' )
+		{
+			goto do_sub_key;
+		}
+
+		// Try to recognize some known types
+		if ( char const *szInt = StringAfterPrefix( szVarValue, "#int#" ) )
+		{
+			kv->SetInt( szVarName, atoi( szInt ) );
+		}
+		else if ( !Q_stricmp( szVarValue, "#empty#" ) )
+		{
+			kv->SetString( szVarName, "" );
+		}
+		else
+		{
+			kv->SetString( szVarName, szVarValue );
+		}
+		continue;
+
+do_sub_key:
+		{
+			KeyValues *pSubKey = KeyValues::FromString( szVarName, szStringVal, &szEnd );
+			if ( pSubKey )
+			{
+				kv->AddSubKey( pSubKey );
+			}
+			szStringVal = szEnd;
+			continue;
+		}
+	}
+
+	if ( ppEndOfParse )
+	{
+		*ppEndOfParse = szStringVal;
+	}
+
+	return kv;
+}
+
+
+

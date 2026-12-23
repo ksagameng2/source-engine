@@ -1,11 +1,11 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Implements the big scary boom-boom machine Antlions fear.
 //
 //=============================================================================//
 
 #include "cbase.h"
-#include "EnvMessage.h"
+#include "envmessage.h"
 #include "fmtstr.h"
 #include "vguiscreen.h"
 #include "filesystem.h"
@@ -26,13 +26,15 @@ public:
 	DECLARE_SERVERCLASS();
 
 	virtual ~CNeurotoxinCountdown();
+	
+	virtual void Spawn();
+	void Think();
 
 	virtual bool KeyValue( const char *szKeyName, const char *szValue );
 
 	virtual int  UpdateTransmitState();
 	virtual void SetTransmit( CCheckTransmitInfo *pInfo, bool bAlways );
 
-	virtual void Spawn( void );
 	virtual void Precache( void );
 	virtual void OnRestore( void );
 
@@ -55,9 +57,11 @@ private:
 private:
 
 	CNetworkVar( bool, m_bEnabled );
+	CNetworkVar( float, m_flCountdownTime );
 
 	int		m_iScreenWidth;
 	int		m_iScreenHeight;
+
 
 	typedef CHandle<CVGuiScreen>	ScreenHandle_t;
 	CUtlVector<ScreenHandle_t>	m_hScreens;
@@ -74,16 +78,22 @@ BEGIN_DATADESC( CNeurotoxinCountdown )
 
 	DEFINE_KEYFIELD( m_iScreenWidth, FIELD_INTEGER, "width" ),
 	DEFINE_KEYFIELD( m_iScreenHeight, FIELD_INTEGER, "height" ),
+	DEFINE_KEYFIELD( m_flCountdownTime, FIELD_FLOAT, "countdown" ),
 
 	//DEFINE_UTLVECTOR( m_hScreens, FIELD_EHANDLE ),
-
+	DEFINE_THINKFUNC( Think ),
 	DEFINE_INPUTFUNC( FIELD_VOID, "Disable", InputDisable ),
 	DEFINE_INPUTFUNC( FIELD_VOID, "Enable", InputEnable ),
+
+	DEFINE_THINKFUNC( Think ),
 
 END_DATADESC()
 
 IMPLEMENT_SERVERCLASS_ST( CNeurotoxinCountdown, DT_NeurotoxinCountdown )
+
+	SendPropFloat( SENDINFO(m_flCountdownTime) ),
 	SendPropBool( SENDINFO(m_bEnabled) ),
+
 END_SEND_TABLE()
 
 
@@ -96,6 +106,16 @@ CNeurotoxinCountdown::~CNeurotoxinCountdown()
 		DestroyVGuiScreen( m_hScreens[i].Get() );
 	}
 	m_hScreens.RemoveAll();
+}
+
+void CNeurotoxinCountdown::Think()
+{
+	if( m_bEnabled )
+	{
+		m_flCountdownTime -= gpGlobals->frametime;
+	}
+
+	SetNextThink( gpGlobals->curtime );
 }
 
 //-----------------------------------------------------------------------------
@@ -167,6 +187,9 @@ void CNeurotoxinCountdown::Spawn( void )
 	SpawnControlPanels();
 
 	ScreenVisible( m_bEnabled );
+
+	SetThink( &CNeurotoxinCountdown::Think );
+	SetNextThink( gpGlobals->curtime );
 }
 
 void CNeurotoxinCountdown::Precache( void )

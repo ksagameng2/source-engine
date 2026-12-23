@@ -1,3 +1,8 @@
+// ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
+// $PERPARTICLEOUTLINE && ( $ORIENTATION == 3 )
+// $DUALSEQUENCE && ( $PERPARTICLEOUTLINE || ( $ORIENTATION == 3 ) )
+// $HARDWAREFOGBLEND && !SPRITECARDVERTEXFOG
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
 #include "shaderlib/cshader.h"
 class spritecard_vs20_Static_Index
 {
@@ -17,6 +22,7 @@ public:
 	}
 	void SetZOOM_ANIMATE_SEQ2( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nZOOM_ANIMATE_SEQ2 = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bZOOM_ANIMATE_SEQ2 = true;
@@ -38,9 +44,32 @@ public:
 	}
 	void SetDUALSEQUENCE( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nDUALSEQUENCE = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bDUALSEQUENCE = true;
+#endif
+	}
+private:
+	int m_nADDBASETEXTURE2;
+#ifdef _DEBUG
+	bool m_bADDBASETEXTURE2;
+#endif
+public:
+	void SetADDBASETEXTURE2( int i )
+	{
+		Assert( i >= 0 && i <= 1 );
+		m_nADDBASETEXTURE2 = i;
+#ifdef _DEBUG
+		m_bADDBASETEXTURE2 = true;
+#endif
+	}
+	void SetADDBASETEXTURE2( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nADDBASETEXTURE2 = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bADDBASETEXTURE2 = true;
 #endif
 	}
 private:
@@ -59,34 +88,169 @@ public:
 	}
 	void SetEXTRACTGREENALPHA( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nEXTRACTGREENALPHA = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bEXTRACTGREENALPHA = true;
 #endif
 	}
 private:
-	int m_nUSE_INSTANCING;
+	int m_nDEPTHBLEND;
 #ifdef _DEBUG
-	bool m_bUSE_INSTANCING;
+	bool m_bDEPTHBLEND;
 #endif
 public:
-	void SetUSE_INSTANCING( int i )
+	void SetDEPTHBLEND( int i )
+	{
+		Assert( i >= 0 && i <= 0 );
+		m_nDEPTHBLEND = i;
+#ifdef _DEBUG
+		m_bDEPTHBLEND = true;
+#endif
+	}
+	void SetDEPTHBLEND( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 0 );
+		m_nDEPTHBLEND = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bDEPTHBLEND = true;
+#endif
+	}
+private:
+	int m_nANIMBLEND_OR_MAXLUMFRAMEBLEND1;
+#ifdef _DEBUG
+	bool m_bANIMBLEND_OR_MAXLUMFRAMEBLEND1;
+#endif
+public:
+	void SetANIMBLEND_OR_MAXLUMFRAMEBLEND1( int i )
 	{
 		Assert( i >= 0 && i <= 1 );
-		m_nUSE_INSTANCING = i;
+		m_nANIMBLEND_OR_MAXLUMFRAMEBLEND1 = i;
 #ifdef _DEBUG
-		m_bUSE_INSTANCING = true;
+		m_bANIMBLEND_OR_MAXLUMFRAMEBLEND1 = true;
 #endif
 	}
-	void SetUSE_INSTANCING( bool i )
+	void SetANIMBLEND_OR_MAXLUMFRAMEBLEND1( bool i )
 	{
-		m_nUSE_INSTANCING = i ? 1 : 0;
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nANIMBLEND_OR_MAXLUMFRAMEBLEND1 = i ? 1 : 0;
 #ifdef _DEBUG
-		m_bUSE_INSTANCING = true;
+		m_bANIMBLEND_OR_MAXLUMFRAMEBLEND1 = true;
+#endif
+	}
+private:
+	int m_nCROP;
+#ifdef _DEBUG
+	bool m_bCROP;
+#endif
+public:
+	void SetCROP( int i )
+	{
+		Assert( i >= 0 && i <= 1 );
+		m_nCROP = i;
+#ifdef _DEBUG
+		m_bCROP = true;
+#endif
+	}
+	void SetCROP( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nCROP = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bCROP = true;
+#endif
+	}
+private:
+	int m_nPACKED_INTERPOLATOR;
+#ifdef _DEBUG
+	bool m_bPACKED_INTERPOLATOR;
+#endif
+public:
+	void SetPACKED_INTERPOLATOR( int i )
+	{
+		Assert( i >= 0 && i <= 1 );
+		m_nPACKED_INTERPOLATOR = i;
+#ifdef _DEBUG
+		m_bPACKED_INTERPOLATOR = true;
+#endif
+	}
+	void SetPACKED_INTERPOLATOR( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nPACKED_INTERPOLATOR = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bPACKED_INTERPOLATOR = true;
+#endif
+	}
+private:
+	int m_nSPRITECARDVERTEXFOG;
+#ifdef _DEBUG
+	bool m_bSPRITECARDVERTEXFOG;
+#endif
+public:
+	void SetSPRITECARDVERTEXFOG( int i )
+	{
+		Assert( i >= 0 && i <= 1 );
+		m_nSPRITECARDVERTEXFOG = i;
+#ifdef _DEBUG
+		m_bSPRITECARDVERTEXFOG = true;
+#endif
+	}
+	void SetSPRITECARDVERTEXFOG( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nSPRITECARDVERTEXFOG = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bSPRITECARDVERTEXFOG = true;
+#endif
+	}
+private:
+	int m_nHARDWAREFOGBLEND;
+#ifdef _DEBUG
+	bool m_bHARDWAREFOGBLEND;
+#endif
+public:
+	void SetHARDWAREFOGBLEND( int i )
+	{
+		Assert( i >= 0 && i <= 1 );
+		m_nHARDWAREFOGBLEND = i;
+#ifdef _DEBUG
+		m_bHARDWAREFOGBLEND = true;
+#endif
+	}
+	void SetHARDWAREFOGBLEND( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nHARDWAREFOGBLEND = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bHARDWAREFOGBLEND = true;
+#endif
+	}
+private:
+	int m_nPERPARTICLEOUTLINE;
+#ifdef _DEBUG
+	bool m_bPERPARTICLEOUTLINE;
+#endif
+public:
+	void SetPERPARTICLEOUTLINE( int i )
+	{
+		Assert( i >= 0 && i <= 1 );
+		m_nPERPARTICLEOUTLINE = i;
+#ifdef _DEBUG
+		m_bPERPARTICLEOUTLINE = true;
+#endif
+	}
+	void SetPERPARTICLEOUTLINE( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nPERPARTICLEOUTLINE = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bPERPARTICLEOUTLINE = true;
 #endif
 	}
 public:
-	spritecard_vs20_Static_Index( )
+	// CONSTRUCTOR
+	spritecard_vs20_Static_Index( IShaderShadow *pShaderShadow, IMaterialVar **params )
 	{
 #ifdef _DEBUG
 		m_bZOOM_ANIMATE_SEQ2 = false;
@@ -97,26 +261,54 @@ public:
 #endif // _DEBUG
 		m_nDUALSEQUENCE = 0;
 #ifdef _DEBUG
+		m_bADDBASETEXTURE2 = false;
+#endif // _DEBUG
+		m_nADDBASETEXTURE2 = 0;
+#ifdef _DEBUG
 		m_bEXTRACTGREENALPHA = false;
 #endif // _DEBUG
 		m_nEXTRACTGREENALPHA = 0;
 #ifdef _DEBUG
-		m_bUSE_INSTANCING = false;
+		m_bDEPTHBLEND = false;
 #endif // _DEBUG
-		m_nUSE_INSTANCING = 0;
+		m_nDEPTHBLEND = 0;
+#ifdef _DEBUG
+		m_bANIMBLEND_OR_MAXLUMFRAMEBLEND1 = false;
+#endif // _DEBUG
+		m_nANIMBLEND_OR_MAXLUMFRAMEBLEND1 = 0;
+#ifdef _DEBUG
+		m_bCROP = false;
+#endif // _DEBUG
+		m_nCROP = 0;
+#ifdef _DEBUG
+		m_bPACKED_INTERPOLATOR = false;
+#endif // _DEBUG
+		m_nPACKED_INTERPOLATOR = 0;
+#ifdef _DEBUG
+		m_bSPRITECARDVERTEXFOG = false;
+#endif // _DEBUG
+		m_nSPRITECARDVERTEXFOG = 0;
+#ifdef _DEBUG
+		m_bHARDWAREFOGBLEND = false;
+#endif // _DEBUG
+		m_nHARDWAREFOGBLEND = 0;
+#ifdef _DEBUG
+		m_bPERPARTICLEOUTLINE = false;
+#endif // _DEBUG
+		m_nPERPARTICLEOUTLINE = 0;
 	}
 	int GetIndex()
 	{
 		// Asserts to make sure that we aren't using any skipped combinations.
 		// Asserts to make sure that we are setting all of the combination vars.
 #ifdef _DEBUG
-		bool bAllStaticVarsDefined = m_bZOOM_ANIMATE_SEQ2 && m_bDUALSEQUENCE && m_bEXTRACTGREENALPHA && m_bUSE_INSTANCING;
+		bool bAllStaticVarsDefined = m_bZOOM_ANIMATE_SEQ2 && m_bDUALSEQUENCE && m_bADDBASETEXTURE2 && m_bEXTRACTGREENALPHA && m_bDEPTHBLEND && m_bANIMBLEND_OR_MAXLUMFRAMEBLEND1 && m_bCROP && m_bPACKED_INTERPOLATOR && m_bSPRITECARDVERTEXFOG && m_bHARDWAREFOGBLEND && m_bPERPARTICLEOUTLINE;
 		Assert( bAllStaticVarsDefined );
 #endif // _DEBUG
-		return ( 3 * m_nZOOM_ANIMATE_SEQ2 ) + ( 6 * m_nDUALSEQUENCE ) + ( 12 * m_nEXTRACTGREENALPHA ) + ( 24 * m_nUSE_INSTANCING ) + 0;
+		return ( 4 * m_nZOOM_ANIMATE_SEQ2 ) + ( 8 * m_nDUALSEQUENCE ) + ( 16 * m_nADDBASETEXTURE2 ) + ( 32 * m_nEXTRACTGREENALPHA ) + ( 64 * m_nDEPTHBLEND ) + ( 64 * m_nANIMBLEND_OR_MAXLUMFRAMEBLEND1 ) + ( 128 * m_nCROP ) + ( 256 * m_nPACKED_INTERPOLATOR ) + ( 512 * m_nSPRITECARDVERTEXFOG ) + ( 1024 * m_nHARDWAREFOGBLEND ) + ( 2048 * m_nPERPARTICLEOUTLINE ) + 0;
 	}
 };
-#define shaderStaticTest_spritecard_vs20 vsh_forgot_to_set_static_ZOOM_ANIMATE_SEQ2 + vsh_forgot_to_set_static_DUALSEQUENCE + vsh_forgot_to_set_static_EXTRACTGREENALPHA + vsh_forgot_to_set_static_USE_INSTANCING + 0
+#define shaderStaticTest_spritecard_vs20 vsh_forgot_to_set_static_ZOOM_ANIMATE_SEQ2 + vsh_forgot_to_set_static_DUALSEQUENCE + vsh_forgot_to_set_static_ADDBASETEXTURE2 + vsh_forgot_to_set_static_EXTRACTGREENALPHA + vsh_forgot_to_set_static_DEPTHBLEND + vsh_forgot_to_set_static_ANIMBLEND_OR_MAXLUMFRAMEBLEND1 + vsh_forgot_to_set_static_CROP + vsh_forgot_to_set_static_PACKED_INTERPOLATOR + vsh_forgot_to_set_static_SPRITECARDVERTEXFOG + vsh_forgot_to_set_static_HARDWAREFOGBLEND + vsh_forgot_to_set_static_PERPARTICLEOUTLINE + 0
 class spritecard_vs20_Dynamic_Index
 {
 private:
@@ -127,7 +319,7 @@ private:
 public:
 	void SetORIENTATION( int i )
 	{
-		Assert( i >= 0 && i <= 2 );
+		Assert( i >= 0 && i <= 3 );
 		m_nORIENTATION = i;
 #ifdef _DEBUG
 		m_bORIENTATION = true;
@@ -135,13 +327,15 @@ public:
 	}
 	void SetORIENTATION( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 3 );
 		m_nORIENTATION = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bORIENTATION = true;
 #endif
 	}
 public:
-	spritecard_vs20_Dynamic_Index()
+	// CONSTRUCTOR
+	spritecard_vs20_Dynamic_Index( IShaderDynamicAPI *pShaderAPI )
 	{
 #ifdef _DEBUG
 		m_bORIENTATION = false;
@@ -160,3 +354,38 @@ public:
 	}
 };
 #define shaderDynamicTest_spritecard_vs20 vsh_forgot_to_set_dynamic_ORIENTATION + 0
+
+static const ShaderComboInformation_t s_DynamicComboArray_spritecard_vs20[1] = 
+{
+	{ "ORIENTATION", 0, 3 },
+};
+
+static const ShaderComboInformation_t s_StaticComboArray_spritecard_vs20[11] = 
+{
+	{ "ZOOM_ANIMATE_SEQ2", 0, 1 },
+	{ "DUALSEQUENCE", 0, 1 },
+	{ "ADDBASETEXTURE2", 0, 1 },
+	{ "EXTRACTGREENALPHA", 0, 1 },
+	{ "DEPTHBLEND", 0, 0 },
+	{ "ANIMBLEND_OR_MAXLUMFRAMEBLEND1", 0, 1 },
+	{ "CROP", 0, 1 },
+	{ "PACKED_INTERPOLATOR", 0, 1 },
+	{ "SPRITECARDVERTEXFOG", 0, 1 },
+	{ "HARDWAREFOGBLEND", 0, 1 },
+	{ "PERPARTICLEOUTLINE", 0, 1 },
+};
+static const ShaderComboSemantics_t spritecard_vs20_combos =
+{
+	"spritecard_vs20", s_DynamicComboArray_spritecard_vs20, 1, s_StaticComboArray_spritecard_vs20, 11 
+};
+
+class ConstructMe_spritecard_vs20
+{
+public:
+	ConstructMe_spritecard_vs20()
+	{
+		GetShaderDLL()->AddShaderComboInformation( &spritecard_vs20_combos );
+	}
+};
+
+static ConstructMe_spritecard_vs20 s_ConstructMe_spritecard_vs20;

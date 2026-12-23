@@ -11,6 +11,18 @@
 
 #include "tier0/platform.h"
 
+#if defined(_PS3) || defined(POSIX)
+#define PRI_WS_FOR_WS L"%ls"
+#define PRI_WS_FOR_S "%ls"
+#define PRI_S_FOR_WS L"%s"
+#define PRI_S_FOR_S "%s"
+#else
+#define PRI_WS_FOR_WS L"%s"
+#define PRI_WS_FOR_S "%S"
+#define PRI_S_FOR_WS L"%S"
+#define PRI_S_FOR_S "%s"
+#endif
+
 #include <ctype.h>
 #include <stdarg.h>
 #ifdef _WIN32
@@ -791,6 +803,13 @@ inline void V_wcscat( INOUT_Z_CAP(cchDest) wchar_t *dest, const wchar_t *src, in
 	V_wcsncat( dest, src, cchDest, COPY_ALL_CHARACTERS );
 }
 
+// Convert from a string to an array of integers.
+void V_StringToIntArray( int *pVector, int count, const char *pString );
+
+// Convert from a string to a 4 byte color value.
+void V_StringToColor32( color32 *color, const char *pString );
+
+
 // Encode a string for display as HTML -- this only encodes ' " & < >, which are the important ones to encode for 
 // security and ensuring HTML display doesn't break.  Other special chars like the ? sign and so forth will not
 // be encoded
@@ -1225,6 +1244,7 @@ size_t Q_URLDecode( OUT_CAP(nDecodeDestLen) char *pchDecodeDest, int nDecodeDest
 #define Q_normalizeFloatString	V_normalizeFloatString
 #define Q_strncpy				V_strncpy
 #define Q_snprintf				V_snprintf
+#define Q_snwprintf				V_snwprintf
 #define Q_wcsncpy				V_wcsncpy
 #define Q_strncat				V_strncat
 #define Q_strnlwr				V_strnlwr
@@ -1281,5 +1301,15 @@ size_t Q_URLDecode( OUT_CAP(nDecodeDestLen) char *pchDecodeDest, int nDecodeDest
 // Strip white space at the beginning and end of a string
 int V_StrTrim( char *pStr );
 
+
+namespace AsianWordWrap
+{
+	bool CanEndLine( wchar_t wcCandidate );
+	bool CanBeginLine( wchar_t wcCandidate );
+	bool CanBreakRepeated( wchar_t wcCandidate );
+	bool CanBreakAfter( const wchar_t* wsz );
+}
+
+int isbreakablewspace( wchar_t ch );
 
 #endif	// TIER1_STRTOOLS_H

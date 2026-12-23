@@ -1,0 +1,55 @@
+#ifndef _INLCUDED_ASW_WEAPON_PDW_H
+#define _INLCUDED_ASW_WEAPON_PDW_H
+#pragma once
+
+#ifdef CLIENT_DLL
+	#define CASW_Weapon_PDW C_ASW_Weapon_PDW
+	#include "c_asw_weapon_rifle.h"
+#else
+	#include "npc_combine.h"
+	#include "asw_weapon_rifle.h"
+#endif
+
+class CASW_Weapon_PDW : public CASW_Weapon_Rifle
+{
+public:
+	DECLARE_CLASS( CASW_Weapon_PDW, CASW_Weapon_Rifle );
+	DECLARE_NETWORKCLASS();
+	DECLARE_PREDICTABLE();
+
+	CASW_Weapon_PDW();
+	virtual ~CASW_Weapon_PDW();
+	void Precache();
+
+	virtual const float GetAutoAimAmount() { return AUTOAIM_2DEGREES; }	
+	virtual const Vector& GetBulletSpread( void )
+	{
+		static Vector cone = VECTOR_CONE_2DEGREES;
+		return cone;
+	}
+
+	virtual void PrimaryAttack();
+
+	#ifndef CLIENT_DLL
+		DECLARE_DATADESC();
+		virtual void Spawn();
+		virtual void SecondaryAttack();
+
+		virtual float GetMadFiringBias() { return 2.5f; }	// scales the rate at which the mad firing counter goes up when we shoot aliens with this weapon
+
+	#else				
+		virtual void OnMuzzleFlashed();
+		virtual float GetMuzzleFlashScale();
+		virtual bool GetMuzzleFlashRed();
+		virtual bool DisplayClipsDoubled() { return true; }    // dual wielded guns should show ammo doubled up to complete the illusion of holding two guns
+	#endif
+
+	virtual const char* GetUTracerType();
+	virtual int ASW_SelectWeaponActivity(int idealActivity);
+	virtual bool SupportsGroundShooting() { return false; }
+
+	CNetworkVar(bool, m_bBulletMod);	// used to skip ammo consumption on every other shot
+};
+
+
+#endif /* _INLCUDED_ASW_WEAPON_PDW_H */

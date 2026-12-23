@@ -42,9 +42,10 @@ def build(bld):
 		'cmaterialdict.cpp',
 		'cmaterialsystem.cpp',
 		'cmatlightmaps.cpp',
+		'cmatpaintmaps.cpp',
 		'cmatrendercontext.cpp',
 		'cmatqueuedrendercontext.cpp',
-		'ctexturecompositor.cpp',
+		'subdmgr.cpp',
 		'../public/tier0/memoverride.cpp'
 	]
 

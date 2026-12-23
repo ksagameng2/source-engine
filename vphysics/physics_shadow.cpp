@@ -157,6 +157,7 @@ public:
 	void Update( const Vector& position, const Vector& velocity, float secondsToArrival, bool onground, IPhysicsObject *ground );
 	void MaxSpeed( const Vector &velocity );
 	bool IsInContact( void );
+	uint32 GetContactState( uint16 gameFlags ) override;
 	virtual bool WasFrozen() 
 	{ 	
 		IVP_Real_Object *pivp = m_pObject->GetObject();
@@ -707,9 +708,17 @@ void CPlayerController::GetShadowVelocity( Vector *velocity )
 
 bool CPlayerController::IsInContact( void )
 {
+	return ( GetContactState( 0 ) & PLAYER_CONTACT_PHYSICS ) != 0;
+}
+
+uint32 CPlayerController::GetContactState( uint16 gameFlags )
+{
+	uint32 contacts = 0;
+	if ( !m_pObject )
+		return contacts;
 	IVP_Real_Object *pivp = m_pObject->GetObject();
 	if ( !pivp->flags.collision_detection_enabled )
-		return false;
+		return contacts;
 
 	IVP_Synapse_Friction *pfriction = pivp->get_first_friction_synapse();
 	while ( pfriction )
@@ -719,21 +728,19 @@ bool CPlayerController::IsInContact( void )
 		IVP_Real_Object *pobj = GetOppositeSynapseObject( pfriction );
 		if ( pobj->flags.collision_detection_enabled )
 		{
-			// skip if this is a static object
-			if ( !pobj->get_core()->physical_unmoveable && !pobj->get_core()->pinned )
-			{
-				CPhysicsObject *pPhys = static_cast<CPhysicsObject *>(pobj->client_data);
-				// If this is a game-controlled shadow object, then skip it.
-				// otherwise, we're in contact with something physically simulated
-				if ( !pPhys->IsControlledByGame() )
-					return true;
-			}
+			CPhysicsObject *pPhys = static_cast<CPhysicsObject *>(pobj->client_data);
+			if ( pPhys && ( pPhys->GetGameFlags() & gameFlags ) )
+				contacts |= PLAYER_CONTACT_GAMEOBJECT;
+
+			if ( pPhys && !pobj->get_core()->physical_unmoveable && !pobj->get_core()->pinned &&
+				!pPhys->IsControlledByGame() )
+				contacts |= PLAYER_CONTACT_PHYSICS;
 		}
 
 		pfriction = pfriction->get_next();
 	}
 
-	return false;
+	return contacts;
 }
 
 
@@ -760,7 +767,18 @@ void QuaternionDiff( const IVP_U_Quat &p, const IVP_U_Quat &q, IVP_U_Quat &qt )
 
 void QuaternionAxisAngle( const IVP_U_Quat &q, Vector &axis, float &angle )
 {
-	angle = 2 * acos(q.w);
+	double w = q.w;
+	if ( w > 1.0 || w < -1.0 )
+	{
+		static int s_nClampWarns = 0;
+		if ( s_nClampWarns < 10 )
+		{
+			++s_nClampWarns;
+			Warning( "QuaternionAxisAngle: clamping out-of-range q.w=%.17g\n", w );
+		}
+		w = ( w > 1.0 ) ? 1.0 : -1.0;
+	}
+	angle = 2 * acos(w);
 	if ( angle > M_PI )
 	{
 		angle -= 2*M_PI;
@@ -881,6 +899,20 @@ float ComputeShadowControllerIVP( IVP_Real_Object *pivp, shadowcontrol_params_t 
 	deltaAngles.k[2] = axis.z * angle;
 
 	ComputeController( pCore->rot_speed, deltaAngles, params.maxAngular, params.maxDampAngular, fraction * invDt, params.dampFactor, NULL );
+
+	if ( !IsFinite( pCore->speed.k[0] ) || !IsFinite( pCore->speed.k[1] ) || !IsFinite( pCore->speed.k[2] ) ||
+		!IsFinite( pCore->rot_speed.k[0] ) || !IsFinite( pCore->rot_speed.k[1] ) || !IsFinite( pCore->rot_speed.k[2] ) )
+	{
+		static int s_nNanWarns = 0;
+		if ( s_nNanWarns < 10 )
+		{
+			++s_nNanWarns;
+			Warning( "ComputeShadowControllerIVP: non-finite velocity (speed=%g,%g,%g rot=%g,%g,%g angle=%g dt=%g)\n",
+				pCore->speed.k[0], pCore->speed.k[1], pCore->speed.k[2],
+				pCore->rot_speed.k[0], pCore->rot_speed.k[1], pCore->rot_speed.k[2],
+				angle, dt );
+		}
+	}
 
 	return secondsToArrival;
 }

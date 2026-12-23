@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -53,7 +53,7 @@ int ACT_TURRET_RELOAD;
 #define SF_NPC_TURRET_AUTOACTIVATE		0x00000020
 #define SF_NPC_TURRET_STARTINACTIVE		0x00000040
 
-extern short		g_sModelIndexSmoke;			// (in combatweapon.cpp) holds the index for the smoke cloud
+extern int		g_sModelIndexSmoke;			// (in combatweapon.cpp) holds the index for the smoke cloud
 
 ConVar	sk_miniturret_health( "sk_miniturret_health","0");
 ConVar	sk_sentry_health( "sk_sentry_health","0");

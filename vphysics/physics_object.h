@@ -115,7 +115,7 @@ public:
 	void			WakeNow();
 	void			Sleep();
 	void			RecheckCollisionFilter();
-	void			RecheckContactPoints();
+	void			RecheckContactPoints( bool bSearchForNewContacts = false );
 
 	void			SetMass( float mass );
 	float			GetMass( void ) const;
@@ -136,6 +136,7 @@ public:
 	void			SetContents( unsigned int contents );
 
 	float			GetSphereRadius() const;
+	void			SetSphereRadius( float radius );
 	Vector			GetMassCenterLocalSpace() const;
 	float			GetEnergy() const;
 
@@ -216,6 +217,12 @@ public:
 	CPhysicsEnvironment	*GetVPhysicsEnvironment();
 	const CPhysicsEnvironment	*GetVPhysicsEnvironment() const;
 
+	virtual void			SetUseAlternateGravity( bool bSet );
+	virtual void			SetCollisionHints( uint32 collisionHints );
+	virtual uint32			GetCollisionHints() const;
+	virtual IPredictedPhysicsObject *GetPredictedInterface( void ) const;
+	virtual void			SyncWith( IPhysicsObject *pOther );
+
 private:
 	// NOTE: Local to vphysics, used to save/restore shadow controller
 	void			RestoreShadowController( IPhysicsShadowController *pShadowController );
@@ -262,6 +269,7 @@ private:
 	float			m_buoyancyRatio;
 	float			m_dragCoefficient;
 	float			m_angDragCoefficient;
+	uint32			m_collisionHints;
 
 	friend CPhysicsObject *CreatePhysicsObject( CPhysicsEnvironment *pEnvironment, const CPhysCollide *pCollisionModel, int materialIndex, const Vector &position, const QAngle& angles, objectparams_t *pParams, bool isStatic );
 	friend bool CPhysicsEnvironment::TransferObject( IPhysicsObject *pObject, IPhysicsEnvironment *pDestinationEnvironment ); //need direct access to m_pShadow for Portal mod's physics object transfer system

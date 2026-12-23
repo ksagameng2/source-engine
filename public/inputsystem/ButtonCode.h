@@ -418,7 +418,7 @@ inline ButtonCode_t GetBaseButtonCode( ButtonCode_t code )
 
 inline int GetJoystickForCode( ButtonCode_t code )
 {
-	if ( !IsJoystickCode( code ) )
+	if ( !IsJoystickCode( code ) && !IsSteamControllerCode( code ) )
 		return 0;
 
 	if ( IsJoystickButtonCode( code ) )
@@ -487,7 +487,7 @@ inline ButtonCode_t ButtonCodeToJoystickButtonCode( ButtonCode_t code, int nDesi
 		return STEAMCONTROLLER_BUTTON( nDesiredJoystick, nOffset );
 	}
 
-	if ( IsJoystickAxisCode( code ) )
+	if ( IsSteamControllerAxisCode( code ) )
 	{
 		int nOffset = code - STEAMCONTROLLER_FIRST_AXIS_BUTTON;
 		return STEAMCONTROLLER_AXIS_BUTTON( nDesiredJoystick, nOffset );

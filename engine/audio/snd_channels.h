@@ -15,7 +15,9 @@
 
 class CSfxTable;
 class CAudioMixer;
+class CSosOperatorStackList;
 typedef int SoundSource;
+typedef int SoundSource_t;
 
 // DO NOT REORDER: indices to fvolume arrays in channel_t 
 
@@ -40,6 +42,13 @@ typedef int SoundSource;
 //-----------------------------------------------------------------------------
 // NOTE: 128bytes.  These are memset to zero at some points.  Do not add virtuals without changing that pattern.
 // UNDONE: now 300 bytes...
+struct gain_t
+{
+	float		ob_gain;
+	float		ob_gain_target;
+	float		ob_gain_inc;
+};
+
 struct channel_t
 {
 	int			guid;			// incremented each time a channel is allocated (to match with channel free in tools, etc.)
@@ -47,6 +56,10 @@ struct channel_t
 
 	CSfxTable	*sfx;			// the actual sound
 	CAudioMixer	*pMixer;		// The sound's instance data for this channel
+	CSosOperatorStackList *m_pStackList;
+	HSOUNDSCRIPTHASH m_nSoundScriptHash;
+	float		m_flSoundLevel;
+	int			skipInitialSamples;
 	
 	// speaker channel volumes, indexed using IFRONT_LEFT to IFRONT_CENTER.
 	// NOTE: never access these fvolume[] elements directly! Use channel helpers in snd_dma.cpp.
@@ -83,6 +96,7 @@ struct channel_t
 	float		ob_gain;		// gain drop if sound source obscured from listener
 	float		ob_gain_target;	// target gain while crossfading between ob_gain & ob_gain_target
 	float		ob_gain_inc;	// crossfade increment
+	gain_t		gain[MAX_SPLITSCREEN_CLIENTS];
 
 	short		activeIndex;
 	char		wavtype;		// 0 default, CHAR_DOPPLER, CHAR_DIRECTIONAL, CHAR_DISTVARIANT
@@ -118,6 +132,10 @@ struct channel_t
 															// but we interpret it totally differently in SND_GetGain.
 			bool		m_bShouldPause : 1;	// if true, sound should pause when the game is paused
 			bool		m_bIgnorePhonemes : 1;	// if true, we don't want to drive animation w/ phoneme data
+			bool		m_bHasMouth : 1;
+			bool		m_bMouthEnvelope : 1;
+			bool		m_bShouldSaveRestore : 1;
+			bool		m_bUpdateDelayForChoreo : 1;
 		} flags;
 	};
 };
@@ -191,13 +209,22 @@ inline void CChannelList::RemoveChannelFromList( int listIndex )
 	}
 }
 
+struct activethreadsound_t
+{
+	int m_nGuid;
+	float m_flElapsedTime;
+};
+
 class CActiveChannels
 {
 public:
 	void Add( channel_t *pChannel );
 	void Remove( channel_t *pChannel );
 
-	void GetActiveChannels( CChannelList &list );
+	void GetActiveChannels( CChannelList &list ) const;
+	void CopyActiveSounds( CUtlVector<activethreadsound_t> &list ) const;
+	channel_t * FindActiveChannelByGuid( int guid ) const;
+
 
 	void Init();
 	int	 GetActiveCount() { return m_count; }
@@ -205,6 +232,7 @@ private:
 	int		m_count;
 	short	m_list[MAX_CHANNELS];
 };
+
 
 extern CActiveChannels	g_ActiveChannels;
 

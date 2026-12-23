@@ -1476,8 +1476,30 @@ void Panel::SetParent(VPANEL newParent)
 		}
 	}
 
+	// Our children inherit our context ID marker
+	if ( GetVParent() )
+	{
+		SetMessageContextId_R( ipanel()->GetMessageContextId( GetVParent() ) );
+	}
+
 	UpdateSiblingPin();
 }
+
+// Forces context ID for this panel and all children below it
+void Panel::SetMessageContextId_R( int nContextID )
+{
+	ipanel()->SetMessageContextId( GetVPanel(), nContextID );
+
+	for ( int i = 0; i < GetChildCount(); ++i )
+	{
+		Panel *child = GetChild( i );
+		if ( child )
+		{
+			child->SetMessageContextId_R( nContextID );
+		}
+	}
+}
+
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -6171,28 +6193,32 @@ static CProportionalHeightProperty proportional_height_converter;
 //static CProportionalXPosProperty xposconverter;
 //static CProportionalYPosProperty yposconverter;
 
-static CUtlDict< IPanelAnimationPropertyConverter *, int > g_AnimationPropertyConverters;
+static CUtlDict< IPanelAnimationPropertyConverter *, int > &GetPropertyConverters()
+{
+	static CUtlDict< IPanelAnimationPropertyConverter *, int > g_AnimationPropertyConverters;
+	return g_AnimationPropertyConverters;
+}
 
 static IPanelAnimationPropertyConverter *FindConverter( char const *typeName )
 {
-	int lookup = g_AnimationPropertyConverters.Find( typeName );
-	if ( lookup == g_AnimationPropertyConverters.InvalidIndex() )
+	int lookup = GetPropertyConverters().Find( typeName );
+	if ( lookup == GetPropertyConverters().InvalidIndex() )
 		return NULL;
 
-	IPanelAnimationPropertyConverter *converter = g_AnimationPropertyConverters[ lookup ];
+	IPanelAnimationPropertyConverter *converter = GetPropertyConverters()[ lookup ];
 	return converter;
 }
 
 void Panel::AddPropertyConverter( char const *typeName, IPanelAnimationPropertyConverter *converter )
 {
-	int lookup = g_AnimationPropertyConverters.Find( typeName );
-	if ( lookup != g_AnimationPropertyConverters.InvalidIndex() )
+	int lookup = GetPropertyConverters().Find( typeName );
+	if ( lookup != GetPropertyConverters().InvalidIndex() )
 	{
 		Msg( "Already have converter for type %s, ignoring...\n", typeName );
 		return;
 	}
 
-	g_AnimationPropertyConverters.Insert( typeName, converter );
+	GetPropertyConverters().Insert( typeName, converter );
 }
 
 //-----------------------------------------------------------------------------
@@ -8647,9 +8673,15 @@ int ComputeWide(Panel* pPanel, unsigned int& nBuildFlags, KeyValues *inResourceD
 	const char *wstr = inResourceData->GetString("wide", NULL);
 	if (wstr)
 	{
+		bool bPercentage = false;
 		if (wstr[0] == 'f' || wstr[0] == 'F')
 		{
 			nBuildFlags |= Panel::BUILDMODE_SAVE_WIDE_FULL;
+			wstr++;
+		}
+		else if (wstr[0] == '%')
+		{
+			bPercentage = true;
 			wstr++;
 		}
 		else
@@ -8704,6 +8736,10 @@ int ComputeWide(Panel* pPanel, unsigned int& nBuildFlags, KeyValues *inResourceD
 		{
 			wide = pPanel->GetWide() * flWide;
 		}
+		else if (bPercentage)
+		{
+			wide = (int)(nParentWide * (flWide / 100.0f));
+		}
 		else
 		{
 			if (pPanel->IsProportional())
@@ -8730,9 +8766,15 @@ int ComputeTall(Panel* pPanel, unsigned int& nBuildFlags, KeyValues *inResourceD
 	const char *tstr = inResourceData->GetString("tall", NULL);
 	if (tstr)
 	{
+		bool bPercentage = false;
 		if (tstr[0] == 'f' || tstr[0] == 'F')
 		{
 			nBuildFlags |= Panel::BUILDMODE_SAVE_TALL_FULL;
+			tstr++;
+		}
+		else if (tstr[0] == '%')
+		{
+			bPercentage = true;
 			tstr++;
 		}
 		else
@@ -8786,6 +8828,10 @@ int ComputeTall(Panel* pPanel, unsigned int& nBuildFlags, KeyValues *inResourceD
 		else if(nBuildFlags & Panel::BUILDMODE_SAVE_TALL_PROPORTIONAL_SELF)
 		{
 			tall = pPanel->GetTall() * flTall;
+		}
+		else if (bPercentage)
+		{
+			tall = (int)(nParentTall * (flTall / 100.0f));
 		}
 		else
 		{

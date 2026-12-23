@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 //	c_prop_energy_ball.cpp
 // 
@@ -10,7 +10,7 @@
 
 #include "cbase.h"							// precompiled headers
 #include "c_prop_combine_ball.h"			// Our parent class
-#include "clienteffectprecachesystem.h"		// To precache our new material
+#include "precache_register.h"		// To precache our new material
 
 ConVar cl_energy_ball_start_fade_time ( "cl_energy_ball_start_fade_time", "8", FCVAR_CHEAT );
 
@@ -36,15 +36,13 @@ protected:
 	float	m_fCurAlpha;				// The amount of alpha to apply at DrawModel, to simulate a decaying energy ball
 };
 
-LINK_ENTITY_TO_CLASS( prop_energy_ball, C_PropEnergyBall );
-
 // precache our different materials for the infinite life energy balls
-CLIENTEFFECT_REGISTER_BEGIN( PrecacheEffectEnergyBall )
+PRECACHE_REGISTER_BEGIN( GLOBAL, PrecacheEffectEnergyBall )
 
-	CLIENTEFFECT_MATERIAL( "effects/eball_infinite_life" )
-	CLIENTEFFECT_MATERIAL( "effects/eball_finite_life" )
+	PRECACHE( MATERIAL, "effects/eball_infinite_life" )
+	PRECACHE( MATERIAL, "effects/eball_finite_life" )
 
-CLIENTEFFECT_REGISTER_END()
+PRECACHE_REGISTER_END()
 
 
 IMPLEMENT_CLIENTCLASS_DT( C_PropEnergyBall, DT_PropEnergyBall, CPropEnergyBall )
@@ -54,6 +52,7 @@ IMPLEMENT_CLIENTCLASS_DT( C_PropEnergyBall, DT_PropEnergyBall, CPropEnergyBall )
 
 END_RECV_TABLE()
 
+LINK_ENTITY_TO_CLASS( prop_energy_ball, C_PropEnergyBall );
 
 BEGIN_PREDICTION_DATA( C_PropEnergyBall )
 
@@ -91,9 +90,7 @@ void C_PropEnergyBall::OnDataChanged(DataUpdateType_t updateType )
 		// The last x seconds of life, fade
 		if ( (m_fTimeTillDeath > 0.0f) )
 		{
-			float fNewAlpha = m_fTimeTillDeath / fStartFadeTime;
-			clamp( fNewAlpha, 0.0f, 1.0f );
-			m_fCurAlpha = fNewAlpha;
+			m_fCurAlpha = clamp( m_fTimeTillDeath / fStartFadeTime, 0.0f, 1.0f );
 		}
 	}
 }

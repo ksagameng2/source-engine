@@ -9,6 +9,7 @@
 
 #ifndef UTLHASH_H
 #define UTLHASH_H
+#include <stdio.h>
 #pragma once
 
 #include <assert.h>
@@ -931,6 +932,250 @@ template<class Data, int NUM_BUCKETS, class HashFuncs> inline Data &CUtlHashFixe
 template<class Data, int NUM_BUCKETS, class HashFuncs> inline Data const &CUtlHashFixed<Data,NUM_BUCKETS,HashFuncs>::operator[]( UtlHashFixedHandle_t hHash ) const
 {
 	return ((HashFixedData_t *)hHash)->m_Data;
+}
+
+class CDefaultHash32
+{
+public:
+	static inline uint32 HashKey32( uint32 nKey ) { return HashIntConventional(nKey); }
+};
+
+class CPassthroughHash32
+{
+public:
+	static inline uint32 HashKey32( uint32 nKey ) { return nKey; }
+};
+
+
+// This is a simpler hash for scalar types that stores the entire hash + buckets in a single linear array
+// This is much more cache friendly for small (e.g. 32-bit) types stored in the hash
+template<class Data, class CHashFunction = CDefaultHash32> 
+class CUtlScalarHash
+{
+public:
+
+	// Constructor/Destructor.
+	CUtlScalarHash();
+	~CUtlScalarHash();
+
+	// Invalid handle.
+	static const UtlHashFastHandle_t InvalidHandle( void )	{ return (UtlHashFastHandle_t)(unsigned int)~0; }
+
+	// Initialize.
+	bool Init( int nBucketCount );
+
+	// Size.
+	int Count( void ) const { return m_dataCount; }
+
+	// Insertion.
+	UtlHashFastHandle_t Insert( unsigned int uiKey, const Data &data );
+
+	// Removal.
+	void FindAndRemove( unsigned int uiKey, const Data &dataRecord );
+	void Remove( UtlHashFastHandle_t hHash );
+	void RemoveAll( void );
+	void Grow();
+
+	// Retrieval. Finds by uiKey and then by comparing dataRecord
+	UtlHashFastHandle_t Find( unsigned int uiKey, const Data &dataRecord ) const;
+	UtlHashFastHandle_t FindByUniqueKey( unsigned int uiKey ) const;
+
+	Data &Element( UtlHashFastHandle_t hHash ) { Assert(unsigned(hHash)<=m_uiBucketMask); return m_pData[hHash].m_Data; }
+	Data const &Element( UtlHashFastHandle_t hHash ) const { Assert(unsigned(hHash)<=m_uiBucketMask); return m_pData[hHash].m_Data; }
+	Data &operator[]( UtlHashFastHandle_t hHash ) { Assert(unsigned(hHash)<=m_uiBucketMask); return m_pData[hHash].m_Data; }
+	Data const &operator[]( UtlHashFastHandle_t hHash ) const { Assert(unsigned(hHash)<=m_uiBucketMask); return m_pData[hHash].m_Data; }
+
+	unsigned int Key( UtlHashFastHandle_t hHash ) const { Assert(unsigned(hHash)<=m_uiBucketMask); return m_pData[hHash].m_uiKey; }
+
+	UtlHashFastHandle_t FirstInorder() const
+	{
+		return NextInorder(-1);
+	}
+	UtlHashFastHandle_t NextInorder( UtlHashFastHandle_t nStart ) const
+	{
+		int nElementCount = m_maxData * 2;
+		unsigned int nUnusedListElement = (unsigned int)InvalidHandle();
+		for ( int i = (int)nStart+1; i < nElementCount; i++ )
+		{
+			if ( m_pData[i].m_uiKey != nUnusedListElement )
+				return i;
+		}
+		return InvalidHandle();
+	}
+
+	struct HashScalarData_t
+	{
+		unsigned int m_uiKey;
+		Data	m_Data;
+	};
+
+	unsigned int					m_uiBucketMask;	
+	HashScalarData_t				*m_pData;
+	int								m_maxData;
+	int								m_dataCount;
+};
+
+template<class Data, class CHashFunction> CUtlScalarHash<Data, CHashFunction>::CUtlScalarHash()
+{
+	m_pData = NULL;
+	m_uiBucketMask = 0;
+	m_maxData = 0;
+	m_dataCount = 0;
+}
+
+template<class Data, class CHashFunction> CUtlScalarHash<Data, CHashFunction>::~CUtlScalarHash()
+{
+	delete[] m_pData;
+}
+
+template<class Data, class CHashFunction> bool CUtlScalarHash<Data, CHashFunction>::Init( int nBucketCount )
+{
+	Assert(m_dataCount==0);
+	m_maxData = SmallestPowerOfTwoGreaterOrEqual(nBucketCount);
+	int elementCount = m_maxData * 2;
+	m_pData = new HashScalarData_t[elementCount];
+	m_uiBucketMask = elementCount - 1;
+	RemoveAll();
+	return true;
+}
+
+template<class Data, class CHashFunction> void CUtlScalarHash<Data, CHashFunction>::Grow()
+{
+	ASSERT_NO_REENTRY();
+	int oldElementCount = m_maxData * 2;
+	HashScalarData_t *pOldData = m_pData;
+
+	// Grow to a minimum size of 16
+	m_maxData = MAX( oldElementCount, 16 );
+	int elementCount = m_maxData * 2;
+	m_pData = new HashScalarData_t[elementCount];
+	m_uiBucketMask = elementCount-1;
+	m_dataCount = 0;
+	for ( int i = 0; i < elementCount; i++ )
+	{
+		m_pData[i].m_uiKey = (unsigned int)InvalidHandle();
+	}
+	for ( int i = 0; i < oldElementCount; i++ )
+	{
+		if ( pOldData[i].m_uiKey != (unsigned int)InvalidHandle() )
+		{
+			Insert( pOldData[i].m_uiKey, pOldData[i].m_Data );
+		}
+	}
+	delete[] pOldData;
+}
+
+template<class Data, class CHashFunction> UtlHashFastHandle_t CUtlScalarHash<Data, CHashFunction>::Insert( unsigned int uiKey, const Data &data )
+{
+	if ( m_dataCount >= m_maxData )
+	{
+		Grow();
+	}
+	m_dataCount++;
+	Assert(uiKey != (unsigned int)InvalidHandle());  // This hash stores less data by assuming uiKey != ~0
+	int index = CHashFunction::HashKey32(uiKey) & m_uiBucketMask;
+	unsigned int endOfList = (unsigned int)InvalidHandle();
+	while ( m_pData[index].m_uiKey != endOfList )
+	{
+		index = (index+1) & m_uiBucketMask;
+	}
+	m_pData[index].m_uiKey = uiKey;
+	m_pData[index].m_Data = data;
+
+	return index;
+}
+
+// Removal.
+template<class Data, class CHashFunction> void CUtlScalarHash<Data, CHashFunction>::Remove( UtlHashFastHandle_t hHash )
+{
+	int mid = (m_uiBucketMask+1) / 2;
+	int lastRemoveIndex = (int)hHash;
+	// remove the item
+	m_pData[lastRemoveIndex].m_uiKey = (unsigned int)InvalidHandle();
+	m_dataCount--;
+
+	// now search for any items needing to be swapped down
+	unsigned int endOfList = (unsigned int)InvalidHandle();
+	for ( int index = ((int)hHash+1) & m_uiBucketMask; m_pData[index].m_uiKey != endOfList; index = (index+1) & m_uiBucketMask )
+	{
+		int ideal = CHashFunction::HashKey32(m_pData[index].m_uiKey) & m_uiBucketMask;
+
+		// is the ideal index for this element <= (in a wrapped buffer sense) the ideal index of the removed element?
+		// if so, swap
+		int diff = ideal - lastRemoveIndex;
+		if ( diff > mid )
+		{
+			diff -= (m_uiBucketMask+1);
+		}
+		if ( diff < -mid )
+		{
+			diff += (m_uiBucketMask+1);
+		}
+
+		// should I swap this?
+		if ( diff <= 0 )
+		{
+			m_pData[lastRemoveIndex] = m_pData[index];
+			lastRemoveIndex = index;
+			m_pData[index].m_uiKey = (unsigned int)InvalidHandle();
+		}
+	}
+}
+
+template<class Data, class CHashFunction> void CUtlScalarHash<Data, CHashFunction>::FindAndRemove( unsigned int uiKey, const Data &dataRecord  )
+{
+	int index = CHashFunction::HashKey32(uiKey) & m_uiBucketMask;
+	unsigned int endOfList = (unsigned int)InvalidHandle();
+	while ( m_pData[index].m_uiKey != endOfList )
+	{
+		if ( m_pData[index].m_uiKey == uiKey && m_pData[index].m_Data == dataRecord )
+		{
+			Remove(index);
+			return;
+		}
+		index = (index+1) & m_uiBucketMask;
+	}
+}
+
+template<class Data, class CHashFunction> void CUtlScalarHash<Data, CHashFunction>::RemoveAll( void )
+{
+	int elementCount = m_maxData * 2;
+	for ( int i = 0; i < elementCount; i++ )
+	{
+		m_pData[i].m_uiKey = (unsigned int)InvalidHandle();
+	}
+	m_dataCount = 0;
+}
+
+// Retrieval.
+template<class Data, class CHashFunction> UtlHashFastHandle_t CUtlScalarHash<Data, CHashFunction>::Find( unsigned int uiKey, const Data &dataRecord ) const
+{
+	if ( m_pData == NULL ) 
+		return InvalidHandle();
+	int index = CHashFunction::HashKey32(uiKey) & m_uiBucketMask;
+	unsigned int endOfList = (unsigned int)InvalidHandle();
+	while ( m_pData[index].m_uiKey != endOfList )
+	{
+		if ( m_pData[index].m_uiKey == uiKey && m_pData[index].m_Data == dataRecord )
+			return index;
+		index = (index+1) & m_uiBucketMask;
+	}
+	return InvalidHandle();
+}
+
+template<class Data, class CHashFunction> UtlHashFastHandle_t CUtlScalarHash<Data, CHashFunction>::FindByUniqueKey( unsigned int uiKey ) const
+{
+	if ( m_pData == NULL ) 
+		return InvalidHandle();
+	int index = CHashFunction::HashKey32(uiKey) & m_uiBucketMask;
+	unsigned int endOfList = (unsigned int)InvalidHandle();
+	while ( m_pData[index].m_uiKey != endOfList )
+	{
+		if ( m_pData[index].m_uiKey == uiKey )
+			return index;
+		index = (index+1) & m_uiBucketMask;
+	}
+	return InvalidHandle();
 }
 
 #endif // UTLHASH_H

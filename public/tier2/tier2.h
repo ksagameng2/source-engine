@@ -124,5 +124,34 @@ public:
 };
 
 
+enum FadeMode_t
+{
+	// These map directly to cpu_level, and g_aFadeData contains settings for each given cpu_level.
+	// The exception is 'FADE_MODE_LEVEL', which refers to level-specific values in the map entity.
+	FADE_MODE_NONE = 0,
+	FADE_MODE_LOW,
+	FADE_MODE_MED,
+	FADE_MODE_HIGH,
+	FADE_MODE_360,
+	FADE_MODE_LEVEL,
+
+	FADE_MODE_COUNT,
+};
+
+struct FadeData_t
+{
+	float	m_flPixelMin;		// Size (height in pixels) above which objects start to fade in
+	float	m_flPixelMax;		// Size (height in pixels) above which objects are fully faded in
+	float	m_flWidth;			// Reference screen res w.r.t which the above pixel values were chosen
+	float	m_flFadeDistScale;	// Scale factor applied before entity distance-based fade is calculated
+};
+
+// see tier2.cpp for data!
+extern FadeData_t g_aFadeData[FADE_MODE_COUNT];
+
+extern uint32 g_nResourceFrameCount;
+class IResourceSystem;
+extern IResourceSystem *g_pResourceSystem;
+
 #endif // TIER2_H
 

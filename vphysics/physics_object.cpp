@@ -324,8 +324,12 @@ void CPhysicsObject::RecheckCollisionFilter()
 	m_callbacks &= ~CALLBACK_ENABLING_COLLISION;
 }
 
-void CPhysicsObject::RecheckContactPoints()
+void CPhysicsObject::RecheckContactPoints( bool bSearchForNewContacts )
 {
+	if ( bSearchForNewContacts )
+	{
+		RecheckCollisionFilter();
+	}
 	IVP_Environment *pEnv = m_pObject->get_environment();
 	IVP_Collision_Filter *coll_filter = pEnv->get_collision_filter();
 	IPhysicsFrictionSnapshot *pSnapshot = CreateFrictionSnapshot();
@@ -1042,7 +1046,10 @@ void CPhysicsObject::SetVelocityInstantaneous( const Vector *velocity, const Ang
 		return;
 	IVP_Core *core = m_pObject->get_core();
 
-	WakeNow();
+	if ( core->movement_state == IVP_MT_NOT_SIM )
+		WakeNow();
+	else
+		Wake();
 
 	if ( velocity )
 	{
@@ -1215,16 +1222,16 @@ float CPhysicsObject::GetDragInDirection( const IVP_U_Float_Point &velocity ) co
 	const IVP_U_Matrix *m_world_f_core = m_pObject->get_core()->get_m_world_f_core_PSI();
 	m_world_f_core->vimult3( &velocity, &local );
 
-	return m_dragCoefficient * IVP_Inline_Math::fabsd( local.k[0] * m_dragBasis.x ) + 
+	return m_dragCoefficient * ( IVP_Inline_Math::fabsd( local.k[0] * m_dragBasis.x ) + 
 		IVP_Inline_Math::fabsd( local.k[1] * m_dragBasis.y ) + 
-		IVP_Inline_Math::fabsd( local.k[2] * m_dragBasis.z );
+		IVP_Inline_Math::fabsd( local.k[2] * m_dragBasis.z ) );
 }
 
 float CPhysicsObject::GetAngularDragInDirection( const IVP_U_Float_Point &angVelocity ) const
 {
-	return m_angDragCoefficient * IVP_Inline_Math::fabsd( angVelocity.k[0] * m_angDragBasis.x ) + 
+	return m_angDragCoefficient * ( IVP_Inline_Math::fabsd( angVelocity.k[0] * m_angDragBasis.x ) + 
 		IVP_Inline_Math::fabsd( angVelocity.k[1] * m_angDragBasis.y ) + 
-		IVP_Inline_Math::fabsd( angVelocity.k[2] * m_angDragBasis.z );
+		IVP_Inline_Math::fabsd( angVelocity.k[2] * m_angDragBasis.z ) );
 }
 
 const char *CPhysicsObject::GetName() const
@@ -1277,6 +1284,47 @@ float CPhysicsObject::GetSphereRadius() const
 		return 0;
 
 	return ConvertDistanceToHL( m_pObject->to_ball()->get_radius() );
+}
+
+void CPhysicsObject::SetSphereRadius( float radius )
+{
+	if ( m_collideType != COLLIDE_BALL )
+		return;
+
+	m_pObject->to_ball()->set_extra_radius( ConvertDistanceToIVP( radius ) );
+}
+
+void CPhysicsObject::SetUseAlternateGravity( bool bSet )
+{
+}
+
+void CPhysicsObject::SetCollisionHints( uint32 collisionHints )
+{
+	m_collisionHints = collisionHints;
+}
+
+uint32 CPhysicsObject::GetCollisionHints() const
+{
+	return m_collisionHints;
+}
+
+IPredictedPhysicsObject *CPhysicsObject::GetPredictedInterface( void ) const
+{
+	return NULL;
+}
+
+void CPhysicsObject::SyncWith( IPhysicsObject *pOther )
+{
+	if ( !pOther )
+		return;
+
+	Vector pos, vel;
+	QAngle ang;
+	AngularImpulse angVel;
+	pOther->GetPosition( &pos, &ang );
+	pOther->GetVelocity( &vel, &angVel );
+	SetPosition( pos, ang, true );
+	SetVelocity( &vel, &angVel );
 }
 
 float CPhysicsObject::CalculateLinearDrag( const Vector &unitDirection ) const

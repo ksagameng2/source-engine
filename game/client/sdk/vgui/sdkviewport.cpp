@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Client DLL VGUI2 Viewport
 //
@@ -21,7 +21,7 @@
 #include <KeyValues.h>
 #include <vgui/Cursor.h>
 #include <vgui/IScheme.h>
-#include <vgui/IVGui.h>
+#include <vgui/IVGUI.h>
 #include <vgui/ILocalize.h>
 #include <vgui/VGUI.h>
 
@@ -41,7 +41,7 @@ void SDKViewport::ApplySchemeSettings( vgui::IScheme *pScheme )
 {
 	BaseClass::ApplySchemeSettings( pScheme );
 
-	gHUD.InitColors( pScheme );
+	GetHud().InitColors( pScheme );
 
 	SetPaintBackgroundEnabled( false );
 }
@@ -72,7 +72,7 @@ int SDKViewport::GetDeathMessageStartHeight( void )
 {
 	int x = YRES(2);
 
-	IViewPortPanel *spectator = gViewPortInterface->FindPanelByName( PANEL_SPECGUI );
+	IViewPortPanel *spectator = GetViewPortInterface()->FindPanelByName( PANEL_SPECGUI );
 
 	//TODO: Link to actual height of spectator bar
 	if ( spectator && spectator->IsVisible() )

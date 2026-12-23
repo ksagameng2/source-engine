@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright � 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -42,6 +42,7 @@ enum ShadowType_t
 	SHADOWS_RENDER_TO_TEXTURE,
 	SHADOWS_RENDER_TO_TEXTURE_DYNAMIC,	// the shadow is always changing state
 	SHADOWS_RENDER_TO_DEPTH_TEXTURE,
+	SHADOWS_RENDER_TO_TEXTURE_DYNAMIC_CUSTOM,	// changing, and entity uses custom rendering code for shadow
 };
 
 
@@ -61,6 +62,20 @@ public:
 
 
 //-----------------------------------------------------------------------------
+// Information needed to draw a model
+//-----------------------------------------------------------------------------
+struct RenderableInstance_t
+{
+	uint8 m_nAlpha;
+};
+
+
+// client renderable frame buffer usage flags
+#define ERENDERFLAGS_NEEDS_POWER_OF_TWO_FB  1				// needs refract texture
+#define ERENDERFLAGS_NEEDS_FULL_FB          2				// needs full framebuffer texture
+#define ERENDERFLAGS_REFRACT_ONLY_ONCE_PER_FRAME 4 // even if it needs a the refract texture, don't update it >once/ frame
+
+//-----------------------------------------------------------------------------
 // Purpose: All client entities must implement this interface.
 //-----------------------------------------------------------------------------
 abstract_class IClientRenderable
@@ -73,9 +88,8 @@ public:
 	virtual Vector const&			GetRenderOrigin( void ) = 0;
 	virtual QAngle const&			GetRenderAngles( void ) = 0;
 	virtual bool					ShouldDraw( void ) = 0;
-	virtual bool					IsTransparent( void ) = 0;
-	virtual bool					UsesPowerOfTwoFrameBufferTexture() = 0;
-	virtual bool					UsesFullFrameBufferTexture() = 0;
+	virtual int					    GetRenderFlags( void ) { return 0; } // ERENDERFLAGS_xxx
+	virtual void					Unused( void ) const {}
 
 	virtual ClientShadowHandle_t	GetShadowHandle() const = 0;
 
@@ -84,14 +98,17 @@ public:
 
 	// Render baby!
 	virtual const model_t*			GetModel( ) const = 0;
-	virtual int						DrawModel( int flags ) = 0;
+	virtual int						DrawModel( int flags, const RenderableInstance_t &instance ) { return 0; }
+	int DrawModel( int flags ) { RenderableInstance_t instance = { 255 }; return DrawModel( flags, instance ); }
+	bool IsTransparent() const { return false; }
+	bool UsesPowerOfTwoFrameBufferTexture() const { return ( const_cast<IClientRenderable *>( this )->GetRenderFlags() & ERENDERFLAGS_NEEDS_POWER_OF_TWO_FB ) != 0; }
+	bool UsesFullFrameBufferTexture() const { return ( const_cast<IClientRenderable *>( this )->GetRenderFlags() & ERENDERFLAGS_NEEDS_FULL_FB ) != 0; }
+	void ComputeFxBlend() {}
+	int GetFxBlend() const { return 255; }
+	bool IgnoresZBuffer() const { return false; }
 
 	// Get the body parameter
 	virtual int		GetBody() = 0;
-
-	// Determine alpha and blend amount for transparent objects based on render state info
-	virtual void	ComputeFxBlend( ) = 0;
-	virtual int		GetFxBlend( void ) = 0;
 
 	// Determine the color modulation amount
 	virtual void	GetColorModulation( float* color ) = 0;
@@ -104,7 +121,7 @@ public:
 	// currentTime parameter will affect interpolation
 	// nMaxBones specifies how many matrices pBoneToWorldOut can hold. (Should be greater than or
 	// equal to studiohdr_t::numbones. Use MAXSTUDIOBONES to be safe.)
-	virtual bool	SetupBones( matrix3x4_t *pBoneToWorldOut, int nMaxBones, int boneMask, float currentTime ) = 0;
+	virtual bool	SetupBones( matrix3x4a_t *pBoneToWorldOut, int nMaxBones, int boneMask, float currentTime ) = 0;
 
 	virtual void	SetupWeights( const matrix3x4_t *pBoneToWorld, int nFlexWeightCount, float *pFlexWeights, float *pFlexDelayedWeights ) = 0;
 	virtual void	DoAnimationEvents( void ) = 0;
@@ -142,6 +159,8 @@ public:
 	// Returns the shadow cast type
 	virtual ShadowType_t ShadowCastType() = 0;
 
+	virtual void Unused2() {}
+
 	// Create/get/destroy model instance
 	virtual void CreateModelInstance() = 0;
 	virtual ModelInstanceHandle_t GetModelInstance() = 0;
@@ -160,16 +179,55 @@ public:
 	// Get the skin parameter
 	virtual int		GetSkin() = 0;
 
-	// Is this a two-pass renderable?
-	virtual bool	IsTwoPass( void ) = 0;
-
 	virtual void	OnThreadedDrawSetup() = 0;
 
 	virtual bool	UsesFlexDelayedWeights() = 0;
 
 	virtual void	RecordToolMessage() = 0;
+	virtual bool	ShouldDrawForSplitScreenUser( int nSlot ) = 0;
 
-	virtual bool	IgnoresZBuffer( void ) const = 0;
+	// NOTE: This is used by renderables to override the default alpha modulation,
+	// not including fades, for a renderable. The alpha passed to the function
+	// is the alpha computed based on the current renderfx.
+	virtual uint8	OverrideAlphaModulation( uint8 nAlpha ) { return nAlpha; }
+
+	// NOTE: This is used by renderables to override the default alpha modulation,
+	// not including fades, for a renderable's shadow. The alpha passed to the function
+	// is the alpha computed based on the current renderfx + any override
+	// computed in OverrideAlphaModulation
+	virtual uint8	OverrideShadowAlphaModulation( uint8 nAlpha ) { return nAlpha; }
+
+	virtual IClientModelRenderable*	GetClientModelRenderable() { return NULL; }
+};
+
+
+//-----------------------------------------------------------------------------
+// Purpose: All client renderables supporting the fast-path mdl
+// rendering algorithm must inherit from this interface
+//-----------------------------------------------------------------------------
+enum RenderableLightingModel_t
+{
+	LIGHTING_MODEL_NONE = -1,
+	LIGHTING_MODEL_STANDARD = 0,
+	LIGHTING_MODEL_STATIC_PROP,
+	LIGHTING_MODEL_PHYSICS_PROP,
+
+	LIGHTING_MODEL_COUNT,
+};
+
+enum ModelDataCategory_t
+{
+	MODEL_DATA_LIGHTING_MODEL,	// data type returned is a RenderableLightingModel_t
+	MODEL_DATA_STENCIL,			// data type returned is a ShaderStencilState_t
+
+	MODEL_DATA_CATEGORY_COUNT,
+};
+
+
+abstract_class IClientModelRenderable
+{
+public:
+	virtual bool GetRenderData( void *pData, ModelDataCategory_t nCategory ) = 0;
 };
 
 
@@ -187,11 +245,8 @@ public:
 	virtual const QAngle &			GetRenderAngles( void ) = 0;
 	virtual const matrix3x4_t &		RenderableToWorldTransform() = 0;
 	virtual bool					ShouldDraw( void ) = 0;
-	virtual bool					IsTransparent( void ) = 0;
-	virtual bool					IsTwoPass( void ) { return false; }
 	virtual void					OnThreadedDrawSetup() {}
-	virtual bool					UsesPowerOfTwoFrameBufferTexture( void ) { return false; }
-	virtual bool					UsesFullFrameBufferTexture( void ) { return false; }
+	virtual int                     GetRenderFlags( void ) { return 0; }
 
 	virtual ClientShadowHandle_t	GetShadowHandle() const
 	{
@@ -208,11 +263,9 @@ public:
 	virtual bool					UsesFlexDelayedWeights() { return false; }
 
 	virtual const model_t*			GetModel( ) const		{ return NULL; }
-	virtual int						DrawModel( int flags )	{ return 0; }
-	virtual void					ComputeFxBlend( )		{ return; }
-	virtual int						GetFxBlend( )			{ return 255; }
+	virtual int						DrawModel( int flags, const RenderableInstance_t &instance )	{ return 0; }
 	virtual bool					LODTest()				{ return true; }
-	virtual bool					SetupBones( matrix3x4_t *pBoneToWorldOut, int nMaxBones, int boneMask, float currentTime )	{ return true; }
+	virtual bool					SetupBones( matrix3x4a_t *pBoneToWorldOut, int nMaxBones, int boneMask, float currentTime )	{ return true; }
 	virtual void					SetupWeights( const matrix3x4_t *pBoneToWorld, int nFlexWeightCount, float *pFlexWeights, float *pFlexDelayedWeights ) {}
 	virtual void					DoAnimationEvents( void )						{}
 	virtual IPVSNotify*				GetPVSNotifyInterface() { return NULL; }
@@ -246,6 +299,7 @@ public:
 	virtual IClientRenderable *FirstShadowChild(){ return NULL; }
 	virtual IClientRenderable *NextShadowPeer()  { return NULL; }
 	virtual ShadowType_t ShadowCastType()		 { return SHADOWS_NONE; }
+
 	virtual void CreateModelInstance()			 {}
 	virtual ModelInstanceHandle_t GetModelInstance() { return MODEL_INSTANCE_INVALID; }
 
@@ -258,7 +312,11 @@ public:
 	virtual float *GetRenderClipPlane() { return NULL; }
 
 	virtual void RecordToolMessage() {}
-	virtual bool IgnoresZBuffer( void ) const { return false; }
+
+	virtual bool	ShouldDrawForSplitScreenUser( int nSlot ) { return true; }
+	virtual uint8	OverrideAlphaModulation( uint8 nAlpha ) { return nAlpha; }
+	virtual uint8	OverrideShadowAlphaModulation( uint8 nAlpha ) { return nAlpha; }
+	virtual IClientModelRenderable*	GetClientModelRenderable()	{ return 0; }
 
 // IClientUnknown implementation.
 public:
@@ -272,7 +330,7 @@ public:
 	virtual IClientEntity*		GetIClientEntity()		{ return 0; }
 	virtual C_BaseEntity*		GetBaseEntity()			{ return 0; }
 	virtual IClientThinkable*	GetClientThinkable()	{ return 0; }
-
+	virtual IClientAlphaProperty*	GetClientAlphaProperty() { return 0; }
 
 public:
 	ClientRenderHandle_t m_hRenderHandle;

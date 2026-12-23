@@ -7,6 +7,7 @@
 #include "client_pch.h"
 #include "cl_demoaction.h"
 #include "cl_demoactionmanager.h"
+#include "cmd.h"
 #include "demo.h"
 #include "shake.h"
 #include "cdll_engine_int.h"
@@ -142,7 +143,7 @@ void CDemoActionStopPlayback::FireAction( void )
 {
 	if ( demoplayer->IsPlayingBack() )
 	{
-		Cbuf_AddText( "disconnect\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "disconnect\n" );
 	}
 	SetActionFired( true );
 }
@@ -191,7 +192,7 @@ void CDemoActionPlayCommands::FireAction( void )
 {
 	if( GetCommandStream()[0] )
 	{
-		Cbuf_AddText( va( "%s\n", GetCommandStream() ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "%s\n", GetCommandStream() ) );
 	}
 	SetFinishedAction( true );
 }
@@ -611,7 +612,7 @@ void CDemoActionPlaySoundStart::FireAction( void )
 	{
 		StartSoundParams_t params;
 		params.staticsound = false;
-		params.soundsource = cl.m_nViewEntity;
+		params.soundsource = GetBaseLocalClient().m_nViewEntity;
 		params.entchannel = CHAN_AUTO;
 		params.pSfx = pSound;
 		params.origin = vDummyOrigin;

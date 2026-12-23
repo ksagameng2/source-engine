@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -12,14 +12,10 @@
 #include "ammodef.h"
 
 
-#if defined( CLIENT_DLL )
-
-	#include "c_sdk_player.h"
-
+#if defined( SDK_CLIENT_DLL )
+#include "c_sdk_player.h"
 #else
-
-	#include "sdk_player.h"
-
+#include "sdk_player.h"
 #endif
 
 
@@ -59,7 +55,7 @@ int AliasToWeaponID( const char *alias )
 //
 const char *WeaponIDToAlias( int id )
 {
-	if ( (id >= WEAPON_MAX) || (id < 0) )
+	if ( (id > WEAPON_LAST ) || (id < 0) )
 		return NULL;
 
 	return s_WeaponAliasInfo[id];

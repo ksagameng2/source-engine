@@ -17,16 +17,22 @@
 class C_BaseAnimating;
 
 
+#ifdef CLIENT_DLL
+typedef matrix3x4a_t BoneMatrix_t;
+#else
+typedef matrix3x4_t BoneMatrix_t;
+#endif
+
 class CBoneAccessor
 {
 public:
 	
 	CBoneAccessor();
-	CBoneAccessor( matrix3x4_t *pBones ); // This can be used to allow access to all bones.
+	CBoneAccessor( BoneMatrix_t *pBones ); // This can be used to allow access to all bones.
 	
 	// Initialize.
 #if defined( CLIENT_DLL )
-	void Init( const C_BaseAnimating *pAnimating, matrix3x4_t *pBones );
+	void Init( const C_BaseAnimating *pAnimating, BoneMatrix_t *pBones );
 #endif
 	
 	int GetReadableBones();
@@ -36,11 +42,11 @@ public:
 	void SetWritableBones( int flags );
 
 	// Get bones for read or write access.
-	const matrix3x4_t&	GetBone( int iBone ) const;
-	const matrix3x4_t&	operator[]( int iBone ) const;
-	matrix3x4_t&		GetBoneForWrite( int iBone );
+	const BoneMatrix_t&	GetBone( int iBone ) const;
+	const BoneMatrix_t&	operator[]( int iBone ) const;
+	BoneMatrix_t&		GetBoneForWrite( int iBone );
 
-	matrix3x4_t			*GetBoneArrayForWrite( ) const;
+	BoneMatrix_t			*GetBoneArrayForWrite( ) const;
 
 private:
 
@@ -51,7 +57,7 @@ private:
 	// Only used in the client DLL for debug verification.
 	const C_BaseAnimating *m_pAnimating;
 
-	matrix3x4_t *m_pBones;
+	BoneMatrix_t *m_pBones;
 
 	int m_ReadableBones;		// Which bones can be read.
 	int m_WritableBones;		// Which bones can be written.
@@ -65,14 +71,14 @@ inline CBoneAccessor::CBoneAccessor()
 	m_ReadableBones = m_WritableBones = 0;
 }
 
-inline CBoneAccessor::CBoneAccessor( matrix3x4_t *pBones )
+inline CBoneAccessor::CBoneAccessor( BoneMatrix_t *pBones )
 {
 	m_pAnimating = NULL;
 	m_pBones = pBones;
 }
 
 #if defined( CLIENT_DLL )
-	inline void CBoneAccessor::Init( const C_BaseAnimating *pAnimating, matrix3x4_t *pBones )
+	inline void CBoneAccessor::Init( const C_BaseAnimating *pAnimating, BoneMatrix_t *pBones )
 	{
 		m_pAnimating = pAnimating;
 		m_pBones = pBones;
@@ -99,7 +105,7 @@ inline void CBoneAccessor::SetWritableBones( int flags )
 	m_WritableBones = flags;
 }
 
-inline const matrix3x4_t& CBoneAccessor::GetBone( int iBone ) const
+inline const BoneMatrix_t& CBoneAccessor::GetBone( int iBone ) const
 {
 #if defined( CLIENT_DLL ) && defined( _DEBUG )
 	SanityCheckBone( iBone, true );
@@ -107,7 +113,7 @@ inline const matrix3x4_t& CBoneAccessor::GetBone( int iBone ) const
 	return m_pBones[iBone];
 }
 
-inline const matrix3x4_t& CBoneAccessor::operator[]( int iBone ) const
+inline const BoneMatrix_t& CBoneAccessor::operator[]( int iBone ) const
 {
 #if defined( CLIENT_DLL ) && defined( _DEBUG )
 	SanityCheckBone( iBone, true );
@@ -115,7 +121,7 @@ inline const matrix3x4_t& CBoneAccessor::operator[]( int iBone ) const
 	return m_pBones[iBone];
 }
 
-inline matrix3x4_t& CBoneAccessor::GetBoneForWrite( int iBone )
+inline BoneMatrix_t& CBoneAccessor::GetBoneForWrite( int iBone )
 {
 #if defined( CLIENT_DLL ) && defined( _DEBUG )
 	SanityCheckBone( iBone, false );
@@ -123,7 +129,7 @@ inline matrix3x4_t& CBoneAccessor::GetBoneForWrite( int iBone )
 	return m_pBones[iBone];
 }
 
-inline matrix3x4_t *CBoneAccessor::GetBoneArrayForWrite( void ) const
+inline BoneMatrix_t *CBoneAccessor::GetBoneArrayForWrite( void ) const
 {
 	return m_pBones;
 }

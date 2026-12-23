@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -33,8 +33,6 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-
-extern CBaseEntity *FindPickerEntity( CBasePlayer *pPlayer );
 
 extern bool			g_fGameOver;
 
@@ -114,11 +112,14 @@ const char *GetGameDescription()
 //-----------------------------------------------------------------------------
 // Purpose: Precache game-specific models & sounds
 //-----------------------------------------------------------------------------
+PRECACHE_REGISTER_BEGIN( GLOBAL, ClientGamePrecache )
+	// Materials used by the client effects
+	PRECACHE( MODEL, "sprites/white.vmt" );
+	PRECACHE( MODEL, "sprites/physbeam.vmt" );
+PRECACHE_REGISTER_END()
+
 void ClientGamePrecache( void )
 {
-	// Materials used by the client effects
-	CBaseEntity::PrecacheModel( "sprites/white.vmt" );
-	CBaseEntity::PrecacheModel( "sprites/physbeam.vmt" );
 }
 
 
@@ -152,7 +153,7 @@ void GameStartFrame( void )
 	if ( g_fGameOver )
 		return;
 
-	gpGlobals->teamplay = teamplay.GetInt() ? true : false;
+	gpGlobals->teamplay = teamplay.GetBool();
 }
 
 //=========================================================

@@ -232,14 +232,31 @@ public:
 	// Begins, ends 3D painting
 	virtual void Begin3DPaint( int iLeft, int iTop, int iRight, int iBottom, bool bRenderToTexture = true );
 	virtual void End3DPaint();
+	virtual void SetAppDrivesInput( bool bLetAppDriveInput ) {}
+	virtual void Begin3DPaint( int iLeft, int iTop, int iRight, int iBottom ) { Begin3DPaint( iLeft, iTop, iRight, iBottom, true ); }
+	virtual void End3DPaint( bool bIgnoreAlphaWhenCompositing ) { End3DPaint(); }
+	virtual void DrawColoredText( vgui::HFont font, int x, int y, int r, int g, int b, int a, char *fmt, ... )
+	{
+		va_list argptr;
+		va_start( argptr, fmt );
+		DrawColoredText( font, x, y, r, g, b, a, (const char *)fmt, argptr );
+		va_end( argptr );
+	}
+	virtual void DrawColoredTextRect( vgui::HFont font, int x, int y, int w, int h, int r, int g, int b, int a, char *fmt, ... ) {}
+	virtual void DrawTextHeight( vgui::HFont font, int w, int& h, char *fmt, ... ) { h = 0; }
+	virtual int	DrawTextLen( vgui::HFont font, char *fmt, ... ) { return 0; }
+	virtual void SetInputContext( InputContextHandle_t hContext ) {}
+	virtual void DrawTexturedSubRectGradient( int x0, int y0, int x1, int y1, float texs0, float text0, float texs1, float text1, Color colStart, Color colEnd, bool bHorizontal ) {}
+	virtual void DrawSetTextureRGBALinear( int id, const unsigned char *rgba, int wide, int tall ) { DrawSetTextureRGBA( id, rgba, wide, tall, 0, false ); }
 
-	virtual void BeginSkinCompositionPainting() OVERRIDE;
-	virtual void EndSkinCompositionPainting() OVERRIDE;
+
+	virtual void BeginSkinCompositionPainting();
+	virtual void EndSkinCompositionPainting();
 
 	// Disable clipping during rendering
 	virtual void DisableClipping( bool bDisable ) OVERRIDE;
-	virtual void GetClippingRect( int &left, int &top, int &right, int &bottom, bool &bClippingDisabled ) OVERRIDE;
-	virtual void SetClippingRect( int left, int top, int right, int bottom ) OVERRIDE;
+	virtual void GetClippingRect( int &left, int &top, int &right, int &bottom, bool &bClippingDisabled );
+	virtual void SetClippingRect( int left, int top, int right, int bottom );
 
 	// Prevents vgui from changing the cursor
 	virtual bool IsCursorLocked() const;
@@ -324,6 +341,9 @@ public:
 
 	virtual void OffsetAbsPos( int &x, int &y );
 
+	virtual void SetAbsPosForContext( int id, int x, int y );
+	virtual void GetAbsPosForContext( int id, int &x, int& y );
+
 	virtual void GetKernedCharWidth( HFont font, wchar_t ch, wchar_t chBefore, wchar_t chAfter, float &wide, float &flabcA );
 	
 
@@ -332,8 +352,8 @@ public:
 	virtual void *Deprecated_AccessChromeHTMLController() { return NULL; }
 
 	virtual void SetFullscreenViewport( int x, int y, int w, int h ) OVERRIDE;
-	virtual void SetFullscreenViewportAndRenderTarget( int x, int y, int w, int h, ITexture *pRenderTarget ) OVERRIDE;
-	virtual void GetFullscreenViewportAndRenderTarget( int & x, int & y, int & w, int & h, ITexture **ppRenderTarget ) OVERRIDE;
+	virtual void SetFullscreenViewportAndRenderTarget( int x, int y, int w, int h, ITexture *pRenderTarget );
+	virtual void GetFullscreenViewportAndRenderTarget( int & x, int & y, int & w, int & h, ITexture **ppRenderTarget );
 	virtual void GetFullscreenViewport( int & x, int & y, int & w, int & h ) OVERRIDE;
 	virtual void PushFullscreenViewport() OVERRIDE;
 	virtual void PopFullscreenViewport() OVERRIDE;
@@ -549,6 +569,24 @@ private:
 
 	ScreenOverride_t m_ScreenSizeOverride;
 	ScreenOverride_t m_ScreenPosOverride;
+
+
+	struct ContextAbsPos_t
+	{
+		ContextAbsPos_t() : id( -1 )
+		{
+			m_nPos[ 0 ] = m_nPos[ 1 ] = 0;
+		}
+
+		static bool Less( const ContextAbsPos_t &lhs, const ContextAbsPos_t &rhs )
+		{
+			return lhs.id < rhs.id;
+		}
+		int id;
+		int m_nPos[ 2 ];
+	};
+
+	CUtlRBTree< ContextAbsPos_t > m_ContextAbsPos;
 
 	int m_nFullscreenViewportX;
 	int m_nFullscreenViewportY;

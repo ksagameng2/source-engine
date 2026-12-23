@@ -9,6 +9,7 @@
 #include "tier1/strtools.h"
 #include "tier1/utllinkedlist.h"
 #include "tier1/KeyValues.h"
+#include "tier1/convar.h"
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/MaterialSystemUtil.h"
@@ -146,11 +147,11 @@ void CBinkMaterialRGBTextureRegenerator::RegenerateTextureBits( ITexture *pTextu
 
 	// Verify the destination texture is set up correctly
 	Assert( pVTFTexture->Format() == IMAGE_FORMAT_RGB888 );
-	Assert( pVTFTexture->RowSizeInBytes( 0 ) >= pVTFTexture->Width() * 4 );
+	Assert( pVTFTexture->RowSizeInBytes( 0 ) >= pVTFTexture->Width() * 3 );
 	Assert( pVTFTexture->Width() >= m_nSourceWidth );
 	Assert( pVTFTexture->Height() >= m_nSourceHeight );
 
-	// Copy directly from the Quicktime GWorld
+	// Copy the decoded RGB rows into the texture.
 	BYTE   *pImageData	= pVTFTexture->ImageData();
 	int dstStride = pVTFTexture->RowSizeInBytes( 0 );
 
@@ -185,11 +186,30 @@ CBinkMaterial::CBinkMaterial() :
 	m_pFileName( nullptr ),
 	m_bInitCalled( false ),
 	m_AVFrame( nullptr ),
-	m_AVPkt( nullptr )
+	m_AVPkt( nullptr ),
+	m_AVFmtCtx( nullptr ),
+	m_AVVideoStreamID( -1 ),
+	m_AVAudioStreamID( -1 ),
+	m_AVVideoDecCtx( nullptr ),
+	m_AVAudioDecCtx( nullptr ),
+	m_AVVideoStream( nullptr ),
+	m_AVAudioStream( nullptr ),
+	m_bDemuxEOF( false ),
+	m_pSwrCtx( nullptr ),
+	m_pAudioFrame( nullptr ),
+	m_nAudioSampleRate( 44100 ),
+	m_pResampleBuf( nullptr ),
+	m_nResampleBufSize( 0 ),
+	m_pAudioRing( nullptr ),
+	m_nAudioRingCap( 0 ),
+	m_nAudioRingRead( 0 ),
+	m_nAudioRingWrite( 0 ),
+	m_nAudioRingCount( 0 ),
+#if defined( POSIX )
+	m_bAudioMutexInit( false ),
+#endif
+	m_RGBData( nullptr )
 {
-	memset( m_AVVideoData, 0, sizeof(m_AVVideoData) );
-	memset( m_AVVideoLinesize, 0, sizeof(m_AVVideoLinesize) );
-
 	Reset();
 }
 
@@ -207,18 +227,12 @@ CBinkMaterial::~CBinkMaterial()
 	av_frame_free( &m_AVFrame );
 	av_packet_free( &m_AVPkt );
 
-	if( m_AVVideoData[0] )
-		av_free(m_AVVideoData[0]);
-
-	if( m_AVFmtCtx )
-		avformat_close_input( &m_AVFmtCtx );
+	CloseFile();
 }
 
 
 void CBinkMaterial::Reset()
 {
-	printf("CBinkMaterial::Reset()\n");
-
 	SetFileName( nullptr );
 
 	DestroyProceduralTexture();
@@ -230,7 +244,6 @@ void CBinkMaterial::Reset()
 	m_VideoFrameWidth = 0;
 	m_VideoFrameHeight = 0;
 
-	m_AVPixFormat = 0;
 	m_PlaybackFlags = VideoPlaybackFlags::NO_PLAYBACK_OPTIONS;
 
 	m_bMovieInitialized = false;
@@ -242,7 +255,7 @@ void CBinkMaterial::Reset()
 	m_bHasAudio = false;
 	m_bMuted = false;
 
-	m_CurrentVolume = 0.0f;
+	m_CurrentVolume = 1.0f;
 
 	m_QTMovieTimeScale = 0;
 	m_QTMovieDuration = 0;
@@ -254,26 +267,12 @@ void CBinkMaterial::Reset()
 	if( !m_AVPkt)
 		m_AVPkt = av_packet_alloc();
 
-	m_RGBData = nullptr;
-
-	m_AVFmtCtx = nullptr;
+	CloseFile();
 	m_AVAudioStream = nullptr;
 	m_AVVideoStream = nullptr;
 
 	AssertMsg( m_AVFrame, "av_frame_alloc return nullptr\n" );
 	AssertMsg( m_AVPkt, "av_packet_alloc return nullptr\n"  );
-
-	if( m_AVVideoData[0] )
-	{
-		av_free(m_AVVideoData[0]);
-		m_AVVideoData[0] = nullptr;
-	}
-
-	if( m_AVFmtCtx )
-	{
-		avformat_close_input( &m_AVFmtCtx );
-		m_AVFmtCtx = nullptr;
-	}
 
 	m_LastResult = VideoResult::SUCCESS;
 }
@@ -334,14 +333,359 @@ bool CBinkMaterial::HasAudio()
 }
 
 
+void CBinkMaterial::ClearVideoPacketQueue()
+{
+	for ( int i = 0; i < m_VideoPackets.Count(); ++i )
+	{
+		av_packet_free( &m_VideoPackets[i] );
+	}
+	m_VideoPackets.RemoveAll();
+}
+
+void CBinkMaterial::InitAudio()
+{
+	if ( BITFLAGS_SET( m_PlaybackFlags, VideoPlaybackFlags::NO_AUDIO ) || !m_AVFmtCtx )
+	{
+		m_bHasAudio = false;
+		return;
+	}
+
+	if ( open_codec_context( &m_AVAudioStreamID, &m_AVAudioDecCtx, m_AVFmtCtx, AVMEDIA_TYPE_AUDIO ) < 0 )
+	{
+		m_bHasAudio = false;
+		return;
+	}
+
+	m_AVAudioStream = m_AVFmtCtx->streams[m_AVAudioStreamID];
+	m_pAudioFrame = av_frame_alloc();
+	if ( !m_pAudioFrame )
+	{
+		ShutdownAudio();
+		return;
+	}
+
+	// Match CAudioDeviceAudioQueue (SOUND_DMA_SPEED = 44100 Hz, stereo, 16-bit signed PCM).
+	m_nAudioSampleRate = 44100;
+	int nInRate = ( m_AVAudioDecCtx->sample_rate > 0 ) ? m_AVAudioDecCtx->sample_rate : 44100;
+
+	AVChannelLayout outLayout = AV_CHANNEL_LAYOUT_STEREO;
+	AVChannelLayout inLayout;
+	memset( &inLayout, 0, sizeof( inLayout ) );
+	if ( m_AVAudioDecCtx->ch_layout.nb_channels > 0 )
+	{
+		av_channel_layout_copy( &inLayout, &m_AVAudioDecCtx->ch_layout );
+	}
+	else
+	{
+		av_channel_layout_default( &inLayout, 2 );
+	}
+
+	int ret = swr_alloc_set_opts2(
+		&m_pSwrCtx,
+		&outLayout,
+		AV_SAMPLE_FMT_S16,
+		m_nAudioSampleRate,
+		&inLayout,
+		m_AVAudioDecCtx->sample_fmt,
+		nInRate,
+		0,
+		nullptr );
+	av_channel_layout_uninit( &inLayout );
+	av_channel_layout_uninit( &outLayout );
+
+	if ( ret < 0 || !m_pSwrCtx || swr_init( m_pSwrCtx ) < 0 )
+	{
+		Warning( "CBinkMaterial: failed to initialize swresample for audio stream %d\n", m_AVAudioStreamID );
+		ShutdownAudio();
+		return;
+	}
+
+	// 2 seconds of interleaved 16-bit stereo PCM
+	m_nAudioRingCap = m_nAudioSampleRate * 4 * 2;
+	m_pAudioRing = static_cast< uint8_t * >( av_malloc( m_nAudioRingCap ) );
+	if ( !m_pAudioRing )
+	{
+		ShutdownAudio();
+		return;
+	}
+	m_nAudioRingRead = 0;
+	m_nAudioRingWrite = 0;
+	m_nAudioRingCount = 0;
+
+#if defined( POSIX )
+	if ( pthread_mutex_init( &m_AudioMutex, nullptr ) != 0 )
+	{
+		ShutdownAudio();
+		return;
+	}
+	m_bAudioMutexInit = true;
+#endif
+
+	m_bHasAudio = true;
+	DevMsg( "CBinkMaterial: audio enabled (stream=%d in=%d Hz -> %d Hz stereo S16)\n", m_AVAudioStreamID, nInRate, m_nAudioSampleRate );
+}
+
+void CBinkMaterial::ShutdownAudio()
+{
+	m_bHasAudio = false;
+#if defined( POSIX )
+	if ( m_bAudioMutexInit )
+	{
+		pthread_mutex_destroy( &m_AudioMutex );
+		m_bAudioMutexInit = false;
+	}
+#endif
+
+	av_freep( &m_pAudioRing );
+	m_nAudioRingCap = 0;
+	m_nAudioRingRead = 0;
+	m_nAudioRingWrite = 0;
+	m_nAudioRingCount = 0;
+
+	av_freep( &m_pResampleBuf );
+	m_nResampleBufSize = 0;
+
+	av_frame_free( &m_pAudioFrame );
+	swr_free( &m_pSwrCtx );
+	avcodec_free_context( &m_AVAudioDecCtx );
+	m_AVAudioStream = nullptr;
+	m_AVAudioStreamID = -1;
+}
+
+int CBinkMaterial::AudioRingAvailable()
+{
+#if defined( POSIX )
+	if ( !m_bAudioMutexInit )
+		return 0;
+
+	pthread_mutex_lock( &m_AudioMutex );
+	int nCount = m_nAudioRingCount;
+	pthread_mutex_unlock( &m_AudioMutex );
+	return nCount;
+#else
+	return m_nAudioRingCount;
+#endif
+}
+
+void CBinkMaterial::ClearAudioRing()
+{
+#if defined( POSIX )
+	if ( !m_bAudioMutexInit )
+		return;
+
+	pthread_mutex_lock( &m_AudioMutex );
+	m_nAudioRingRead = 0;
+	m_nAudioRingWrite = 0;
+	m_nAudioRingCount = 0;
+	pthread_mutex_unlock( &m_AudioMutex );
+#else
+	m_nAudioRingRead = 0;
+	m_nAudioRingWrite = 0;
+	m_nAudioRingCount = 0;
+#endif
+}
+
+void CBinkMaterial::WriteAudioPCM( const uint8_t *pData, int nBytes )
+{
+	if ( !m_pAudioRing || !pData || nBytes <= 0 )
+		return;
+
+#if defined( POSIX )
+	if ( !m_bAudioMutexInit )
+		return;
+	pthread_mutex_lock( &m_AudioMutex );
+#endif
+	const int nFree = m_nAudioRingCap - m_nAudioRingCount;
+	const int nToWrite = ( nBytes < nFree ) ? nBytes : nFree;
+	if ( nToWrite > 0 )
+	{
+		const int nFirst = m_nAudioRingCap - m_nAudioRingWrite;
+		if ( nToWrite <= nFirst )
+		{
+			memcpy( m_pAudioRing + m_nAudioRingWrite, pData, nToWrite );
+		}
+		else
+		{
+			memcpy( m_pAudioRing + m_nAudioRingWrite, pData, nFirst );
+			memcpy( m_pAudioRing, pData + nFirst, nToWrite - nFirst );
+		}
+		m_nAudioRingWrite = ( m_nAudioRingWrite + nToWrite ) % m_nAudioRingCap;
+		m_nAudioRingCount += nToWrite;
+	}
+#if defined( POSIX )
+	pthread_mutex_unlock( &m_AudioMutex );
+#endif
+}
+
+void CBinkMaterial::DecodeAudioPacket( AVPacket *pPkt )
+{
+	if ( !m_AVAudioDecCtx || !m_pSwrCtx || !m_pAudioFrame || !pPkt )
+		return;
+
+	if ( avcodec_send_packet( m_AVAudioDecCtx, pPkt ) < 0 )
+		return;
+
+	while ( avcodec_receive_frame( m_AVAudioDecCtx, m_pAudioFrame ) >= 0 )
+	{
+		const int nOutSamples = swr_get_out_samples( m_pSwrCtx, m_pAudioFrame->nb_samples );
+		if ( nOutSamples <= 0 )
+		{
+			av_frame_unref( m_pAudioFrame );
+			continue;
+		}
+
+		const int nNeededBytes = av_samples_get_buffer_size( nullptr, 2, nOutSamples, AV_SAMPLE_FMT_S16, 1 );
+		if ( nNeededBytes > m_nResampleBufSize )
+		{
+			uint8_t *pNewBuf = static_cast< uint8_t * >( av_realloc( m_pResampleBuf, nNeededBytes ) );
+			if ( !pNewBuf )
+			{
+				av_frame_unref( m_pAudioFrame );
+				continue;
+			}
+			m_pResampleBuf = pNewBuf;
+			m_nResampleBufSize = nNeededBytes;
+		}
+
+		uint8_t *outPlanes[1] = { m_pResampleBuf };
+		const int nConverted = swr_convert(
+			m_pSwrCtx,
+			outPlanes,
+			nOutSamples,
+			const_cast< const uint8_t ** >( m_pAudioFrame->extended_data ),
+			m_pAudioFrame->nb_samples );
+		if ( nConverted > 0 )
+		{
+			WriteAudioPCM( m_pResampleBuf, nConverted * 4 );
+		}
+
+		av_frame_unref( m_pAudioFrame );
+	}
+}
+
+void CBinkMaterial::FillAudioBuffer()
+{
+	if ( !m_AVFmtCtx || !m_AVAudioDecCtx || !m_AVPkt || m_bDemuxEOF )
+		return;
+
+	// Keep ~0.5s of audio buffered without queueing too many video packets.
+	const int nTargetBytes = m_nAudioSampleRate * 2;
+	while ( AudioRingAvailable() < nTargetBytes && m_VideoPackets.Count() < 120 )
+	{
+		int ret = av_read_frame( m_AVFmtCtx, m_AVPkt );
+		if ( ret == AVERROR_EOF )
+		{
+			m_bDemuxEOF = true;
+			break;
+		}
+		if ( ret < 0 )
+			break;
+
+		if ( m_AVPkt->stream_index == m_AVAudioStreamID )
+		{
+			DecodeAudioPacket( m_AVPkt );
+			av_packet_unref( m_AVPkt );
+		}
+		else if ( m_AVPkt->stream_index == m_AVVideoStreamID )
+		{
+			AVPacket *pQueued = av_packet_alloc();
+			if ( pQueued )
+			{
+				av_packet_move_ref( pQueued, m_AVPkt );
+				m_VideoPackets.AddToTail( pQueued );
+			}
+			else
+			{
+				av_packet_unref( m_AVPkt );
+			}
+		}
+		else
+		{
+			av_packet_unref( m_AVPkt );
+		}
+	}
+}
+
+bool CBinkMaterial::MixAudio( uint8_t *pStream, int nLen )
+{
+	if ( !pStream || nLen <= 0 || !m_bHasAudio || !m_bMoviePlaying || m_bMoviePaused || m_bMuted )
+		return false;
+
+	static ConVarRef volumeConVar( "volume" );
+	static ConVarRef movieVolumeScaleConVar( "movie_volume_scale" );
+	float flGain = m_CurrentVolume
+		* ( volumeConVar.IsValid() ? volumeConVar.GetFloat() : 1.0f )
+		* ( movieVolumeScaleConVar.IsValid() ? movieVolumeScaleConVar.GetFloat() : 1.0f );
+	if ( flGain <= 0.0f )
+		return false;
+	if ( flGain > 1.0f )
+		flGain = 1.0f;
+
+	uint8_t tempBuf[4096];
+	int nOffset = 0;
+	bool bMixed = false;
+	while ( nOffset < nLen )
+	{
+		int nChunk = nLen - nOffset;
+		if ( nChunk > static_cast< int >( sizeof( tempBuf ) ) )
+			nChunk = static_cast< int >( sizeof( tempBuf ) );
+
+		int nCopied = 0;
+#if defined( POSIX )
+		if ( !m_bAudioMutexInit )
+			break;
+		pthread_mutex_lock( &m_AudioMutex );
+#endif
+		if ( m_pAudioRing && m_nAudioRingCount > 0 )
+		{
+			const int nToCopy = ( m_nAudioRingCount < nChunk ) ? m_nAudioRingCount : nChunk;
+			const int nFirst = m_nAudioRingCap - m_nAudioRingRead;
+			if ( nToCopy <= nFirst )
+			{
+				memcpy( tempBuf, m_pAudioRing + m_nAudioRingRead, nToCopy );
+			}
+			else
+			{
+				memcpy( tempBuf, m_pAudioRing + m_nAudioRingRead, nFirst );
+				memcpy( tempBuf + nFirst, m_pAudioRing, nToCopy - nFirst );
+			}
+			m_nAudioRingRead = ( m_nAudioRingRead + nToCopy ) % m_nAudioRingCap;
+			m_nAudioRingCount -= nToCopy;
+			nCopied = nToCopy;
+		}
+#if defined( POSIX )
+		pthread_mutex_unlock( &m_AudioMutex );
+#endif
+
+		if ( nCopied <= 0 )
+			break;
+
+		const int nSamples = nCopied / static_cast< int >( sizeof( int16_t ) );
+		const int16_t *pSrc = reinterpret_cast< const int16_t * >( tempBuf );
+		int16_t *pDst = reinterpret_cast< int16_t * >( pStream + nOffset );
+		for ( int i = 0; i < nSamples; ++i )
+		{
+			int nMixed = static_cast< int >( pDst[i] ) + static_cast< int >( pSrc[i] * flGain );
+			if ( nMixed > 32767 ) nMixed = 32767;
+			else if ( nMixed < -32768 ) nMixed = -32768;
+			pDst[i] = static_cast< int16_t >( nMixed );
+		}
+
+		nOffset += nCopied;
+		bMixed = true;
+	}
+
+	return bMixed;
+}
+
 bool CBinkMaterial::SetVolume( float fVolume )
 {
 	clamp( fVolume, 0.0f, 1.0f );
 
 	m_CurrentVolume = fVolume;
 
-	SetResult( VideoResult::AUDIO_ERROR_OCCURED );
-	return false;
+	SetResult( VideoResult::SUCCESS );
+	return true;
 }
 
 
@@ -363,12 +707,6 @@ void CBinkMaterial::SetMuted( bool bMuteState )
 	}
 
 	m_bMuted = bMuteState;
-
-	if ( m_bHasAudio )
-	{
-
-	}
-
 	SetResult( VideoResult::SUCCESS );
 }
 
@@ -385,27 +723,15 @@ VideoResult_t CBinkMaterial::SoundDeviceCommand( VideoSoundDeviceOperation_t ope
 
 	switch( operation )
 	{
-		// On win32, we try and create an audio context from a GUID
+		case VideoSoundDeviceOperation::SDLMIXER_CALLBACK:
+		{
+			if ( !pDevice || !pData )
+				return SetResult( VideoResult::BAD_INPUT_PARAMETERS );
+			int nLen = *static_cast< int * >( pData );
+			return MixAudio( static_cast< uint8_t * >( pDevice ), nLen ) ? SetResult( VideoResult::SUCCESS ) : SetResult( VideoResult::OPERATION_NOT_SUPPORTED );
+		}
 		case VideoSoundDeviceOperation::SET_DIRECT_SOUND_DEVICE:
-		{
-#if defined ( WIN32 )
-			SAFE_RELEASE_AUDIOCONTEXT( m_AudioContext );
-			return ( CreateMovieAudioContext( m_bHasAudio, m_QTMovie, &m_AudioContext ) ? SetResult( VideoResult::SUCCESS ) : SetResult( VideoResult::AUDIO_ERROR_OCCURED ) );
-#else
-			// On any other OS, we don't support this operation
-			return SetResult( VideoResult::OPERATION_NOT_SUPPORTED );
-#endif
-		}
 		case VideoSoundDeviceOperation::SET_SOUND_MANAGER_DEVICE:
-		{
-#if defined ( OSX )
-			SAFE_RELEASE_AUDIOCONTEXT( m_AudioContext );
-			return ( CreateMovieAudioContext( m_bHasAudio, m_QTMovie, &m_AudioContext ) ? SetResult( VideoResult::SUCCESS ) : SetResult( VideoResult::AUDIO_ERROR_OCCURED ) );
-#else
-			// On any other OS, we don't support this operation
-			return SetResult( VideoResult::OPERATION_NOT_SUPPORTED );
-#endif
-		}
 		case VideoSoundDeviceOperation::SET_LIB_AUDIO_DEVICE:
 		case VideoSoundDeviceOperation::HOOK_X_AUDIO:
 		case VideoSoundDeviceOperation::SET_MILES_SOUND_DEVICE:
@@ -426,23 +752,19 @@ VideoResult_t CBinkMaterial::SoundDeviceCommand( VideoSoundDeviceOperation_t ope
 //-----------------------------------------------------------------------------
 bool CBinkMaterial::Init( const char *pMaterialName, const char *pFileName, VideoPlaybackFlags_t flags )
 {
-	printf("CBinkMaterial::Init\n");
-
 	SetResult( VideoResult::BAD_INPUT_PARAMETERS );
 	AssertExitF( IS_NOT_EMPTY( pFileName ) );
 	AssertExitF( m_bInitCalled == false );
 
 	m_PlaybackFlags	= flags;
+	m_bLoopMovie = BITFLAGS_SET( flags, VideoPlaybackFlags::LOOP_VIDEO );
 
-	OpenMovie( pFileName );	// Open up the Quicktime file
+	OpenMovie( pFileName );
 
-	if ( !m_bMovieInitialized )
+	if ( !m_bMovieInitialized || !m_AVFrame || !m_AVPkt )
 	{
-		return false;					// Something bad happened when we went to open
+		return false;
 	}
-
-	// Now we can properly setup our regenerators
-//	m_TextureRegen.SetSourceGWorld( m_MovieGWorld, m_VideoFrameWidth, m_VideoFrameHeight );
 
 	CreateProceduralTexture( pMaterialName );
 	CreateProceduralMaterial( pMaterialName );
@@ -450,7 +772,8 @@ bool CBinkMaterial::Init( const char *pMaterialName, const char *pFileName, Vide
 	// Start movie playback
 	if ( !BITFLAGS_SET( m_PlaybackFlags, VideoPlaybackFlags::DONT_AUTO_START_VIDEO ) )
 	{
-		StartVideo();
+		if ( !StartVideo() )
+			return false;
 	}
 
 	m_bInitCalled = true;				// Look, if you only got one shot...
@@ -573,16 +896,12 @@ bool CBinkMaterial::StartVideo()
 	}
 
 	m_NextInterestingTimeToPlay = Plat_FloatTime();
-
-	printf("Movie start time = %lf\n", Plat_FloatTime());
+	FillAudioBuffer();
 
 	// Transition to playing state
 	m_bMovieInitialized = false;
 	m_bMoviePlaying = true;
-
-	Update();
-
-	return true;
+	return Update();
 }
 
 
@@ -621,58 +940,93 @@ bool CBinkMaterial::Update( void )
 	if ( m_bMoviePaused )
 		return true;			// reuse the last frame
 
-	// Get current time in the movie
-	float curMovieTime; // = GetMovieTime( m_QTMovie, nullptr );
+	FillAudioBuffer();
 
-	if( m_NextInterestingTimeToPlay > Plat_FloatTime() )
+	if ( m_NextInterestingTimeToPlay > Plat_FloatTime() )
 		return true;
 
 	m_NextInterestingTimeToPlay += m_MovieFrameDuration;
-
-	/* read frames from the file */
-
-	int ret;
-	while( (ret = av_read_frame(m_AVFmtCtx, m_AVPkt)) >= 0 )
+	int ret = AVERROR( EAGAIN );
+	while ( true )
 	{
-		if (m_AVPkt->stream_index == m_AVVideoStreamID)
+		if ( m_VideoPackets.Count() > 0 )
 		{
-			avcodec_send_packet(m_AVVideoDecCtx, m_AVPkt);
-
-			ret = avcodec_receive_frame(m_AVVideoDecCtx, m_AVFrame);
-			if (ret < 0)
-			{
-				av_packet_unref(m_AVPkt);
-				return true;
-			}
-
-			// write the frame data to output file
-			if (m_AVVideoDecCtx->codec->type == AVMEDIA_TYPE_VIDEO)
-			{
-				av_image_copy(m_AVVideoData, m_AVVideoLinesize, (const uint8_t **)(m_AVFrame->data), m_AVFrame->linesize, m_AVPixFormat, m_VideoFrameWidth, m_VideoFrameHeight);
-			}
-
-			av_frame_unref(m_AVFrame);
+			AVPacket *pVidPkt = m_VideoPackets[0];
+			m_VideoPackets.Remove( 0 );
+			ret = avcodec_send_packet( m_AVVideoDecCtx, pVidPkt );
+			av_packet_free( &pVidPkt );
+			if ( ret < 0 )
+				break;
+			ret = avcodec_receive_frame( m_AVVideoDecCtx, m_AVFrame );
+			if ( ret != AVERROR( EAGAIN ) )
+				break;
+			continue;
+		}
+		if ( m_bDemuxEOF )
+		{
+			ret = AVERROR_EOF;
 			break;
 		}
+		ret = av_read_frame( m_AVFmtCtx, m_AVPkt );
+		if ( ret == AVERROR_EOF )
+		{
+			m_bDemuxEOF = true;
+			break;
+		}
+		if ( ret < 0 )
+			break;
 
-		av_packet_unref(m_AVPkt);
+		if ( m_AVPkt->stream_index == m_AVAudioStreamID )
+		{
+			DecodeAudioPacket( m_AVPkt );
+			av_packet_unref( m_AVPkt );
+			continue;
+		}
+		if ( m_AVPkt->stream_index != m_AVVideoStreamID )
+		{
+			av_packet_unref( m_AVPkt );
+			continue;
+		}
+
+		ret = avcodec_send_packet( m_AVVideoDecCtx, m_AVPkt );
+		av_packet_unref( m_AVPkt );
+		if ( ret < 0 )
+			break;
+		ret = avcodec_receive_frame( m_AVVideoDecCtx, m_AVFrame );
+		if ( ret != AVERROR( EAGAIN ) )
+			break;
 	}
 
-
-	if( ret < 0 )
+	if ( ret == AVERROR_EOF && m_bLoopMovie &&
+		av_seek_frame( m_AVFmtCtx, m_AVVideoStreamID, 0, AVSEEK_FLAG_BACKWARD ) >= 0 )
 	{
+		ClearVideoPacketQueue();
+		ClearAudioRing();
+		avcodec_flush_buffers( m_AVVideoDecCtx );
+		if ( m_AVAudioDecCtx )
+			avcodec_flush_buffers( m_AVAudioDecCtx );
+		m_bDemuxEOF = false;
+		m_NextInterestingTimeToPlay = Plat_FloatTime();
+		FillAudioBuffer();
+		return true;
+	}
+
+	if ( ret < 0 || m_AVFrame->format != AV_PIX_FMT_YUV420P ||
+		m_AVFrame->linesize[0] <= 0 || m_AVFrame->linesize[1] <= 0 || m_AVFrame->linesize[1] != m_AVFrame->linesize[2] ||
+		m_AVFrame->width != m_VideoFrameWidth || m_AVFrame->height != m_VideoFrameHeight )
+	{
+		Warning( "CBinkMaterial::Update: stopping '%s' (ret=%d fmt=%d size=%dx%d expected=%dx%d ls=[%d,%d,%d])\n",
+			m_pFileName ? m_pFileName : "(null)", ret, m_AVFrame->format,
+			m_AVFrame->width, m_AVFrame->height, m_VideoFrameWidth, m_VideoFrameHeight,
+			m_AVFrame->linesize[0], m_AVFrame->linesize[1], m_AVFrame->linesize[2] );
 		StopVideo();
 		return false;
 	}
 
-
-
-	yuv420_rgb24_std( m_VideoFrameWidth, m_VideoFrameHeight, m_AVVideoData[0],
-			m_AVVideoData[0]+m_VideoFrameHeight*m_VideoFrameWidth,
-			m_AVVideoData[0]+m_VideoFrameWidth*m_VideoFrameHeight+((m_VideoFrameWidth+1)/2)*((m_VideoFrameHeight+1)/2),
-			m_VideoFrameWidth, (m_VideoFrameWidth+1)/2, m_RGBData, m_VideoFrameWidth*3, YCBCR_601
-		);
-
+	yuv420_rgb24_std( m_VideoFrameWidth, m_VideoFrameHeight,
+		m_AVFrame->data[0], m_AVFrame->data[1], m_AVFrame->data[2],
+		m_AVFrame->linesize[0], m_AVFrame->linesize[1], m_RGBData, m_VideoFrameWidth * 3, YCBCR_601 );
+	av_frame_unref( m_AVFrame );
 	m_Texture->Download();
 
 	SetResult( VideoResult::SUCCESS );
@@ -806,8 +1160,6 @@ bool CBinkMaterial::SetTime( float flTime )
 //-----------------------------------------------------------------------------
 void CBinkMaterial::CreateProceduralTexture( const char *pTextureName )
 {
-	printf("CBinkMaterial::CreateProceduralTexture\n");
-
 	AssertIncRange( m_VideoFrameWidth, cMinVideoFrameWidth, cMaxVideoFrameWidth );
 	AssertIncRange( m_VideoFrameHeight, cMinVideoFrameHeight, cMaxVideoFrameHeight );
 	AssertStr( pTextureName );
@@ -930,17 +1282,10 @@ void CBinkMaterial::OpenMovie( const char *theMovieFileName )
 		/* allocate image where the decoded image will be put */
 		m_VideoFrameWidth = m_AVVideoDecCtx->width;
 		m_VideoFrameHeight = m_AVVideoDecCtx->height;
-		m_AVPixFormat = m_AVVideoDecCtx->pix_fmt;
-		size_t size = av_image_alloc(m_AVVideoData, m_AVVideoLinesize,
-							m_VideoFrameWidth, m_VideoFrameHeight, m_AVPixFormat, 1);
-
-		m_RGBData = calloc( m_VideoFrameWidth*m_VideoFrameHeight*3, 1 );
-
-		printf("m_AVVideoData size = %zu\nm_VideoFrameWidth=%d\nm_VideoFrameHeight=%d\n", size, m_VideoFrameWidth, m_VideoFrameHeight);
-
-		if (size < 0)
+		m_RGBData = static_cast<uint8_t *>( av_calloc( m_VideoFrameHeight, size_t( m_VideoFrameWidth ) * 3 ) );
+		if ( !m_RGBData )
 		{
-			Warning("Could not allocate raw video buffer\n", theMovieFileName);
+			Warning("Could not allocate raw video buffer for %s\n", theMovieFileName);
  			SetResult( VideoResult::SYSTEM_ERROR_OCCURED ) ;
 			Reset();
  			return;
@@ -954,10 +1299,11 @@ void CBinkMaterial::OpenMovie( const char *theMovieFileName )
 			return;
 	}
 
-	m_MovieFrameDuration = 1.0/((double)m_AVVideoStream->r_frame_rate.num/(double)m_AVVideoStream->r_frame_rate.den);
+	AVRational fps = av_guess_frame_rate( m_AVFmtCtx, m_AVVideoStream, NULL );
+	m_MovieFrameDuration = fps.num > 0 && fps.den > 0 ? av_q2d( av_inv_q( fps ) ) : 1.0 / 30.0;
 	m_TextureRegen.SetSourceImage( m_RGBData, m_VideoFrameWidth, m_VideoFrameHeight );
-	printf("Video FPS: %lf\n", (double)m_AVVideoStream->r_frame_rate.num/(double)m_AVVideoStream->r_frame_rate.den);
-
+	m_bDemuxEOF = false;
+	InitAudio();
 #if 0
 	Handle	MovieFileDataRef = nullptr;
 	OSType	MovieFileDataRefType = 0;
@@ -1068,11 +1414,13 @@ void CBinkMaterial::OpenMovie( const char *theMovieFileName )
 
 void CBinkMaterial::CloseFile()
 {
-	av_freep( &m_AVVideoData[0] );
+	ShutdownAudio();
+	ClearVideoPacketQueue();
+	avcodec_free_context( &m_AVVideoDecCtx );
 	avformat_close_input( &m_AVFmtCtx );
-	m_AVFmtCtx = nullptr;
-	free(m_RGBData);
-
+	m_TextureRegen.SetSourceImage( nullptr, 0, 0 );
+	av_freep( &m_RGBData );
+	m_bDemuxEOF = false;
 	SetFileName( nullptr );
 }
 

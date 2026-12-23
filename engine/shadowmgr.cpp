@@ -7,8 +7,10 @@
 //===========================================================================//
 
 
+#include "cl_splitscreen.h"
 #include "render_pch.h"
 #include "shadowmgr.h"
+#include "shaderapi/ishaderapi.h"
 #include "utllinkedlist.h"
 #include "utlvector.h"
 #include "interface.h"
@@ -117,6 +119,7 @@ static ConVar r_flashlightnodraw( "r_flashlightnodraw", "0" );
 
 static ConVar r_flashlightupdatedepth( "r_flashlightupdatedepth", "1" );
 static ConVar r_flashlightdrawdepth( "r_flashlightdrawdepth", "0" );
+static ConVar r_flashlightdrawdepthres( "r_flashlightdrawdepthres", "256" );
 static ConVar r_flashlightrenderworld(  "r_flashlightrenderworld", "1" );
 static ConVar r_flashlightrendermodels(  "r_flashlightrendermodels", "1" );
 static ConVar r_flashlightrender( "r_flashlightrender", "1" );
@@ -135,7 +138,7 @@ public:
 
 	// Methods inherited from IShadowMgr
 	virtual ShadowHandle_t CreateShadow( IMaterial* pMaterial, IMaterial* pModelMaterial, void* pBindProxy, int creationFlags );
-	virtual ShadowHandle_t CreateShadowEx( IMaterial* pMaterial, IMaterial* pModelMaterial, void* pBindProxy, int creationFlags );
+	virtual ShadowHandle_t CreateShadowEx( IMaterial* pMaterial, IMaterial* pModelMaterial, void* pBindProxy, int creationFlags, int nEntIndex );
 	virtual void DestroyShadow( ShadowHandle_t handle );
 	virtual void SetShadowMaterial( ShadowHandle_t handle, IMaterial* pMaterial, IMaterial* pModelMaterial, void* pBindProxy );
 	virtual void EnableShadow( ShadowHandle_t handle, bool bEnable );
@@ -155,6 +158,17 @@ public:
 	virtual void RemoveAllShadowsFromModel( ModelInstanceHandle_t handle );
  	virtual const ShadowInfo_t& GetInfo( ShadowHandle_t handle );
 	virtual void SetFlashlightRenderState( ShadowHandle_t handle );
+	virtual void FlashlightDrawCallback( ShadowDrawCallbackFn_t pCallback, void *pData );
+	virtual void DrawVolumetrics() override;
+	virtual void SetSinglePassFlashlightRenderState( ShadowHandle_t handle ) override;
+	virtual void PushSinglePassFlashlightStateEnabled( bool bEnable ) override;
+	virtual void PopSinglePassFlashlightStateEnabled( void ) override;
+	virtual bool SinglePassFlashlightModeEnabled( void ) override;
+	virtual void RemoveAllDecalsFromShadow( ShadowHandle_t handle ) override;
+	virtual void SkipShadowForEntity( int nEntIndex ) override;
+	ShadowHandle_t m_hSinglePassFlashlightState = SHADOW_HANDLE_INVALID;
+	CUtlVector<bool> m_SinglePassStack;
+	int m_nSkipShadowForEntIndex = INT_MIN;
 
 	// Methods inherited from IShadowMgrInternal
 	virtual void LevelInit( int nSurfCount );
@@ -188,7 +202,7 @@ public:
 	// Update the state for a flashlight.
 	virtual void UpdateFlashlightState( ShadowHandle_t shadowHandle, const FlashlightState_t &lightState );
 
-	virtual void DrawFlashlightDecals( int sortGroup, bool bDoMasking );
+	virtual void DrawFlashlightDecals( IMatRenderContext *pRenderContext, int sortGroup, bool bDoMasking, float flFade = 1.0f );
 	virtual void DrawFlashlightDecalsOnSingleSurface( SurfaceHandle_t surfID, bool bDoMasking );
 
 	virtual void DrawFlashlightOverlays( int sortGroup, bool bDoMasking );
@@ -199,6 +213,8 @@ public:
 	virtual void AddFlashlightRenderable( ShadowHandle_t shadow, IClientRenderable *pRenderable );
 	virtual void DrawFlashlightDecalsOnDisplacements( int sortGroup, CDispInfo **visibleDisps, int nVisibleDisps, bool bDoMasking );
 	virtual bool ModelHasShadows( ModelInstanceHandle_t instance );
+	virtual int SetupFlashlightRenderInstanceInfo( ShadowHandle_t *pUniqueFlashlights, uint32 *pModelUsageMask, int nUsageStride, int nInstanceCount, const ModelInstanceHandle_t *pInstance ) override;
+	virtual void GetFlashlightRenderInfo( FlashlightInstance_t *pFlashlightState, int nCount, const ShadowHandle_t *pHandles ) override;
 
 private:
 	enum
@@ -267,6 +283,8 @@ private:
 		
 		// Stencil bit used to mask this shadow
 		unsigned char	m_ucShadowStencilBit;
+
+		int				m_nEntIndex;
 	};
 
 	// Each surface has one of these, they reference the main shadow
@@ -330,6 +348,7 @@ private:
 		CMaterialsBuckets<SurfaceHandle_t> m_OccluderBuckets;
 
 		CUtlVector< IClientRenderable *> m_Renderables;
+		int m_nSplitscreenOwner;
 	};
 
 private:
@@ -420,9 +439,9 @@ private:
 	void AllocFlashlightMaterialBuckets( FlashlightHandle_t flashlightID );
 
 	// Render all projected textures (including shadows and flashlights)
-	void RenderProjectedTextures( const VMatrix* pModelToWorld );
+	void RenderProjectedTextures( IMatRenderContext *pRenderContext, const VMatrix* pModelToWorld );
 
-	void RenderFlashlights( bool bDoMasking, const VMatrix* pModelToWorld );
+	void RenderFlashlights( bool bDoMasking, bool bDoSimpleProjections, const VMatrix* pModelToWorld );
 
 	void SetFlashlightStencilMasks( bool bDoMasking );
 
@@ -430,9 +449,9 @@ private:
 
 	void EnableStencilAndScissorMasking( IMatRenderContext *pRenderContext, const FlashlightInfo_t &flashlightInfo, bool bDoMasking );
 
-	void DisableStencilAndScissorMasking( IMatRenderContext *pRenderContext );
+	void DisableStencilAndScissorMasking( IMatRenderContext *pRenderContext, const FlashlightInfo_t &flashlightInfo, bool bDoMasking );
 
-	void RenderShadows( const VMatrix* pModelToWorld );
+	void RenderShadows( IMatRenderContext *pRenderContext, const VMatrix* pModelToWorld );
 
 	// Generates a list shadow vertices to render
 	void GenerateShadowRenderInfo( IMatRenderContext *pRenderContext, ShadowDecalHandle_t decalHandle, ShadowRenderInfo_t& info );
@@ -668,11 +687,11 @@ unsigned short CShadowMgr::InvalidShadowIndex( )
 //-----------------------------------------------------------------------------
 ShadowHandle_t CShadowMgr::CreateShadow( IMaterial* pMaterial, IMaterial* pModelMaterial, void* pBindProxy, int creationFlags )
 {
-	return CreateShadowEx( pMaterial, pModelMaterial, pBindProxy, creationFlags );
+	return CreateShadowEx( pMaterial, pModelMaterial, pBindProxy, creationFlags, -1 );
 }
 
 
-ShadowHandle_t CShadowMgr::CreateShadowEx( IMaterial* pMaterial, IMaterial* pModelMaterial, void* pBindProxy, int creationFlags )
+ShadowHandle_t CShadowMgr::CreateShadowEx( IMaterial* pMaterial, IMaterial* pModelMaterial, void* pBindProxy, int creationFlags, int nEntIndex )
 {
 #ifndef SWDS
 	ShadowHandle_t h = m_Shadows.AddToTail();
@@ -701,12 +720,17 @@ ShadowHandle_t CShadowMgr::CreateShadowEx( IMaterial* pMaterial, IMaterial* pMod
 	shadow.m_FalloffBias = 0;
 	shadow.m_pFlashlightDepthTexture = NULL;
 	shadow.m_FlashlightHandle = m_FlashlightStates.InvalidIndex();
+	shadow.m_nEntIndex = nEntIndex;
 
-	if ( ( creationFlags & SHADOW_FLASHLIGHT ) != 0 )
+	if ( ( creationFlags & ( SHADOW_FLASHLIGHT | SHADOW_SIMPLE_PROJECTION ) ) != 0 )
 	{
 		shadow.m_FlashlightHandle = m_FlashlightStates.AddToTail();
 		m_FlashlightStates[shadow.m_FlashlightHandle].m_Shadow = h;
-		if ( !IsX360() && !r_flashlight_version2.GetInt() )
+		
+		ASSERT_LOCAL_PLAYER_RESOLVABLE();
+		m_FlashlightStates[ shadow.m_FlashlightHandle ].m_nSplitscreenOwner = ( creationFlags & SHADOW_ANY_SPLITSCREEN_SLOT ) ? -1 : GET_ACTIVE_SPLITSCREEN_SLOT();
+		
+		//if ( !m_bSinglePassFlashlightStateEnabled )
 		{
 			AllocFlashlightMaterialBuckets( shadow.m_FlashlightHandle );
 		}
@@ -719,6 +743,8 @@ ShadowHandle_t CShadowMgr::CreateShadowEx( IMaterial* pMaterial, IMaterial* pMod
 
 void CShadowMgr::DestroyShadow( ShadowHandle_t handle )
 {
+	if ( m_hSinglePassFlashlightState == handle )
+		SetSinglePassFlashlightRenderState( SHADOW_HANDLE_INVALID );
 	CleanupMaterial( m_Shadows[handle] );
 	RemoveAllSurfacesFromShadow( handle );
 	RemoveAllModelsFromShadow( handle );
@@ -1331,7 +1357,7 @@ void CShadowMgr::SetModelShadowState( ModelInstanceHandle_t instance )
 					// Need to add something here to specify which flashlight.
 					g_pStudioRender->AddShadow( NULL, NULL, &m_FlashlightStates[shadow.m_FlashlightHandle].m_FlashlightState, &shadow.m_WorldToShadow, shadow.m_pFlashlightDepthTexture );
 				}
-				else if( r_shadows_gamecontrol.GetInt() != 0 )
+				else if( r_shadows_gamecontrol.GetInt() != 0 && shadow.m_nEntIndex != m_nSkipShadowForEntIndex )
 				{
 					g_pStudioRender->AddShadow( shadow.m_pModelMaterial, shadow.m_pBindProxy );
 				}
@@ -1355,6 +1381,76 @@ bool CShadowMgr::ModelHasShadows( ModelInstanceHandle_t instance )
 			return true;
 	}
 	return false;
+}
+
+int CShadowMgr::SetupFlashlightRenderInstanceInfo( ShadowHandle_t *pShadowHandle, uint32 *pModelUsageMask, int nUsageStride, int nInstanceCount, const ModelInstanceHandle_t *pInstance )
+{
+	CMatRenderContextPtr pRenderContext( materials );
+	int nFlashlightCount = 0;
+#ifndef SWDS
+	if ( ( SinglePassFlashlightModeEnabled() && !pRenderContext->IsCullingEnabledForSinglePassFlashlight() ) || !r_shadows.GetInt() )
+		return 0;
+
+	for ( int i = 0; i < nInstanceCount; ++i, pModelUsageMask = (uint32*)( (char*)pModelUsageMask + nUsageStride ) )
+	{
+		ModelInstanceHandle_t instance = pInstance[i];
+		*pModelUsageMask = 0;
+		if ( instance == MODEL_INSTANCE_INVALID )
+			continue;
+
+		int j = m_ShadowsOnModels.FirstElement( instance );
+		for ( ; j != m_ShadowsOnModels.InvalidIndex(); j = m_ShadowsOnModels.NextElement(j) )
+		{
+			ShadowHandle_t hFlashlight = m_ShadowsOnModels.Element(j);
+			Shadow_t& shadow = m_Shadows[ hFlashlight ];
+			if ( ( shadow.m_Flags & ( SHADOW_FLASHLIGHT | SHADOW_SIMPLE_PROJECTION ) ) == 0 )
+				continue;
+
+			if ( m_FlashlightStates[ shadow.m_FlashlightHandle ].m_nSplitscreenOwner >= 0 )
+			{
+				ASSERT_LOCAL_PLAYER_RESOLVABLE();
+				if ( m_FlashlightStates[ shadow.m_FlashlightHandle ].m_nSplitscreenOwner != GET_ACTIVE_SPLITSCREEN_SLOT() )
+					continue;
+			}
+
+			// FIXME: is there a faster method?
+			int nFlashlightIndex;
+			for ( nFlashlightIndex = 0; nFlashlightIndex < nFlashlightCount; ++nFlashlightIndex )
+			{
+				if ( pShadowHandle[nFlashlightIndex] == hFlashlight )
+					break;
+			}
+
+			// The caller allocates one handle per bit in the usage mask.
+			if ( nFlashlightIndex >= MAX_FLASHLIGHTS_PER_INSTANCE_DRAW_CALL )
+				continue;
+			*pModelUsageMask |= (1u << nFlashlightIndex);
+
+			if ( nFlashlightIndex != nFlashlightCount )
+				continue;
+
+			// Flashlight not found, add unique flashlight
+			pShadowHandle[nFlashlightIndex] = hFlashlight;
+			++nFlashlightCount;
+		}
+	}
+#endif
+	return nFlashlightCount;
+}
+
+
+void CShadowMgr::GetFlashlightRenderInfo( FlashlightInstance_t *pFlashlightState, int nCount, const ShadowHandle_t *pHandles )
+{
+	bool bWireframe = r_shadowwireframe.GetBool();
+	for ( int i = 0; i < nCount; ++i )
+	{
+		const Shadow_t& shadow = m_Shadows[ pHandles[i] ];
+		FlashlightInstance_t &flashlight = pFlashlightState[i];
+		flashlight.m_FlashlightState = m_FlashlightStates[ shadow.m_FlashlightHandle ].m_FlashlightState;
+		flashlight.m_WorldToTexture = shadow.m_WorldToShadow;
+		flashlight.m_pDebugMaterial = bWireframe ? g_pMaterialMRMWireframe : NULL;
+		flashlight.m_pFlashlightDepthTexture = shadow.m_pFlashlightDepthTexture;
+	}
 }
 
 
@@ -1942,7 +2038,7 @@ void CShadowMgr::AddShadowsOnSurfaceToRenderList( ShadowDecalHandle_t decalHandl
 			// We've got one more decal to render
 			++m_DecalsToRender;
 		}
-		else if( r_shadows_gamecontrol.GetInt() != 0 )
+		else if( r_shadows_gamecontrol.GetInt() != 0 && m_Shadows[shadowDecal.m_Shadow].m_nEntIndex != m_nSkipShadowForEntIndex )
 		{
 			// For shadow rendering, hook the decal into the render list based on the shadow material, not the surface material.
 			int sortOrder = m_Shadows[shadowDecal.m_Shadow].m_SortOrder;
@@ -1970,11 +2066,10 @@ void CShadowMgr::ClearShadowRenderList()
 	ClearAllFlashlightMaterialBuckets();
 }
 
-void CShadowMgr::RenderShadows( const VMatrix* pModelToWorld )
+void CShadowMgr::RenderShadows( IMatRenderContext *pRenderContext, const VMatrix* pModelToWorld )
 {
 	VPROF_BUDGET( "CShadowMgr::RenderShadows", VPROF_BUDGETGROUP_SHADOW_RENDERING );
 	// Iterate through all sort ids and render for regular shadows, which get their materials from the shadow material.
-	CMatRenderContextPtr pRenderContext( materials );
 	int i;
 	for( i = 0; i < m_RenderQueue.Count(); ++i )
 	{
@@ -1985,12 +2080,12 @@ void CShadowMgr::RenderShadows( const VMatrix* pModelToWorld )
 	}
 }
 
-void CShadowMgr::RenderProjectedTextures( const VMatrix* pModelToWorld )
+void CShadowMgr::RenderProjectedTextures( IMatRenderContext *pRenderContext, const VMatrix* pModelToWorld )
 {
 	VPROF_BUDGET( "CShadowMgr::RenderProjectedTextures", VPROF_BUDGETGROUP_SHADOW_RENDERING );
 
-	RenderFlashlights( true, pModelToWorld );
-	RenderShadows( pModelToWorld );
+	RenderFlashlights( true, false, pModelToWorld );
+	RenderShadows( pRenderContext, pModelToWorld );
 
 	// Clear out the render list, we've rendered it now
 	ClearShadowRenderList();
@@ -2533,12 +2628,18 @@ void CShadowMgr::ComputeRenderInfo( ShadowDecalRenderInfo_t* pInfo, ShadowHandle
 	const ShadowInfo_t& i = m_Shadows[handle];
 	pInfo->m_vTexOrigin = i.m_TexOrigin;
 	pInfo->m_vTexSize = i.m_TexSize;
-	pInfo->m_flFalloffOffset = i.m_FalloffOffset;
+	pInfo->m_flFalloffOffset = 0.7f * i.m_FalloffOffset;	// pull the offset in a little to hide the shadow darkness discontinuity
 	pInfo->m_flFalloffAmount = i.m_FalloffAmount;
 	pInfo->m_flFalloffBias = i.m_FalloffBias;
 
-	float flFalloffDist = i.m_MaxDist - i.m_FalloffOffset;
+	float flFalloffDist = i.m_MaxDist - pInfo->m_flFalloffOffset;
 	pInfo->m_flOOZFalloffDist = ( flFalloffDist > 0.0f ) ? 1.0f / flFalloffDist : 1.0f;
+
+	// for use in the shader
+	pInfo->m_vShadowFalloffParams.x = -pInfo->m_flFalloffOffset * pInfo->m_flOOZFalloffDist;
+	pInfo->m_vShadowFalloffParams.y = pInfo->m_flOOZFalloffDist;
+	pInfo->m_vShadowFalloffParams.z = 1.0f/255.0f * i.m_FalloffBias;
+	// we assume that shadow.m_flFalloffAmount is constant
 }
 
 
@@ -2567,7 +2668,6 @@ int CShadowMgr::AddNormalShadowsToMeshBuilder( CMeshBuilder& meshBuilder, Shadow
 		g_pShadowMgr->ComputeRenderInfo( &shadow, pVertexCache->m_Shadow );
 
 		int j;
-		unsigned char c;
 		Vector2D texCoord;
 		int vCount = pVertexCache->m_Count - 2;
 		if ( vCount <= 0 )
@@ -2578,12 +2678,11 @@ int CShadowMgr::AddNormalShadowsToMeshBuilder( CMeshBuilder& meshBuilder, Shadow
 			// Transform + offset the texture coords
 			Vector2DMultiply( pVerts->m_ShadowSpaceTexCoord.AsVector2D(), shadow.m_vTexSize, texCoord );
 			texCoord += shadow.m_vTexOrigin;
-			c = ComputeDarkness( pVerts->m_ShadowSpaceTexCoord.z, shadow );
 
 			meshBuilder.Position3fv( pVerts->m_Position.Base() );
-			meshBuilder.Color4ub( c, c, c, c );
-			meshBuilder.TexCoord2fv( 0, texCoord.Base() );
-			meshBuilder.AdvanceVertex();
+			meshBuilder.TexCoord3f( 0, texCoord.x, texCoord.y, pVerts->m_ShadowSpaceTexCoord.z );
+			meshBuilder.TexCoord3fv( 1, shadow.m_vShadowFalloffParams.Base() );
+			meshBuilder.AdvanceVertexF<VTX_HAVEPOS, 2>();
 
 			meshBuilder.FastIndex( baseIndex );
 			meshBuilder.FastIndex( j + baseIndex + 1 );
@@ -2592,20 +2691,18 @@ int CShadowMgr::AddNormalShadowsToMeshBuilder( CMeshBuilder& meshBuilder, Shadow
 
 		Vector2DMultiply( pVerts->m_ShadowSpaceTexCoord.AsVector2D(), shadow.m_vTexSize, texCoord );
 		texCoord += shadow.m_vTexOrigin;
-		c = ComputeDarkness( pVerts->m_ShadowSpaceTexCoord.z, shadow );
 		meshBuilder.Position3fv( pVerts->m_Position.Base() );
-		meshBuilder.Color4ub( c, c, c, c );
-		meshBuilder.TexCoord2fv( 0, texCoord.Base() );
-		meshBuilder.AdvanceVertex();
+		meshBuilder.TexCoord3f( 0, texCoord.x, texCoord.y, pVerts->m_ShadowSpaceTexCoord.z );
+		meshBuilder.TexCoord3fv( 1, shadow.m_vShadowFalloffParams.Base() );
+		meshBuilder.AdvanceVertexF<VTX_HAVEPOS, 2>();
 		++pVerts;
 
 		Vector2DMultiply( pVerts->m_ShadowSpaceTexCoord.AsVector2D(), shadow.m_vTexSize, texCoord );
 		texCoord += shadow.m_vTexOrigin;
-		c = ComputeDarkness( pVerts->m_ShadowSpaceTexCoord.z, shadow );
 		meshBuilder.Position3fv( pVerts->m_Position.Base() );
-		meshBuilder.Color4ub( c, c, c, c );
-		meshBuilder.TexCoord2fv( 0, texCoord.Base() );
-		meshBuilder.AdvanceVertex();
+		meshBuilder.TexCoord3f( 0, texCoord.x, texCoord.y, pVerts->m_ShadowSpaceTexCoord.z );
+		meshBuilder.TexCoord3fv( 1, shadow.m_vShadowFalloffParams.Base() );
+		meshBuilder.AdvanceVertexF<VTX_HAVEPOS, 2>();
 
 		// Update the base index
 		baseIndex += vCount + 2; 
@@ -2914,7 +3011,7 @@ bool ScreenSpaceRectFromPoints( IMatRenderContext *pRenderContext, Vector vClipp
 // Turn this optimization off by default
 static ConVar r_flashlightclip("r_flashlightclip", "0", FCVAR_CHEAT );
 static ConVar r_flashlightdrawclip("r_flashlightdrawclip", "0", FCVAR_CHEAT );
-static ConVar r_flashlightscissor( "r_flashlightscissor", "1", 0 );
+static ConVar r_flashlightscissor( "r_flashlightscissor", "0", FCVAR_NONE );
 
 void ExtractFrustumPlanes( Frustum frustumPlanes, float flPlaneEpsilon )
 {
@@ -3253,14 +3350,16 @@ TODO: do we even need to do the far plane?
 */
 
 		// Just blast front faces into the stencil buffer no matter what...
-		pRenderContext->SetStencilEnable( true );
-		pRenderContext->SetStencilFailOperation( STENCILOPERATION_REPLACE );					// Stencil fails
-		pRenderContext->SetStencilZFailOperation( STENCILOPERATION_REPLACE );					// Stencil passes but depth fails
-		pRenderContext->SetStencilPassOperation( STENCILOPERATION_REPLACE );					// Z and stencil both pass
-		pRenderContext->SetStencilCompareFunction( STENCILCOMPARISONFUNCTION_ALWAYS );			// Stencil always pass
-		pRenderContext->SetStencilReferenceValue( m_Shadows[flashlightInfo.m_Shadow].m_ucShadowStencilBit );
-		pRenderContext->SetStencilTestMask( m_Shadows[flashlightInfo.m_Shadow].m_ucShadowStencilBit );
-		pRenderContext->SetStencilWriteMask( m_Shadows[flashlightInfo.m_Shadow].m_ucShadowStencilBit );		// Bit mask which is specific to this shadow
+		ShaderStencilState_t stencilState;
+		stencilState.m_bEnable = true;
+		stencilState.m_FailOp = SHADER_STENCILOP_SET_TO_REFERENCE;
+		stencilState.m_ZFailOp = SHADER_STENCILOP_SET_TO_REFERENCE;
+		stencilState.m_PassOp = SHADER_STENCILOP_SET_TO_REFERENCE;
+		stencilState.m_CompareFunc = SHADER_STENCILFUNC_ALWAYS;
+		stencilState.m_nReferenceValue = m_Shadows[flashlightInfo.m_Shadow].m_ucShadowStencilBit;
+		stencilState.m_nTestMask = m_Shadows[flashlightInfo.m_Shadow].m_ucShadowStencilBit;
+		stencilState.m_nWriteMask = m_Shadows[flashlightInfo.m_Shadow].m_ucShadowStencilBit;
+		pRenderContext->SetStencilState( stencilState );
 
 		for ( int i=0; i<nNumPolygons; i++ )													// Set the stencil bit on front facing
 		{
@@ -3276,7 +3375,7 @@ TODO: do we even need to do the far plane?
 		}
 */
 
-		pRenderContext->SetStencilEnable( false );
+		{ ShaderStencilState_t s; s.m_bEnable = false; pRenderContext->SetStencilState( s ); }
 	}
 }
 
@@ -3311,17 +3410,26 @@ void CShadowMgr::SetFlashlightStencilMasks( bool bDoMasking )
 }
 
 
-void CShadowMgr::DisableStencilAndScissorMasking( IMatRenderContext *pRenderContext )
+void CShadowMgr::DisableStencilAndScissorMasking( IMatRenderContext *pRenderContext, const FlashlightInfo_t &flashlightInfo, bool bDoMasking )
 {
 	if ( r_flashlightclip.GetBool() )
 	{
-		pRenderContext->SetStencilEnable( false );
+		ShaderStencilState_t state;
+		state.m_bEnable = false;
+		pRenderContext->SetStencilState( state );
 	}
 
-	// Scissor even if we're not shadow depth mapping
-	if ( r_flashlightscissor.GetBool() )
+	// Bail out if we're not doing any of these optimizations
+	if ( !( r_flashlightclip.GetBool() || r_flashlightscissor.GetBool()) || !bDoMasking )
+		return;
+
+	// We only scissor when rendering to the back buffer
+	if ( pRenderContext->GetRenderTarget() == NULL )
 	{
-		pRenderContext->SetScissorRect( -1, -1, -1, -1, false );
+		if ( r_flashlightscissor.GetBool() && flashlightInfo.m_FlashlightState.m_bScissor )
+		{
+			pRenderContext->PopScissorRect();
+		}
 	}
 }
 
@@ -3343,27 +3451,24 @@ void CShadowMgr::EnableStencilAndScissorMasking( IMatRenderContext *pRenderConte
 		{
 			unsigned char ucShadowStencilBit = m_Shadows[flashlightInfo.m_Shadow].m_ucShadowStencilBit;
 
-			pRenderContext->SetStencilEnable( true );
-			pRenderContext->SetStencilFailOperation( STENCILOPERATION_KEEP );				// Stencil fails
-			pRenderContext->SetStencilZFailOperation( STENCILOPERATION_KEEP );				// Stencil passes but depth fails
-			pRenderContext->SetStencilPassOperation( STENCILOPERATION_KEEP );				// Z and stencil both pass
-
-			pRenderContext->SetStencilCompareFunction( STENCILCOMPARISONFUNCTION_EQUAL );	// Bit must be set
-			pRenderContext->SetStencilReferenceValue( ucShadowStencilBit );					// Specific bit
-			pRenderContext->SetStencilTestMask( ucShadowStencilBit );						// Specific bit
-			pRenderContext->SetStencilWriteMask( 0x00000000 );
+			ShaderStencilState_t stencilState;
+			stencilState.m_bEnable = true;
+			stencilState.m_FailOp = SHADER_STENCILOP_KEEP;
+			stencilState.m_ZFailOp = SHADER_STENCILOP_KEEP;
+			stencilState.m_PassOp = SHADER_STENCILOP_KEEP;
+			stencilState.m_CompareFunc = SHADER_STENCILFUNC_EQUAL;
+			stencilState.m_nReferenceValue = ucShadowStencilBit;
+			stencilState.m_nTestMask = ucShadowStencilBit;
+			stencilState.m_nWriteMask = 0x00000000;
+			pRenderContext->SetStencilState( stencilState );
 		}
 
 		// Scissor even if we're not shadow depth mapping
 		if ( r_flashlightscissor.GetBool() && flashlightInfo.m_FlashlightState.m_bScissor )
 		{
-			pRenderContext->SetScissorRect( flashlightInfo.m_FlashlightState.m_nLeft, flashlightInfo.m_FlashlightState.m_nTop,
-											flashlightInfo.m_FlashlightState.m_nRight, flashlightInfo.m_FlashlightState.m_nBottom, true );
+			pRenderContext->PushScissorRect( flashlightInfo.m_FlashlightState.m_nLeft, flashlightInfo.m_FlashlightState.m_nTop,
+											flashlightInfo.m_FlashlightState.m_nRight, flashlightInfo.m_FlashlightState.m_nBottom );
 		}
-	}
-	else // disable
-	{
-		DisableStencilAndScissorMasking( pRenderContext );
 	}
 }
 
@@ -3371,6 +3476,46 @@ void CShadowMgr::EnableStencilAndScissorMasking( IMatRenderContext *pRenderConte
 //---------------------------------------------------------------------------------------
 // Sets the render states necessary to render a flashlight
 //---------------------------------------------------------------------------------------
+
+void CShadowMgr::FlashlightDrawCallback( ShadowDrawCallbackFn_t pCallback, void *pData )
+{
+	VPROF_BUDGET( "CShadowMgr::FlashlightDrawCallback", VPROF_BUDGETGROUP_SHADOW_RENDERING );
+
+	if ( SinglePassFlashlightModeEnabled() )
+		return;
+
+	FlashlightHandle_t flashlightID = m_FlashlightStates.Head();
+	if ( flashlightID == m_FlashlightStates.InvalidIndex() )
+		return;
+
+	CMatRenderContextPtr pRenderContext( materials );
+
+	pRenderContext->SetFlashlightMode( true );
+
+	for( ;
+		flashlightID != m_FlashlightStates.InvalidIndex();
+		flashlightID = m_FlashlightStates.Next( flashlightID ) )
+	{
+		FlashlightInfo_t &flashlightInfo = m_FlashlightStates[flashlightID];
+
+		if ( flashlightInfo.m_nSplitscreenOwner >= 0 )
+		{
+			if ( flashlightInfo.m_nSplitscreenOwner != GET_ACTIVE_SPLITSCREEN_SLOT() )
+				continue;
+		}
+
+		pRenderContext->SetFlashlightStateEx( flashlightInfo.m_FlashlightState, m_Shadows[flashlightInfo.m_Shadow].m_WorldToShadow, m_Shadows[flashlightInfo.m_Shadow].m_pFlashlightDepthTexture );
+
+		EnableStencilAndScissorMasking( pRenderContext, flashlightInfo, false );
+
+		pCallback( pData );
+
+		DisableStencilAndScissorMasking( pRenderContext, flashlightInfo, false );
+	}
+
+	pRenderContext->SetFlashlightMode( false );
+}
+
 void CShadowMgr::SetFlashlightRenderState( ShadowHandle_t handle )
 {
 	CMatRenderContextPtr pRenderContext( g_pMaterialSystem );
@@ -3390,7 +3535,7 @@ void CShadowMgr::SetFlashlightRenderState( ShadowHandle_t handle )
 //---------------------------------------------------------------------------------------
 // Render all of the world and displacement surfaces that need to be drawn for flashlights
 //---------------------------------------------------------------------------------------
-void CShadowMgr::RenderFlashlights( bool bDoMasking, const VMatrix* pModelToWorld )
+void CShadowMgr::RenderFlashlights( bool bDoMasking, bool bDoSimpleProjections, const VMatrix* pModelToWorld )
 {
 #ifndef SWDS
 	VPROF_BUDGET( "CShadowMgr::RenderFlashlights", VPROF_BUDGETGROUP_SHADOW_RENDERING );
@@ -3398,7 +3543,7 @@ void CShadowMgr::RenderFlashlights( bool bDoMasking, const VMatrix* pModelToWorl
 	if ( IsX360() || r_flashlight_version2.GetInt() )
 		return;
 
-	if( r_flashlightrender.GetBool()==false )
+	if( r_flashlightrender.GetBool()==false && bDoSimpleProjections == false )
 		return;
 
 	// Draw the projective light sources, which get their material
@@ -3413,17 +3558,48 @@ void CShadowMgr::RenderFlashlights( bool bDoMasking, const VMatrix* pModelToWorl
 	CMatRenderContextPtr pRenderContext( materials );
 	PIXEVENT( pRenderContext, "CShadowMgr::RenderFlashlights" );
 
-	pRenderContext->SetFlashlightMode( true );
+	int nSearchFlags = SHADOW_SIMPLE_PROJECTION;
+	if ( bDoSimpleProjections == false )
+	{
+		pRenderContext->SetFlashlightMode( true );
+		nSearchFlags = SHADOW_FLASHLIGHT;
+	}
+	else
+	{
+		pRenderContext->SetFlashlightMode( false );
+		bDoMasking = false;
+	}
+
+	// PORTAL 2 PAINT RENDERING
+	CUtlVectorFixedGrowable< SurfaceHandle_t, 64 > paintableSurfaces;
+	CUtlVectorFixedGrowable< int, 16 > batchPaintableSurfaceCount;
+	CUtlVectorFixedGrowable< int, 16 > batchPaintableSurfaceIndexCount;
+	CUtlVectorFixedGrowable< FlashlightInfo_t *, 16 > flashlightInfos;
 
 	for( ; 
 		 flashlightID != m_FlashlightStates.InvalidIndex(); 
 		 flashlightID = m_FlashlightStates.Next( flashlightID ) )
 	{
 		FlashlightInfo_t &flashlightInfo = m_FlashlightStates[flashlightID];
+
+		if ( ( m_Shadows[flashlightInfo.m_Shadow].m_Flags & ( SHADOW_FLASHLIGHT | SHADOW_SIMPLE_PROJECTION ) ) != nSearchFlags )
+		{
+			continue;
+		}
+
+		if ( flashlightInfo.m_nSplitscreenOwner >= 0 )
+		{
+			ASSERT_LOCAL_PLAYER_RESOLVABLE();
+			if ( flashlightInfo.m_nSplitscreenOwner != GET_ACTIVE_SPLITSCREEN_SLOT() )
+				continue;
+		}
+
 		CMaterialsBuckets<SurfaceHandle_t> &materialBuckets = flashlightInfo.m_MaterialBuckets;
 		CMaterialsBuckets<SurfaceHandle_t>::SortIDHandle_t sortIDHandle = materialBuckets.GetFirstUsedSortID();
 		if ( sortIDHandle == materialBuckets.InvalidSortIDHandle() )
 			continue;
+
+		flashlightInfos.AddToTail( &flashlightInfo );
 
 		pRenderContext->SetFlashlightStateEx(flashlightInfo.m_FlashlightState, m_Shadows[flashlightInfo.m_Shadow].m_WorldToShadow, m_Shadows[flashlightInfo.m_Shadow].m_pFlashlightDepthTexture );
 		EnableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
@@ -3431,6 +3607,10 @@ void CShadowMgr::RenderFlashlights( bool bDoMasking, const VMatrix* pModelToWorl
 		for( ; sortIDHandle != materialBuckets.InvalidSortIDHandle();
 			 sortIDHandle = materialBuckets.GetNextUsedSortID( sortIDHandle ) )
 		{
+			int nBatchIndex = batchPaintableSurfaceCount.Count();
+			batchPaintableSurfaceCount.AddToTail( 0 );
+			batchPaintableSurfaceIndexCount.AddToTail( 0 );
+
 			int sortID = materialBuckets.GetSortID( sortIDHandle );
 
 			if( bWireframe )
@@ -3439,8 +3619,15 @@ void CShadowMgr::RenderFlashlights( bool bDoMasking, const VMatrix* pModelToWorl
 			}
 			else
 			{
-				pRenderContext->Bind( materialSortInfoArray[sortID].material );
-				pRenderContext->BindLightmapPage( materialSortInfoArray[sortID].lightmapPageID );
+				if ( bDoSimpleProjections == false )
+				{
+					pRenderContext->Bind( materialSortInfoArray[sortID].material );
+					pRenderContext->BindLightmapPage( materialSortInfoArray[sortID].lightmapPageID );
+				}
+				else
+				{
+					pRenderContext->Bind( flashlightInfo.m_FlashlightState.m_pProjectedMaterial );
+				}
 			}
 
 			CMaterialsBuckets<SurfaceHandle_t>::ElementHandle_t elemHandle;
@@ -3451,6 +3638,19 @@ void CShadowMgr::RenderFlashlights( bool bDoMasking, const VMatrix* pModelToWorl
 				 elemHandle = materialBuckets.GetElementListNext( elemHandle ) )
 			{
 				SurfaceHandle_t surfID = materialBuckets.GetElement( elemHandle );
+
+				// PORTAL 2 PAINT RENDERING
+				if ( !SurfaceHasDispInfo( surfID ) && !bWireframe && ( MSurf_Flags( surfID ) & SURFDRAW_PAINTED ) )
+				{
+					paintableSurfaces.AddToTail( surfID );
+					++ batchPaintableSurfaceCount[ nBatchIndex ];
+
+					int nVertCount, nIndexCount;
+
+					Shader_GetSurfVertexAndIndexCount( surfID, &nVertCount, &nIndexCount );
+					batchPaintableSurfaceIndexCount[ nBatchIndex ] += nIndexCount;
+				}
+
 				if( !SurfaceHasDispInfo( surfID ) )
 				{
 					numIndices += 3 * ( MSurf_VertCount( surfID ) - 2 );
@@ -3521,13 +3721,67 @@ void CShadowMgr::RenderFlashlights( bool bDoMasking, const VMatrix* pModelToWorl
 				}
 			}
 		 }
+
+		DisableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
+	}
+
+	// PORTAL 2 PAINT RENDERING
+	if ( paintableSurfaces.Count() )
+	{
+		pRenderContext->SetRenderingPaint( true );
+		PIXEVENT( pRenderContext, "Paint" );
+
+		int nBatchIndex = 0;
+		int nSurfaceIndex = 0;
+		for ( int i = 0; i < flashlightInfos.Count(); i++ )
+		{
+			FlashlightInfo_t &flashlightInfo = *( flashlightInfos[ i ] );
+
+			CMaterialsBuckets<SurfaceHandle_t> &materialBuckets = flashlightInfo.m_MaterialBuckets;
+			CMaterialsBuckets<SurfaceHandle_t>::SortIDHandle_t sortIDHandle = materialBuckets.GetFirstUsedSortID();
+
+			pRenderContext->SetFlashlightStateEx( flashlightInfo.m_FlashlightState, m_Shadows[flashlightInfo.m_Shadow].m_WorldToShadow, m_Shadows[flashlightInfo.m_Shadow].m_pFlashlightDepthTexture );
+			EnableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
+
+			for( ; sortIDHandle != materialBuckets.InvalidSortIDHandle();
+				sortIDHandle = materialBuckets.GetNextUsedSortID( sortIDHandle ) )
+			{
+				int sortID = materialBuckets.GetSortID( sortIDHandle );
+				int nSurfaceCount = batchPaintableSurfaceCount[ nBatchIndex ];
+				if ( nSurfaceCount > 0 )
+				{
+					if ( bDoSimpleProjections == false )
+					{
+						pRenderContext->Bind( materialSortInfoArray[sortID].material );
+						pRenderContext->BindLightmapPage( materialSortInfoArray[sortID].lightmapPageID );
+					}
+					else
+					{
+						pRenderContext->Bind( flashlightInfo.m_FlashlightState.m_pProjectedMaterial );
+					}
+
+					IMesh *pMesh = pRenderContext->GetDynamicMesh( false, g_WorldStaticMeshes[sortID], 0 );
+					CMeshBuilder meshBuilder;
+					meshBuilder.Begin( pMesh, MATERIAL_TRIANGLES, 0, batchPaintableSurfaceIndexCount[ nBatchIndex ] );
+
+					for ( int s = 0; s < nSurfaceCount; ++s, ++nSurfaceIndex )
+					{
+						BuildIndicesForWorldSurface( meshBuilder, paintableSurfaces[ nSurfaceIndex ], host_state.worldbrush );
+					}
+
+					meshBuilder.End( false, true );
+				}
+
+				++nBatchIndex;
+			}
+
+			DisableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
+		}
+		pRenderContext->SetRenderingPaint( false );
 	}
 
 	// Tell the materialsystem that we are finished drawing additive flashlight lighting.
 	pRenderContext->SetFlashlightMode( false );
-
-	// Turn off stencil masking
-	DisableStencilAndScissorMasking( pRenderContext );
 #endif
 }
 
@@ -3545,7 +3799,7 @@ const FlashlightState_t &CShadowMgr::GetFlashlightState( ShadowHandle_t handle )
 	return m_FlashlightStates[m_Shadows[handle].m_FlashlightHandle].m_FlashlightState;
 }
 
-void CShadowMgr::DrawFlashlightDecals( int sortGroup, bool bDoMasking )
+void CShadowMgr::DrawFlashlightDecals( IMatRenderContext *pRenderContext, int sortGroup, bool bDoMasking, float flFade )
 {
 	VPROF_BUDGET( "CShadowMgr::DrawFlashlightDecals", VPROF_BUDGETGROUP_SHADOW_RENDERING );
 
@@ -3556,8 +3810,6 @@ void CShadowMgr::DrawFlashlightDecals( int sortGroup, bool bDoMasking )
 	if ( flashlightID == m_FlashlightStates.InvalidIndex() )
 		return;
 
-	CMatRenderContextPtr pRenderContext( materials );
-
 	pRenderContext->SetFlashlightMode( true );
 
 	for( ; 
@@ -3565,18 +3817,29 @@ void CShadowMgr::DrawFlashlightDecals( int sortGroup, bool bDoMasking )
 		 flashlightID = m_FlashlightStates.Next( flashlightID ) )
 	{
 		FlashlightInfo_t &flashlightInfo = m_FlashlightStates[flashlightID];
-		pRenderContext->SetFlashlightState(flashlightInfo.m_FlashlightState, m_Shadows[flashlightInfo.m_Shadow].m_WorldToShadow );
+		if ( ( m_Shadows[flashlightInfo.m_Shadow].m_Flags & ( SHADOW_SIMPLE_PROJECTION ) ) != 0 )
+		{
+			continue;
+		}
+
+		if ( flashlightInfo.m_nSplitscreenOwner >= 0 )
+		{
+			ASSERT_LOCAL_PLAYER_RESOLVABLE();
+			if ( flashlightInfo.m_nSplitscreenOwner != GET_ACTIVE_SPLITSCREEN_SLOT() )
+				continue;
+		}
+
+		pRenderContext->SetFlashlightStateEx( flashlightInfo.m_FlashlightState, m_Shadows[flashlightInfo.m_Shadow].m_WorldToShadow, m_Shadows[flashlightInfo.m_Shadow].m_pFlashlightDepthTexture );
 
 		EnableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
 
-		DecalSurfaceDraw( pRenderContext, sortGroup );
+		DecalSurfaceDraw( pRenderContext, sortGroup, flFade );
+
+		DisableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
 	}
 	
 	// Tell the materialsystem that we are finished drawing additive flashlight lighting.
 	pRenderContext->SetFlashlightMode( false );
-
-	// Turn off stencil masking
-	DisableStencilAndScissorMasking( pRenderContext );
 }
 
 void CShadowMgr::DrawFlashlightDecalsOnDisplacements( int sortGroup, CDispInfo *visibleDisps[MAX_MAP_DISPINFO], int nVisibleDisps, bool bDoMasking )
@@ -3606,13 +3869,12 @@ void CShadowMgr::DrawFlashlightDecalsOnDisplacements( int sortGroup, CDispInfo *
 		EnableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
 
 		DispInfo_DrawDecals( visibleDisps, nVisibleDisps );
+
+		DisableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
 	}
 
 	// Tell the materialsystem that we are finished drawing additive flashlight lighting.
 	pRenderContext->SetFlashlightMode( false );
-
-	// Turn off stencil masking
-	DisableStencilAndScissorMasking( pRenderContext );
 }
 
 void CShadowMgr::DrawFlashlightDecalsOnSingleSurface( SurfaceHandle_t surfID, bool bDoMasking )
@@ -3640,13 +3902,12 @@ void CShadowMgr::DrawFlashlightDecalsOnSingleSurface( SurfaceHandle_t surfID, bo
 		EnableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
 
 		DrawDecalsOnSingleSurface( pRenderContext, surfID );
+
+		DisableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
 	}
 	
 	// Tell the materialsystem that we are finished drawing additive flashlight lighting.
 	pRenderContext->SetFlashlightMode( false );
-
-	// Turn off stencil masking
-	DisableStencilAndScissorMasking( pRenderContext );
 }
 
 void CShadowMgr::DrawFlashlightOverlays( int nSortGroup, bool bDoMasking )
@@ -3677,13 +3938,12 @@ void CShadowMgr::DrawFlashlightOverlays( int nSortGroup, bool bDoMasking )
 		EnableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
 
 		OverlayMgr()->RenderOverlays( nSortGroup );
+
+		DisableStencilAndScissorMasking( pRenderContext, flashlightInfo, bDoMasking );
 	}
 	
 	// Tell the materialsystem that we are finished drawing additive flashlight lighting.
 	pRenderContext->SetFlashlightMode( false );
-
-	// Turn off stencil masking
-	DisableStencilAndScissorMasking( pRenderContext );
 }
 
 void CShadowMgr::DrawFlashlightDepthTexture( )
@@ -3705,9 +3965,9 @@ void CShadowMgr::DrawFlashlightDepthTexture( )
 			if (!foundVar)
 				return;
 
-			float w = 256.0f, h = 256.0f;
-			float wOffset = (i % 2) * 256.0f;	// Even|Odd go left|right
-			float hOffset = (i / 2) * 256.0f;	// Rows of two
+			float w = r_flashlightdrawdepthres.GetFloat(), h = w;
+			float wOffset = (i % 2) * w;	// Even|Odd go left|right
+			float hOffset = (i / 2) * h;	// Rows of two
 
 			BaseTextureVar->SetTextureValue( m_Shadows[ flashlightInfo.m_Shadow ].m_pFlashlightDepthTexture );
 			FrameVar->SetIntValue( 0 );
@@ -3770,5 +4030,284 @@ void CShadowMgr::AddFlashlightRenderable( ShadowHandle_t shadowHandle, IClientRe
 	if( pRenderable->GetModelInstance() != MODEL_INSTANCE_INVALID )
 	{
  		flashlightInfo.m_Renderables.AddToTail( pRenderable );
+	}
+}
+
+void CShadowMgr::RemoveAllDecalsFromShadow( ShadowHandle_t handle )
+{
+	RemoveAllSurfacesFromShadow( handle );
+	RemoveAllModelsFromShadow( handle );
+}
+
+void CShadowMgr::SkipShadowForEntity( int nEntIndex )
+{
+	m_nSkipShadowForEntIndex = nEntIndex;
+}
+
+bool CShadowMgr::SinglePassFlashlightModeEnabled()
+{
+	return m_SinglePassStack.Count() ? m_SinglePassStack.Tail() : IsGameConsole();
+}
+
+void CShadowMgr::SetSinglePassFlashlightRenderState( ShadowHandle_t handle )
+{
+	m_hSinglePassFlashlightState = handle;
+	SetFlashlightRenderState( SinglePassFlashlightModeEnabled() ? handle : SHADOW_HANDLE_INVALID );
+}
+
+void CShadowMgr::PushSinglePassFlashlightStateEnabled( bool enable )
+{
+	const bool changed = enable != SinglePassFlashlightModeEnabled();
+	m_SinglePassStack.AddToTail( enable );
+	if ( changed )
+		SetSinglePassFlashlightRenderState( m_hSinglePassFlashlightState );
+}
+
+void CShadowMgr::PopSinglePassFlashlightStateEnabled()
+{
+	Assert( m_SinglePassStack.Count() );
+	if ( !m_SinglePassStack.Count() )
+		return;
+	const bool enabled = m_SinglePassStack.Tail();
+	m_SinglePassStack.RemoveMultipleFromTail( 1 );
+	if ( enabled != SinglePassFlashlightModeEnabled() )
+		SetSinglePassFlashlightRenderState( m_hSinglePassFlashlightState );
+}
+
+void CShadowMgr::DrawVolumetrics()
+{
+	VPROF_BUDGET( "CShadowMgr::DrawVolumetrics", VPROF_BUDGETGROUP_SHADOW_RENDERING );
+
+	FlashlightHandle_t flashlightID = m_FlashlightStates.Head();
+	if ( flashlightID == m_FlashlightStates.InvalidIndex() )
+		return;
+
+	CMatRenderContextPtr pRenderContext( materials );
+
+	for( ; flashlightID != m_FlashlightStates.InvalidIndex();
+		flashlightID = m_FlashlightStates.Next( flashlightID ) )
+	{
+		FlashlightInfo_t &flashlightInfo = m_FlashlightStates[flashlightID];
+
+		if ( flashlightInfo.m_nSplitscreenOwner >= 0 )
+		{
+
+			if ( flashlightInfo.m_nSplitscreenOwner != GET_ACTIVE_SPLITSCREEN_SLOT() )
+				continue;
+		}
+
+		FlashlightState_t &flashlightState = flashlightInfo.m_FlashlightState;
+
+		// If this flashlight isn't volumetric, bail out here
+		if ( !flashlightState.m_bVolumetric || ( flashlightState.m_flVolumetricIntensity <= 0.0f || flashlightState.m_nNumPlanes <= 0 ) )
+			continue;
+
+		bool foundVar;
+		IMaterial *pMaterial = materials->FindMaterial( "engine/lightshaft", TEXTURE_GROUP_OTHER, true );
+		if ( !pMaterial || pMaterial->IsErrorMaterial() )
+			continue;
+		IMaterialVar *pCookieTextureVar = pMaterial->FindVar( "$COOKIETEXTURE", &foundVar, false );
+		IMaterialVar *pNoiseTextureVar = pMaterial->FindVar( "$NOISETEXTURE", &foundVar, false );
+		IMaterialVar *pCookieFrameNumVar = pMaterial->FindVar( "$COOKIEFRAMENUM", &foundVar, false );
+		IMaterialVar *pShadowDepthTextureVar = pMaterial->FindVar( "$SHADOWDEPTHTEXTURE", &foundVar, false );
+		IMaterialVar *pWorldToTextureVar = pMaterial->FindVar( "$WORLDTOTEXTURE", &foundVar, false );
+		IMaterialVar *pFlashlightColorVar = pMaterial->FindVar( "$FLASHLIGHTCOLOR", &foundVar, false );
+		IMaterialVar *pAttenFactorsVar = pMaterial->FindVar( "$ATTENFACTORS", &foundVar, false );
+		IMaterialVar *pOriginFarZVar = pMaterial->FindVar( "$ORIGINFARZ", &foundVar, false );
+		IMaterialVar *pQuatOrientation = pMaterial->FindVar( "$QUATORIENTATION", &foundVar, false );
+		IMaterialVar *pShadowFilterSizeVar = pMaterial->FindVar( "$SHADOWFILTERSIZE", &foundVar, false );
+		IMaterialVar *pShadowAttenVar = pMaterial->FindVar( "$SHADOWATTEN", &foundVar, false );
+		IMaterialVar *pShadowJitterSeedVar = pMaterial->FindVar( "$SHADOWJITTERSEED", &foundVar, false );
+		IMaterialVar *pUberlightVar = pMaterial->FindVar( "$UBERLIGHT", &foundVar, false );
+		IMaterialVar *pEnableShadowsVar = pMaterial->FindVar( "$ENABLESHADOWS", &foundVar, false );
+		IMaterialVar *pUberNearFarVar = pMaterial->FindVar( "$UBERNEARFAR", &foundVar, false );
+		IMaterialVar *pUberHeightWidthVar = pMaterial->FindVar( "$UBERHEIGHTWIDTH", &foundVar, false );
+		IMaterialVar *pUberRoundnessVar = pMaterial->FindVar( "$UBERROUNDNESS", &foundVar, false );
+		IMaterialVar *pNoiseStrengthVar = pMaterial->FindVar( "$NOISESTRENGTH", &foundVar, false );
+		IMaterialVar *pFlashlighTimeVar = pMaterial->FindVar( "$FLASHLIGHTTIME", &foundVar, false );
+		IMaterialVar *pNumPlanesVar = pMaterial->FindVar( "$NUMPLANES", &foundVar, false );
+		IMaterialVar *pVolumetricIntensityVar = pMaterial->FindVar( "$VOLUMETRICINTENSITY", &foundVar, false );
+
+		if ( m_Shadows[flashlightInfo.m_Shadow].m_pFlashlightDepthTexture && pShadowDepthTextureVar )
+		{
+			pShadowDepthTextureVar->SetTextureValue( m_Shadows[flashlightInfo.m_Shadow].m_pFlashlightDepthTexture );
+		}
+
+		if ( flashlightState.m_pSpotlightTexture && pCookieTextureVar )
+		{
+			pCookieTextureVar->SetTextureValue( flashlightState.m_pSpotlightTexture );
+		}
+
+		if ( pNoiseTextureVar )
+		{
+			pNoiseTextureVar->SetTextureValue( materials->FindTexture( "effects/noise_rg", TEXTURE_GROUP_OTHER, true ) );
+		}
+
+		if ( pCookieFrameNumVar )
+		{
+			pCookieFrameNumVar->SetIntValue( flashlightState.m_nSpotlightTextureFrame );
+		}
+
+		if ( pWorldToTextureVar )
+		{
+			pWorldToTextureVar->SetMatrixValue( m_Shadows[flashlightInfo.m_Shadow].m_WorldToShadow );
+		}
+
+		if ( pFlashlightColorVar )
+		{
+			pFlashlightColorVar->SetVecValue( &(flashlightState.m_Color[0]), 4 );
+		}
+
+		if ( pAttenFactorsVar )
+		{
+			pAttenFactorsVar->SetVecValue( flashlightState.m_fConstantAtten, flashlightState.m_fLinearAtten, flashlightState.m_fQuadraticAtten, flashlightState.m_FarZAtten );
+		}
+
+		if ( pOriginFarZVar )
+		{
+			pOriginFarZVar->SetVecValue( flashlightState.m_vecLightOrigin[0], flashlightState.m_vecLightOrigin[1], flashlightState.m_vecLightOrigin[2], flashlightState.m_FarZ );
+		}
+
+		if ( pQuatOrientation )
+		{
+			pQuatOrientation->SetVecValue( flashlightState.m_quatOrientation.Base(), 4 );
+		}
+
+		if ( pShadowFilterSizeVar )
+		{
+			pShadowFilterSizeVar->SetFloatValue( flashlightState.m_flShadowFilterSize );
+		}
+
+		if ( pShadowAttenVar )
+		{
+			pShadowAttenVar->SetFloatValue( flashlightState.m_flShadowAtten );
+		}
+
+		if ( pShadowJitterSeedVar )
+		{
+			pShadowJitterSeedVar->SetFloatValue( flashlightState.m_flShadowJitterSeed );
+		}
+
+		if ( pUberlightVar )
+		{
+			pUberlightVar->SetIntValue( flashlightState.m_bUberlight ? 1 : 0 );
+		}
+
+		if ( pEnableShadowsVar )
+		{
+			pEnableShadowsVar->SetIntValue( flashlightState.m_bEnableShadows ? 1 : 0 );
+		}
+
+		if ( pUberNearFarVar )
+		{
+			pUberNearFarVar->SetVecValue( flashlightState.m_uberlightState.m_fNearEdge,	flashlightState.m_uberlightState.m_fFarEdge,
+										  flashlightState.m_uberlightState.m_fCutOn, flashlightState.m_uberlightState.m_fCutOff );
+		}
+
+		if ( pUberHeightWidthVar )
+		{
+			pUberHeightWidthVar->SetVecValue( flashlightState.m_uberlightState.m_fWidth, flashlightState.m_uberlightState.m_fWedge,
+											  flashlightState.m_uberlightState.m_fHeight, flashlightState.m_uberlightState.m_fHedge );
+		}
+
+		if ( pUberRoundnessVar )
+		{
+			pUberRoundnessVar->SetFloatValue( flashlightState.m_uberlightState.m_fRoundness );
+		}
+
+		if ( pNoiseStrengthVar )
+		{
+			pNoiseStrengthVar->SetFloatValue( flashlightState.m_flNoiseStrength );
+		}
+
+		if ( pFlashlighTimeVar )
+		{
+			pFlashlighTimeVar->SetFloatValue( flashlightState.m_flFlashlightTime );
+		}
+
+		if ( pNumPlanesVar )
+		{
+			pNumPlanesVar->SetIntValue( flashlightState.m_nNumPlanes );
+		}
+
+		if ( pVolumetricIntensityVar )
+		{
+ 			pVolumetricIntensityVar->SetFloatValue( flashlightState.m_flVolumetricIntensity );
+		}
+
+
+		pRenderContext->Bind( pMaterial );
+
+		// Set up user clip planes to clip to this flashlight's frustum
+		VPlane planes[FRUSTUM_NUMPLANES];
+		for ( int i = 0; i < FRUSTUM_NUMPLANES; ++i )
+		{
+			const cplane_t *plane = flashlightInfo.m_Frustum.GetPlane( i );
+			planes[i].Init( plane->normal, plane->dist );
+		}
+
+		for ( int i = 0; i < 6; i++ )
+		{
+			pRenderContext->PushCustomClipPlane( planes[i].m_Normal.Base() );
+		}
+
+		// Flashlight space to world space, then view space
+		VMatrix matWorldToView, matViewToWorld, matFlashlightToView, matViewToFlashlight;
+		pRenderContext->GetMatrix( MATERIAL_VIEW, &matWorldToView );
+		MatrixInverseGeneral( matWorldToView, matViewToWorld );
+		MatrixMultiply( m_Shadows[flashlightInfo.m_Shadow].m_WorldToShadow, matViewToWorld, matViewToFlashlight );
+		MatrixInverseGeneral( matViewToFlashlight, matFlashlightToView );
+
+		// View space AABB
+		Vector vView, vWorld, vViewMins, vViewMaxs;
+		CalculateAABBFromProjectionMatrixInverse( matFlashlightToView, &vViewMins, &vViewMaxs );
+
+		// Distance between planes
+		float zIncrement = ( vViewMaxs.z - vViewMins.z ) / (float) flashlightState.m_nNumPlanes;
+
+		// Base offset for this set of planes (progressive refinement sets this in SFM)
+		vViewMins.z += zIncrement * flashlightState.m_flPlaneOffset;
+
+		IMesh* pMesh = pRenderContext->GetDynamicMesh( true );
+
+		pRenderContext->MatrixMode( MATERIAL_MODEL );
+		pRenderContext->PushMatrix();
+		pRenderContext->LoadIdentity();
+
+		CMeshBuilder meshBuilder;
+		meshBuilder.Begin( pMesh, MATERIAL_QUADS, flashlightState.m_nNumPlanes );
+
+		for (int i = 0; i < flashlightState.m_nNumPlanes; i++ )
+		{
+			vView = Vector( vViewMins.x, vViewMins.y, vViewMins.z + (float)i * zIncrement );// View space
+			Vector3DMultiplyPosition( matViewToWorld, vView, vWorld );						// Transform to world space
+			meshBuilder.Position3fv( vWorld.Base() );
+			meshBuilder.AdvanceVertexF<VTX_HAVEPOS, 0>();
+
+			vView = Vector( vViewMins.x, vViewMaxs.y, vViewMins.z + (float)i * zIncrement );// View space
+			Vector3DMultiplyPosition( matViewToWorld, vView, vWorld );						// Transform to world space
+			meshBuilder.Position3fv( vWorld.Base() );
+			meshBuilder.AdvanceVertexF<VTX_HAVEPOS, 0>();
+
+			vView = Vector( vViewMaxs.x, vViewMaxs.y, vViewMins.z + (float)i * zIncrement );// View space
+			Vector3DMultiplyPosition( matViewToWorld, vView, vWorld );						// Transform to world space
+			meshBuilder.Position3fv( vWorld.Base() );
+			meshBuilder.AdvanceVertexF<VTX_HAVEPOS, 0>();
+
+			vView = Vector( vViewMaxs.x, vViewMins.y, vViewMins.z + (float)i * zIncrement );// View space
+			Vector3DMultiplyPosition( matViewToWorld, vView, vWorld );						// Transform to world space
+			meshBuilder.Position3fv( vWorld.Base() );
+			meshBuilder.AdvanceVertexF<VTX_HAVEPOS, 0>();
+		}
+
+		meshBuilder.End( false, true );
+
+		pRenderContext->PopMatrix();
+
+		// Pop the custom clip planes
+		for ( int i=0; i<6; i++ )
+		{
+			pRenderContext->PopCustomClipPlane();
+		}
 	}
 }

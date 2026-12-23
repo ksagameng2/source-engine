@@ -10,6 +10,7 @@
 #include "dme_controls/AttributeTextEntry.h"
 #include "matsys_controls/AssetPicker.h"
 #include "matsys_controls/VtfPicker.h"
+#include "matsys_controls/TGAPicker.h"
 #include "matsys_controls/VMTPicker.h"
 #include "tier1/KeyValues.h"
 
@@ -23,7 +24,38 @@ using namespace vgui;
 IMPLEMENT_ATTRIBUTE_ASSET_PICKER( CAttributeBspPickerPanel, "Select .BSP file", "BSP Files", "bsp", "maps", "bspName" );
 IMPLEMENT_ATTRIBUTE_ASSET_PREVIEW_PICKER( CAttributeVmtPickerPanel, CVMTPickerFrame, "Select .VMT file" );
 IMPLEMENT_ATTRIBUTE_ASSET_PREVIEW_PICKER( CAttributeVtfPickerPanel, CVTFPickerFrame, "Select .VTF file" );
+IMPLEMENT_ATTRIBUTE_ASSET_PREVIEW_PICKER( CAttributeTgaPickerPanel, CTGAPickerFrame, "Select .TGA file" );
 
+void CAttributeVmtPickerPanel::OnAssetSelected( KeyValues *kv )
+{
+	BaseClass::OnAssetSelected(kv);
+
+	int nSheetSequenceCount = kv->GetInt( "sheet_sequence_count" );
+	int nSheetSequenceNum = kv->GetInt( "sheet_sequence_number" );
+	int nSecondSheetSequenceNum = kv->GetInt( "sheet_sequence_secondary_number" );
+
+	if ( nSheetSequenceCount > 0 )
+	{
+		CUndoScopeGuard guard( 0, NOTIFY_SETDIRTYFLAG, GetNotify(), "Auto-Set Sequence from VMT dialog" );
+
+		// selected a VMT that uses sheet information
+		CDmElement* pElement = GetPanelElement();
+		
+		CDmAttribute* pSeqNumberAttr = pElement->GetAttribute("sequence_number");
+
+		if ( pSeqNumberAttr )
+		{
+			pSeqNumberAttr->SetValue(nSheetSequenceNum);
+		}
+
+		CDmAttribute* pSecondSeqNumberAttr = pElement->GetAttribute("sequence_number 1");
+
+		if ( pSecondSeqNumberAttr )
+		{
+			pSecondSeqNumberAttr->SetValue(nSecondSheetSequenceNum);
+		}
+	}
+}
 
 //-----------------------------------------------------------------------------
 // Constructor

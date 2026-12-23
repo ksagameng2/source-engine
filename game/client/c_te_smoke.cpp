@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -8,8 +8,8 @@
 //===========================================================================//
 #include "cbase.h"
 #include "c_basetempentity.h"
-#include "IEffects.h"
-#include "tier1/KeyValues.h"
+#include "ieffects.h"
+#include "tier1/keyvalues.h"
 #include "toolframework_client.h"
 #include "tier0/vprof.h"
 

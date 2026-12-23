@@ -229,10 +229,9 @@ protected:
 template < const bool bRequired, class FunctionType, typename Result >
 class CDynamicFunctionOpenGL : public CDynamicFunctionOpenGLBase< FunctionType, Result >
 {
-private:  // forbid default constructor.
-	CDynamicFunctionOpenGL() {}
-
+	
 public:
+	CDynamicFunctionOpenGL() {}
 	CDynamicFunctionOpenGL(const char *fn, FunctionType fallback=NULL)
 	{
         bool okay = true;

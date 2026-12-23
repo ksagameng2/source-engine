@@ -88,6 +88,7 @@ ConVar save_history_count("save_history_count", "1", 0, "Keep this many old copi
 ConVar sv_autosave( "sv_autosave", "1", 0, "Set to 1 to autosave game on level transition. Does not affect autosave triggers." );
 ConVar save_async( "save_async", "1" );
 ConVar save_disable( "save_disable", "0" );
+ConVar map_wants_save_disable( "map_wants_save_disable", "0", FCVAR_CHEAT ); // Same as save_disable, but is cleared on disconnect
 ConVar save_noxsave( "save_noxsave", "0" );
 
 ConVar save_screenshot( "save_screenshot", "1", 0, "0 = none, 1 = non-autosave, 2 = always" );
@@ -606,7 +607,7 @@ int CSaveRestore::IsValidSave( void )
 		return 0;
 	}
 
-	if ( !cl.IsActive() )
+	if ( !GetBaseLocalClient().IsActive() )
 	{
 		ConMsg ("Can't save if not active.\n");
 		return 0;
@@ -1174,7 +1175,7 @@ bool CSaveRestore::LoadGame( const char *pName )
 	}
 
 	// stop demo loop in case this fails
-	cl.demonum = -1;		
+	GetBaseLocalClient().demonum = -1;
 
 	deathmatch.SetValue( 0 );
 	coop.SetValue( 0 );
@@ -1902,12 +1903,12 @@ void CSaveRestore::RestoreClientState( char const *fileName, bool adjacent )
 	//Adrian: Fix up model string tables to make sure they match on both sides.
 	if ( bFixTable == true )
 	{
-		int iCount = cl.m_pModelPrecacheTable->GetNumStrings();
+		int iCount = GetBaseLocalClient().m_pModelPrecacheTable->GetNumStrings();
 
 		while ( iCount < sv.GetModelPrecacheTable()->GetNumStrings() )
 		{
 			string_t szString = MAKE_STRING( sv.GetModelPrecacheTable()->GetString( iCount ) );
-			cl.m_pModelPrecacheTable->AddString( true, STRING( szString ) );
+			GetBaseLocalClient().m_pModelPrecacheTable->AddString( true, STRING( szString ) );
 			iCount++;
 		}
 	}
@@ -2670,7 +2671,7 @@ void CSaveRestore::LoadAdjacentEnts( const char *pOldLevel, const char *pLandmar
 	{
 		// Host_Error( "Level transition ERROR\nCan't find connection to %s from %s\n", pOldLevel, sv.GetMapName() );
 		Warning( "Level transition ERROR\nCan't find connection to %s from %s\n", pOldLevel, sv.GetMapName() );
-		Cbuf_AddText( "disconnect\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "disconnect\n" );
 	}
 }
 
@@ -3286,7 +3287,11 @@ void CSaveRestore::Init( void )
 			threadPoolStartParams.bUseAffinityTable = true;
 		}
 
+#ifdef OSX
+		g_pSaveThread = V_CreateThreadPool();
+#else
 		g_pSaveThread = CreateThreadPool();
+#endif
 		g_pSaveThread->Start( threadPoolStartParams, "SaveJob" );
 	}
 
@@ -3341,7 +3346,7 @@ void CSaveRestore::OnFrameRendered()
 			// Dispatch deferred command
 			for ( int i = 0; i < m_sDeferredCommands.Count(); ++i )
 			{
-				Cbuf_AddText( m_sDeferredCommands[ i ].String() );
+				Cbuf_AddText( Cbuf_GetCurrentPlayer(), m_sDeferredCommands[ i ].String() );
 			}
 			m_sDeferredCommands.Purge();
 		}

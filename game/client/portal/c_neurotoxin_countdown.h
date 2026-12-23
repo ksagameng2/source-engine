@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -17,19 +17,21 @@ class C_NeurotoxinCountdown : public C_BaseEntity
 public:
 	DECLARE_CLASS( C_NeurotoxinCountdown, CBaseEntity );
 	DECLARE_CLIENTCLASS();
-
+	
 	C_NeurotoxinCountdown();
 	virtual ~C_NeurotoxinCountdown();
 
+	virtual void Spawn();
+	virtual void ClientThink();
+
 	bool IsEnabled( void ) { return m_bEnabled; }
 
-	int GetMinutes( void );
-	int GetSeconds( void );
-	int GetMilliseconds( void );
+	float GetCountdownTime( void );
 
 private:
 
 	bool	m_bEnabled;
+	float	m_flCountdownTime;
 };
 
 

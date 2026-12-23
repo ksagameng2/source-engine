@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose:		357 - hand gun
 //
@@ -34,6 +34,7 @@ public:
 
 	CWeapon357( void );
 
+	void	Precache( void );
 	void	PrimaryAttack( void );
 	void	Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatCharacter *pOperator );
 
@@ -62,6 +63,12 @@ CWeapon357::CWeapon357( void )
 	m_bFiresUnderwater	= false;
 }
 
+void CWeapon357::Precache( void )
+{
+	BaseClass::Precache();
+	PrecacheEffect( "ShellEject" );
+}
+
 //-----------------------------------------------------------------------------
 // Purpose:
 //-----------------------------------------------------------------------------
@@ -69,7 +76,7 @@ void CWeapon357::Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatChara
 {
 	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
 
-	switch( pEvent->event )
+	switch( pEvent->Event() )
 	{
 		case EVENT_WEAPON_RELOAD:
 			{

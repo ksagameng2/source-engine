@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -35,8 +35,8 @@ typedef enum
 	WEAPON_MP5,
 	WEAPON_SHOTGUN,
 	WEAPON_GRENADE,
+	WEAPON_LAST = WEAPON_GRENADE
 	
-	WEAPON_MAX,		// number of weapons weapon index
 } SDKWeaponID;
 
 typedef enum
@@ -62,7 +62,6 @@ public:
 
 	// All predicted weapons need to implement and return true
 	virtual bool	IsPredicted() const { return true; }
-	virtual SDKWeaponID GetWeaponID( void ) const { return WEAPON_NONE; }
 	
 	// Get SDK weapon specific weapon data.
 	CSDKWeaponInfo const	&GetSDKWpnData() const;

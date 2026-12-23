@@ -1028,7 +1028,7 @@ public:
 			Vector vecOrigin = MainViewOrigin();
 			QAngle angles( 0, 0, 0 );
 
-			IClientEntity *localPlayer = entitylist ? entitylist->GetClientEntity( cl.m_nPlayerSlot + 1 ) : NULL;
+			IClientEntity *localPlayer = entitylist ? entitylist->GetClientEntity( GetBaseLocalClient().m_nPlayerSlot + 1 ) : NULL;
 			if ( localPlayer )
 			{
 				vecOrigin = localPlayer->GetAbsOrigin();

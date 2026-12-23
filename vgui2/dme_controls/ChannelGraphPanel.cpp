@@ -198,7 +198,7 @@ void CChannelGraphPanel::Paint()
 	int tall = GetTall() - m_nGraphOriginY;
 
 	int textwidth = 40, textheight = 10;
-	surface()->GetTextSize( m_font, L"999.9", textwidth, textheight );
+	surface()->GetTextSize( m_font, L"999.999", textwidth, textheight );
 
 	// draw current time marker
 	DmeTime_t curtime = m_hChannel->GetCurrentTime();
@@ -228,7 +228,7 @@ void CChannelGraphPanel::Paint()
 	for ( int i = nMinValueIndex; i <= nMaxValueIndex; ++i, flValue += flValueIncrement )
 	{
 		wchar_t pFormat[ 32 ];
-		V_swprintf_safe( pFormat, L"%%.%df", nDecimalPlaces );
+		_snwprintf( pFormat, ARRAYSIZE( pFormat ), L"%%.%df", nDecimalPlaces );
 
 		wchar_t wstring[ 32 ];
 		V_swprintf_safe( wstring, pFormat, flValue );
@@ -296,6 +296,8 @@ void CChannelGraphPanel::Paint()
 			{
 				surface()->DrawLine( lastx, lasty, x, y );
 			}
+			surface()->DrawLine( x-1, y, x+1, y );
+			surface()->DrawLine( x, y-1, x, y+1 );
 			lastx = x;
 			lasty = y;
 		}

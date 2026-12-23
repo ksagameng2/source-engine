@@ -84,6 +84,8 @@ public: // IServer implementation
 	virtual bool	IsActive( void ) const { return m_State >= ss_active; }	
 	virtual bool	IsLoading( void ) const { return m_State == ss_loading; }
 	virtual bool	IsDedicated( void ) const { return m_bIsDedicated; }
+	float GetTimescale() const { return m_flTimescale; }
+	void SetTimescale( float flTimescale ) { m_flTimescale = flTimescale; }
 	virtual bool	IsPaused( void ) const { return m_State == ss_paused; }
 	virtual bool	IsMultiplayer( void ) const { return m_nMaxclients > 1; }
 	virtual bool	IsPausable( void ) const { return false; }
@@ -146,11 +148,39 @@ public: // IConnectionlessPacketHandler implementation
 	void	AddTag( const char *pszTag );
 	void	RemoveTag( const char *pszTag );
 
+	CBaseClient *CreateSplitClient( CUtlVector< cvar_t > &vecUserInfo, CBaseClient *pAttachedTo );
+	CBaseClient *GetBaseUserForSplitClient( CBaseClient *pSplitUser );
+
+	void QueueSplitScreenDisconnect( CBaseClient *pSplitHost, CBaseClient *pSplitUser );
+	void ProcessSplitScreenDisconnects();
 	int		GetNumConnections( ) { return m_nNumConnections; }
 
 	void	SetReportNewFakeClients( bool bReportNewFakeClients ) { m_bReportNewFakeClients = bReportNewFakeClients; }
 
 	void	SetPausedForced( bool bPaused, float flDuration = -1.f );
+
+	bool	IsSinglePlayerGame() const;
+	void		UpdateGameType();
+	enum EGameTypeResultType
+	{
+		EGAMETYPE_RESULTS_INCLUDE_PRIVATE = 0,
+		EGAMETYPE_RESULTS_INCLUDE_PUBLIC_ONLY,
+	};
+	char const	*GetGameType( EGameTypeResultType eResultType ) const;
+	void		ClearTagStrings();
+	void		AddTagString( char const *pchString );
+	bool	IsReserved() const { return m_nReservationCookie != 0; }
+	void	Unreserve();
+	void	SetReservationCookie( uint64 uiCookie, char const *pchReasonFormat, ... );
+	int		GetNumHumanPlayers( void ) const;
+
+	uint64		m_nReservationCookie;
+	float		m_flReservationExpiryTime;
+	float		m_flTimeLastClientLeft;
+	int			m_numGameSlots;
+	CUtlString	m_GameTypePublic;
+	CUtlString	m_GameTypePrivate;
+	bool	IsPlayingSoloAgainstBots() const;
 
 protected:
 
@@ -196,6 +226,7 @@ protected:
 	// Data
 public:
 
+	float m_flTimescale;
 	server_state_t	m_State;		// some actions are only valid during load
 	int				m_Socket;		// network socket 
 	int				m_nTickCount;	// current server tick
@@ -260,6 +291,14 @@ protected:
 
 	bool		m_bReportNewFakeClients; // Whether or not newly created fake clients should be included in server browser totals
 	float		m_flPausedTimeEnd;
+
+	struct SplitDisconnect_t
+	{
+		CBaseClient *m_pUser;
+		CBaseClient *m_pSplit;
+	};
+
+	CUtlVector< SplitDisconnect_t >	m_QueuedForDisconnect;
 };
 
 extern CThreadFastMutex g_svInstanceBaselineMutex;

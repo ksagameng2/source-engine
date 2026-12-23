@@ -506,18 +506,18 @@ void SV_ComputeClientPacks(
 		g_pLocalNetworkBackdoor->StartEntityStateUpdate();
 
 #ifndef SWDS
-		int saveClientTicks = cl.GetClientTickCount();
-		int saveServerTicks = cl.GetServerTickCount();
-		bool bSaveSimulation = cl.insimulation;
-		float flSaveLastServerTickTime = cl.m_flLastServerTickTime;
+		int saveClientTicks = GetBaseLocalClient().GetClientTickCount();
+		int saveServerTicks = GetBaseLocalClient().GetServerTickCount();
+		bool bSaveSimulation = GetBaseLocalClient().insimulation;
+		float flSaveLastServerTickTime = GetBaseLocalClient().m_flLastServerTickTime;
 
-		cl.insimulation = true;
-		cl.SetClientTickCount( sv.m_nTickCount );
-		cl.SetServerTickCount( sv.m_nTickCount );
+		GetBaseLocalClient().insimulation = true;
+		GetBaseLocalClient().SetClientTickCount( sv.m_nTickCount );
+		GetBaseLocalClient().SetServerTickCount( sv.m_nTickCount );
 
-		cl.m_flLastServerTickTime = sv.m_nTickCount * host_state.interval_per_tick;
-		g_ClientGlobalVariables.tickcount = cl.GetClientTickCount();
-		g_ClientGlobalVariables.curtime = cl.GetTime();
+		GetBaseLocalClient().m_flLastServerTickTime = sv.m_nTickCount * host_state.interval_per_tick;
+		g_ClientGlobalVariables.tickcount = GetBaseLocalClient().GetClientTickCount();
+		g_ClientGlobalVariables.curtime = GetBaseLocalClient().GetTime();
 #endif
 
 		PackEntities_NetworkBackDoor( clientCount, clients, snapshot );
@@ -525,13 +525,13 @@ void SV_ComputeClientPacks(
 		g_pLocalNetworkBackdoor->EndEntityStateUpdate();
 
 #ifndef SWDS
-		cl.SetClientTickCount( saveClientTicks );
-		cl.SetServerTickCount( saveServerTicks );
-		cl.insimulation = bSaveSimulation;
-		cl.m_flLastServerTickTime = flSaveLastServerTickTime;
+		GetBaseLocalClient().SetClientTickCount( saveClientTicks );
+		GetBaseLocalClient().SetServerTickCount( saveServerTicks );
+		GetBaseLocalClient().insimulation = bSaveSimulation;
+		GetBaseLocalClient().m_flLastServerTickTime = flSaveLastServerTickTime;
 
-		g_ClientGlobalVariables.tickcount = cl.GetClientTickCount();
-		g_ClientGlobalVariables.curtime = cl.GetTime();
+		g_ClientGlobalVariables.tickcount = GetBaseLocalClient().GetClientTickCount();
+		g_ClientGlobalVariables.curtime = GetBaseLocalClient().GetTime();
 #endif
 
 		PrintPartialChangeEntsList();

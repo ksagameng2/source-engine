@@ -390,4 +390,34 @@ IceKey::blockSize () const
 	return (8);
 }
 
+
+// Valve-written routine  to decode a buffer
+void DecodeICE( unsigned char *pBuffer, int nSize, const unsigned char *pKey)
+{
+	if ( !pKey )
+		return;
+
+	IceKey ice( 0 ); // level 0 = 64bit key
+	ice.set( pKey ); // set key
+
+	int nBlockSize = ice.blockSize();
+
+	unsigned char *pTemp = (unsigned char *) stackalloc( PAD_NUMBER( nSize, nBlockSize ) );
+	unsigned char *p1 = pBuffer;
+	unsigned char *p2 = pTemp;
+
+	// encrypt data in 8 byte blocks
+	int nBytesLeft = nSize;
+	while ( nBytesLeft >= nBlockSize )
+	{
+		ice.decrypt( p1, p2 );
+		nBytesLeft -= nBlockSize;
+		p1+=nBlockSize;
+		p2+=nBlockSize;
+	}
+
+	// copy encrypted data back to original buffer
+	memcpy( pBuffer, pTemp, nSize - nBytesLeft );
+}
+
 #endif // !_STATIC_LINKED || _SHARED_LIB

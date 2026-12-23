@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -51,10 +51,10 @@ private:
 	void BlendComplete( );
 
 private:
-	CNetworkVar( Vector, m_vecPlayerView );
-	CNetworkVar( QAngle, m_vecPlayerViewAngles );
-	CNetworkVar( Vector, m_vecCameraView );
-	CNetworkVar( QAngle, m_vecCameraViewAngles );
+	CNetworkVector( m_vecPlayerView );
+	CNetworkQAngle( m_vecPlayerViewAngles );
+	CNetworkVector( m_vecCameraView );
+	CNetworkQAngle( m_vecCameraViewAngles );
 	CNetworkVar( int, m_iBlendMode );
 	CNetworkVar( int, m_iNextBlendMode );
 	CNetworkVar( float, m_flNextBlendTime );

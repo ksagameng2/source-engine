@@ -1,11 +1,11 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//==== Copyright (c) 1996-2009, Valve Corporation, All rights reserved. =======//
 //
 // Vertex/Pixel Shaders
 //
 //===========================================================================//
 #define DISABLE_PROTECTED_THINGS
 #if ( defined(_WIN32) && !defined( _X360 ) )
-#elif POSIX
+#elif defined( POSIX ) && !defined( _PS3 )
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netdb.h>
@@ -29,17 +29,17 @@ typedef int SOCKET;
 #include "tier1/utldict.h"
 #include "tier1/utllinkedlist.h"
 #include "tier1/utlbuffer.h"
-#include "tier1/UtlStringMap.h"
+#include "tier1/utlstringmap.h"
 #include "locald3dtypes.h"
 #include "shaderapidx8_global.h"
 #include "recording.h"
 #include "tier0/vprof.h"
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imaterialsystemhardwareconfig.h"
-#include "KeyValues.h"
+#include "keyvalues.h"
 #include "shaderapidx8.h"
-#include "materialsystem/IShader.h"
-#include "IShaderSystem.h"
+#include "materialsystem/ishader.h"
+#include "materialsystem/ishadersystem.h"
 #include "tier0/fasttimer.h"
 #include <sys/stat.h>
 #include <time.h>
@@ -47,39 +47,44 @@ typedef int SOCKET;
 #include "filesystem.h"
 #include "convar.h"
 #include "materialsystem/shader_vcs_version.h"
-#include "tier1/lzmaDecoder.h"
+#include "tier1/lzmadecoder.h"
 #include "tier1/utlmap.h"
+#include "shaderlib/shadercombosemantics.h"
 
 #include "datacache/idatacache.h"
 #include "tier1/diff.h"
 #include "shaderdevicedx8.h"
-#include "filesystem/IQueuedLoader.h"
+#include "filesystem/iqueuedloader.h"
 #include "tier2/tier2.h"
 #include "shaderapi/ishaderutil.h"
 #include "tier0/icommandline.h"
+#include "tier1/utlintrusivelist.h"
 
-#include "Color.h"
+#include "color.h"
 #include "tier0/dbg.h"
+
+#if defined( _X360 )
+#include "xbox/xbox_console.h"
+#endif
 
 #ifdef REMOTE_DYNAMIC_SHADER_COMPILE
 
-# if defined (POSIX)
+#include <winsock2.h>
+#include <ws2tcpip.h>
 
-#  include <sys/types.h>
-#  include <sys/socket.h>
+#endif
 
-# else
-
-#  include <winsock2.h>
-#  include <ws2tcpip.h>
-
-# endif
-
+#if defined( DYNAMIC_SHADER_COMPILE ) && defined( _PS3 )
+// The CGC library is used to compile shaders at runtime.
+#include <cg/cgc.h>
+#pragma comment(lib, "cgc" )
 #endif
 
 // NOTE: This has to be the last file included!
 #include "tier0/memdbgon.h"
 
+// mapping from vcs file basename to shader combo semantics information.
+static CUtlStringMap<const ShaderComboSemantics_t *> s_ShaderComboInfoByName;
 
 // It currently includes windows.h and we don't want that.
 #ifdef USE_ACTUAL_DX
@@ -104,7 +109,17 @@ int BZ2_bzBuffToBuffDecompress(
 
 static ConVar mat_remoteshadercompile( "mat_remoteshadercompile", "127.0.0.1", FCVAR_CHEAT );
 
+#ifdef DYNAMIC_SHADER_COMPILE
+	static ConVar mat_dynamic_shader_compile_force_reload( "mat_dynamic_shader_compile_force_reload", "0" );
+#endif
+
+#ifdef DYNAMIC_SHADER_COMPILE_VERBOSE
+	static ConVar mat_dynamic_shader_substring( "mat_dynamic_shader_substring", "" );
+#endif
+
 //#define PROFILE_SHADER_CREATE
+
+#define SHADER_COMBO_SPEW_VERBOSE 1
 
 //#define NO_AMBIENT_CUBE
 #define MAX_BONES 3
@@ -112,11 +127,7 @@ static ConVar mat_remoteshadercompile( "mat_remoteshadercompile", "127.0.0.1", F
 // debugging aid
 #define MAX_SHADER_HISTORY	16
 
-#if !defined( _X360 )
-#define SHADER_FNAME_EXTENSION	".vcs"
-#else
-#define SHADER_FNAME_EXTENSION	".360.vcs"
-#endif
+#define SHADER_FNAME_EXTENSION	PLATFORM_EXT ".vcs"
 
 #ifdef DYNAMIC_SHADER_COMPILE
 volatile static char s_ShaderCompileString[]="dynamic_shader_compile_is_on";
@@ -126,23 +137,12 @@ volatile static char s_ShaderCompileString[]="dynamic_shader_compile_is_on";
 static void MatFlushShaders( void );
 #endif
 
+#if 0 // LINUXTODO
+#ifndef _PS3
 // D3D to OpenGL translator
-//static D3DToGL_ASM sg_D3DToOpenGLTranslator;	// Remove the _ASM to switch to the new translator
-//static D3DToGL sg_NewD3DToOpenGLTranslator;		// Remove the _ASM to switch to the new translator
-
-static const char *GetLightTypeName( VertexShaderLightTypes_t type )
-{
-	static const char *s_VertexShaderLightTypeNames[] = 
-	{
-		"LIGHT_NONE",
-		"LIGHT_SPOT",
-		"LIGHT_POINT",
-		"LIGHT_DIRECTIONAL",
-		"LIGHT_STATIC",
-		"LIGHT_AMBIENTCUBE",
-	};
-	return s_VertexShaderLightTypeNames[type+1];
-}
+static D3DToGL sg_D3DToOpenGLTranslator;
+#endif
+#endif // !_PS3
 
 #ifdef PROFILE_SHADER_CREATE
 static FILE *GetDebugFileHandle( void )
@@ -160,17 +160,26 @@ static FILE *GetDebugFileHandle( void )
 #ifdef DX_TO_GL_ABSTRACTION
 	// mat_autoload_glshaders instructs the engine to load a cached shader table at startup
 	// it will try for glshaders.cfg first, then fall back to glbaseshaders.cfg if not found
+ConVar mat_autoload_glshaders( "mat_autoload_glshaders", "1" );
+
 	// mat_autosave_glshaders instructs the engine to save out the shader table at key points
 	// to the filename glshaders.cfg
 	//
-
-	ConVar mat_autosave_glshaders( "mat_autosave_glshaders", "1" );
-	ConVar mat_autoload_glshaders( "mat_autoload_glshaders", "1" );
+ConVar mat_autosave_glshaders( "mat_autosave_glshaders", "1" );
 #endif
+
 //-----------------------------------------------------------------------------
 // Explicit instantiation of shader buffer implementation
 //-----------------------------------------------------------------------------
 template class CShaderBuffer< ID3DXBuffer >;
+
+
+//-----------------------------------------------------------------------------
+bool ToolsEnabled()
+{
+	static bool bToolsMode = ( CommandLine()->CheckParm( "-tools" ) != NULL );
+	return bToolsMode;
+}
 
 
 //-----------------------------------------------------------------------------
@@ -183,8 +192,8 @@ static CUtlMap< IDirect3DVertexShader9*, CRC32_t, int > s_VSLookup( 0, 0, DefLes
 static CUtlMap< IDirect3DPixelShader9*, CRC32_t, int > s_PSLookup( 0, 0, DefLessFunc( IDirect3DPixelShader9* ) );
 #endif
 
-static int s_NumPixelShadersCreated = 0;
-static int s_NumVertexShadersCreated = 0;
+static int s_NumPixelShadersCreated;
+static int s_NumVertexShadersCreated;
 
 static void RegisterVS( const void* pShaderBits, int nShaderSize, IDirect3DVertexShader9* pShader )
 {
@@ -309,16 +318,16 @@ static HardwareShader_t CreateD3DVertexShader( DWORD *pByteCode, int numBytes, c
 	#else
 		if ( IsEmulatingGL() )
 		{
-			DWORD dwVersion = D3DXGetShaderVersion(	pByteCode );
-			REFERENCE( dwVersion );
+			DWORD dwVersion;
+			dwVersion = D3DXGetShaderVersion( pByteCode );
 			Assert ( D3DSHADER_VERSION_MAJOR( dwVersion ) == 2 );
 		}
 
-	#if defined(_X360) || !defined(DX_TO_GL_ABSTRACTION)
+	#if defined(_GAMECONSOLE) || !defined(DX_TO_GL_ABSTRACTION)
 		HRESULT hr = Dx9Device()->CreateVertexShader( pByteCode, (IDirect3DVertexShader9 **)&hShader );
 	#else
 		HRESULT hr = Dx9Device()->CreateVertexShader( pByteCode, (IDirect3DVertexShader9 **)&hShader, pShaderName );
-#endif
+	#endif
 
 	#endif
 
@@ -398,9 +407,6 @@ static void PatchPixelShaderForAtiMsaaHack(DWORD *pShader, DWORD dwTexCoordMask)
 	}
 } 
 
-static ConVar mat_force_ps_patch( "mat_force_ps_patch", "0" );
-static ConVar mat_disable_ps_patch( "mat_disable_ps_patch", "0", FCVAR_ALLOWED_IN_COMPETITIVE );
-
 //-----------------------------------------------------------------------------
 // The lovely low-level dx call to create a pixel shader
 //-----------------------------------------------------------------------------
@@ -411,23 +417,25 @@ static HardwareShader_t CreateD3DPixelShader( DWORD *pByteCode, unsigned int nCe
 	if ( !pByteCode )
 		return INVALID_HARDWARE_SHADER;
 
+//	if ( nCentroidMask )
+//	{
+//		ConColorMsg( Color( 255, 187, 73, 255 ), "Centroid Mask for %s: 0x%x\n", pShaderName, nCentroidMask );
+//	}
+
 	if ( IsPC() && nCentroidMask && 
-		( HardwareConfig()->NeedsATICentroidHack()  ||
-		  mat_force_ps_patch.GetInt() ) )
+		HardwareConfig()->NeedsATICentroidHack() && 
+		!HardwareConfig()->SuppressPixelShaderCentroidHackFixup() )
 	{
-		if ( !mat_disable_ps_patch.GetInt() )
-		{
-			PatchPixelShaderForAtiMsaaHack( pByteCode, nCentroidMask );
-		}
+		PatchPixelShaderForAtiMsaaHack( pByteCode, nCentroidMask );
 	}
 
 	HardwareShader_t shader;
-	#if defined( DX_TO_GL_ABSTRACTION ) 
-		#if defined( OSX ) 
-			HRESULT hr = Dx9Device()->CreatePixelShader( pByteCode, ( IDirect3DPixelShader ** )&shader, pShaderName, debugLabel );
-		#else
-			HRESULT hr = Dx9Device()->CreatePixelShader( pByteCode, ( IDirect3DPixelShader ** )&shader, pShaderName, debugLabel, &nCentroidMask );
-		#endif
+	#ifdef DX_TO_GL_ABSTRACTION
+#if defined( TOMT )
+		HRESULT hr = Dx9Device()->CreatePixelShader( pByteCode, ( IDirect3DPixelShader ** )&shader, pShaderName, debugLabel, &nCentroidMask );
+#else
+		HRESULT hr = Dx9Device()->CreatePixelShader( pByteCode, ( IDirect3DPixelShader ** )&shader, pShaderName, debugLabel );
+#endif
 	#else
 		if ( IsEmulatingGL() )
 		{
@@ -439,7 +447,7 @@ static HardwareShader_t CreateD3DPixelShader( DWORD *pByteCode, unsigned int nCe
 		HRESULT hr = Dx9Device()->CreatePixelShader( pByteCode, ( IDirect3DPixelShader ** )&shader );
 #else
 		HRESULT hr = Dx9Device()->CreatePixelShader( pByteCode, ( IDirect3DPixelShader ** )&shader, pShaderName );
-	#endif
+#endif
 	#endif
 	
 	// NOTE: We have to do this after creating the pixel shader since we don't know
@@ -574,7 +582,7 @@ public:
 	virtual void				*GetCurrentVertexShader();
 	virtual void				*GetCurrentPixelShader();
 	virtual void				ResetShaderState();
-	void						FlushShaders();
+	virtual void				FlushShaders();
 	virtual void				ClearVertexAndPixelShaderRefCounts();
 	virtual void				PurgeUnusedVertexAndPixelShaders();
 	void						SpewVertexAndPixelShaders();
@@ -583,11 +591,16 @@ public:
 	bool						CreateDynamicCombos_Ver4( void *pContext, uint8 *pComboBuffer );
 	bool						CreateDynamicCombos_Ver5( void *pContext, uint8 *pComboBuffer, char *debugLabel = NULL );
 
+	static void					QueuedLoaderCallback( void *pContext, void *pContext2, const void *pData, int nSize, LoaderError_t loaderError );
+
+	// Destroys all shaders
+	void						DestroyAllShaders();
+
+	virtual void				AddShaderComboInformation( const ShaderComboSemantics_t *pSemantics );
+
 #if defined( DX_TO_GL_ABSTRACTION )
 	virtual void				DoStartupShaderPreloading();
 #endif
-
-	static void					QueuedLoaderCallback( void *pContext, void *pContext2, const void *pData, int nSize, LoaderError_t loaderError );
 
 private:
 	typedef CUtlFixedLinkedList< IDirect3DVertexShader9* >::IndexType_t VertexShaderIndex_t;
@@ -596,6 +609,7 @@ private:
 	struct ShaderStaticCombos_t
 	{
 		int					m_nCount;
+		int					m_nNumDynamicCombosAfterSkips;
 
 		// Can't use CUtlVector here since you CUtlLinkedList<CUtlVector<>> doesn't work.
 		HardwareShader_t	*m_pHardwareShaders;
@@ -615,7 +629,10 @@ private:
 		ShaderStaticCombos_t	m_ShaderStaticCombos;
 		DWORD					m_Flags;
 		int						m_nRefCount;
-		uintp			m_hShaderFileCache;
+		intp					m_hShaderFileCache;
+#ifdef DYNAMIC_SHADER_COMPILE
+		uint32					m_nVcsCrc32;
+#endif
 
 		// for queued loading, bias an aligned optimal buffer forward to correct location
 		int						m_nDataOffset;
@@ -630,6 +647,7 @@ private:
 			m_ShaderStaticCombos.m_nCount = 0;
 			m_ShaderStaticCombos.m_pHardwareShaders = 0;
 			m_ShaderStaticCombos.m_pCreationData = 0;
+			m_ShaderStaticCombos.m_nNumDynamicCombosAfterSkips = 0;
 			m_pComboDictionary = NULL;
 		}
 		void IncRefCount()
@@ -654,9 +672,9 @@ private:
 	{
 		CUtlVector<Combo_t> m_StaticCombos;
 		CUtlVector<Combo_t> m_DynamicCombos;
-		int GetNumDynamicCombos( void ) const
+		unsigned int GetNumDynamicCombos( void ) const
 		{
-			int combos = 1;
+			unsigned int combos = 1;
 			int i;
 			for( i = 0; i < m_DynamicCombos.Count(); i++ )
 			{
@@ -664,9 +682,9 @@ private:
 			}
 			return combos;
 		}
-		int GetNumStaticCombos( void ) const
+		unsigned int GetNumStaticCombos( void ) const
 		{
-			int combos = 1;
+			unsigned int combos = 1;
 			int i;
 			for( i = 0; i < m_StaticCombos.Count(); i++ )
 			{
@@ -687,13 +705,24 @@ private:
 #endif
 
 	// The low-level dx call to set the vertex shader state
-	void					SetVertexShaderState( HardwareShader_t shader, DataCacheHandle_t hCachedShader = DC_INVALID_HANDLE );
+	void					SetVertexShaderState_Internal( HardwareShader_t shader, DataCacheHandle_t hCachedShader );
+	inline void				SetVertexShaderState( HardwareShader_t shader, DataCacheHandle_t hCachedShader = DC_INVALID_HANDLE )
+	{
+		if ( m_HardwareVertexShader != shader )
+		{
+			SetVertexShaderState_Internal( shader, hCachedShader );
+		}
+	}
 
 	// The low-level dx call to set the pixel shader state
-	void					SetPixelShaderState( HardwareShader_t shader, DataCacheHandle_t hCachedShader = DC_INVALID_HANDLE );
-
-	// Destroys all shaders
-	void					DestroyAllShaders();
+	void					SetPixelShaderState_Internal( HardwareShader_t shader, DataCacheHandle_t hCachedShader  );
+	inline void				SetPixelShaderState( HardwareShader_t shader, DataCacheHandle_t hCachedShader = DC_INVALID_HANDLE )
+	{
+		if ( m_HardwarePixelShader != shader )
+		{
+			SetPixelShaderState_Internal( shader, hCachedShader );
+		}
+	}
 
 	// Destroy a particular vertex shader
 	void					DestroyVertexShader( VertexShader_t shader );
@@ -701,24 +730,25 @@ private:
 	void					DestroyPixelShader( PixelShader_t shader );
 
 	bool					LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexShader, char *debugLabel = NULL );
+	bool					DoesShaderCRCMatchSourceCode( const char *pFileName, uint32 crc32, uint32 &sourceCRC );
 	FileHandle_t			OpenFileAndLoadHeader( const char *pFileName, ShaderHeader_t *pHeader );
 
 #ifdef DYNAMIC_SHADER_COMPILE
+	bool					ReadShaderSourceWithIncludes( const char *pShaderName, CUtlBuffer &bffr, bool bTryVshDirectory );
 	bool					LoadAndCreateShaders_Dynamic( ShaderLookup_t &lookup, bool bVertexShader );
 	const ShaderCombos_t	*FindOrCreateShaderCombos( const char *pShaderName );
-	HardwareShader_t		CompileShader( const char *pShaderName, int nStaticIndex, int nDynamicIndex, bool bVertexShader );
+#ifdef _PS3
+	bool					CompileShaderPS3( const char *pShaderFilename, const char *pShaderModelForD3DX, const CUtlVector<D3DXMACRO> &macros, CUtlVector< uint8 > &compiledShader );
+#endif
+	HardwareShader_t		CompileShader( const char *pShaderName, unsigned int nStaticIndex, unsigned int nDynamicIndex, bool bVertexShader );
 #endif
 
 	void					DisassembleShader( ShaderLookup_t *pLookup, int dynamicCombo, uint8 *pByteCode );
 	void					WriteTranslatedFile( ShaderLookup_t *pLookup, int dynamicCombo, char *pFileContents, char *pFileExtension );
 
-	// DX_TO_GL_ABSTRACTION only, no-op otherwise
-	
+	// OSX only, no-op otherwise
 	void					SaveShaderCache( char *cacheName );	// query GLM pair cache for all active shader pairs and write them to disk in named file
 	bool					LoadShaderCache( char *cacheName );	// read named file, establish compiled shader sets for each vertex+static and pixel+static, then link pairs as listed in table
-																// return true on success, false if file not found
-
-	// old void					WarmShaderCache();
 
 	CUtlFixedLinkedList< ShaderLookup_t > m_VertexShaderDict;
 	CUtlFixedLinkedList< ShaderLookup_t > m_PixelShaderDict;
@@ -808,16 +838,6 @@ void CShaderManager::InitRemoteShaderCompile()
 {
 	DeinitRemoteShaderCompile();
 	
-	int nResult = 0;
-	#ifdef _WIN32	
-		WSADATA wsaData;
-		nResult = WSAStartup( 0x101, &wsaData );
-		if ( nResult != 0 )
-		{
-			Warning( "CShaderManager::Init - Could not init socket for remote dynamic shader compilation\n" );
-		}
-	#endif
-
 	struct addrinfo hints;
 	ZeroMemory( &hints, sizeof(hints) );
 	hints.ai_family = AF_UNSPEC;
@@ -826,13 +846,10 @@ void CShaderManager::InitRemoteShaderCompile()
 
 	// Resolve the server address and port
 	struct addrinfo *result = NULL;
-	nResult = getaddrinfo( mat_remoteshadercompile.GetString(), REMOTE_SHADER_COMPILE_PORT, &hints, &result );
+	int nResult = getaddrinfo( mat_remoteshadercompile.GetString(), REMOTE_SHADER_COMPILE_PORT, &hints, &result );
 	if ( nResult != 0 )
 	{
 		Warning( "getaddrinfo failed: %d\n", nResult );
-		#ifdef _WIN32
-			WSACleanup();
-		#endif
 		Assert( 0 );
 	}
 
@@ -845,9 +862,6 @@ void CShaderManager::InitRemoteShaderCompile()
 		{
 			Warning( "Error at socket(): %ld\n", WSAGetLastError() );
 			freeaddrinfo( result );
-			#ifdef _WIN32
-				WSACleanup();
-			#endif
 			Assert( 0 );
 			continue;
 		}
@@ -862,15 +876,12 @@ void CShaderManager::InitRemoteShaderCompile()
 		}
 		break;
 	}
-	
+
 	freeaddrinfo( result );
 
 	if ( m_RemoteShaderCompileSocket == INVALID_SOCKET )
 	{
 		Warning( "Unable to connect to remote shader compilation server!\n" );
-		#ifdef _WIN32
-			WSACleanup();
-		#endif
 		Assert ( 0 );
 	}
 }
@@ -887,7 +898,21 @@ void CShaderManager::DeinitRemoteShaderCompile()
 		m_RemoteShaderCompileSocket = INVALID_SOCKET;
 	}
 }
-#endif // defined ( DYNAMIC_SHADER_COMPILE ) && defined( REMOTE_DYNAMIC_SHADER_COMPILE )
+#endif
+
+//-----------------------------------------------------------------------------
+// Syncs shader cache directory
+//-----------------------------------------------------------------------------
+#ifdef DYNAMIC_SHADER_COMPILE
+static void SyncShaderCache()
+{
+#if defined( _X360 )
+	XBX_rSyncShaderCache();
+#elif defined ( _PS3 )
+	// Nothing needs to be done here - we're using a junction link to map src\materialsystem\stdshaders to the bdvd\stdshaders directory.
+#endif
+}
+#endif // DYNAMIC_SHADER_COMPILE
 
 //-----------------------------------------------------------------------------
 // Initialization, shutdown
@@ -899,32 +924,39 @@ void CShaderManager::Init()
 	m_bCreateShadersOnDemand = IsPC() && ( ShaderUtil()->InEditorMode() || CommandLine()->CheckParm( "-shadersondemand" ) );
 
 #ifdef DYNAMIC_SHADER_COMPILE
+
+#ifndef PLATFORM_PS3
 	if( !IsX360() )
 	{
+#ifdef _DEBUG
+		m_pShaderCompiler30 = Sys_LoadModule( "d3dx9d_33.dll" );
+#endif
+		if (!m_pShaderCompiler30)
+		{
+			m_pShaderCompiler30 = Sys_LoadModule( "d3dx9_33.dll" );
+		}
+
+		if ( m_pShaderCompiler30 )
+		{
+			m_ShaderCompileFileFunc30 = (ShaderCompileFromFileFunc_t)GetProcAddress( (HMODULE)m_pShaderCompiler30, "D3DXCompileShaderFromFileA" );
+		}
 
 #ifdef REMOTE_DYNAMIC_SHADER_COMPILE
-	InitRemoteShaderCompile();
-#else // REMOTE_DYNAMIC_SHADER_COMPILE
+		InitRemoteShaderCompile();
+#endif // REMOTE_DYNAMIC_SHADER_COMPILE
 
-#ifdef _DEBUG
-	m_pShaderCompiler30 = Sys_LoadModule( "d3dx9d_33.dll" );
-#endif
-	if (!m_pShaderCompiler30)
-	{
-		m_pShaderCompiler30 = Sys_LoadModule( "d3dx9_33.dll" );
 	}
-
-	if ( m_pShaderCompiler30 )
-	{
-		m_ShaderCompileFileFunc30 = (ShaderCompileFromFileFunc_t)GetProcAddress( (HMODULE)m_pShaderCompiler30, "D3DXCompileShaderFromFileA" );
-	}
-
 #endif
 
-	}
 #endif // DYNAMIC_SHADER_COMPILE
 
 	CreateStaticShaders();
+
+#if defined( DYNAMIC_SHADER_COMPILE )
+	// sync the shader cache in case dynamic shader compile is enabled
+	SyncShaderCache();
+#endif
+
 }
 
 void CShaderManager::Shutdown()
@@ -938,8 +970,7 @@ void CShaderManager::Shutdown()
 	}
 #endif
 
-#if defined (DX_TO_GL_ABSTRACTION) && !defined (ANDROID) && !defined (IOS)
-
+#ifdef DX_TO_GL_ABSTRACTION
 	if (mat_autosave_glshaders.GetInt())
 	{
 		SaveShaderCache("glshaders.cfg");
@@ -956,6 +987,8 @@ void CShaderManager::Shutdown()
 //-----------------------------------------------------------------------------
 IShaderBuffer *CShaderManager::CompileShader( const char *pProgram, size_t nBufLen, const char *pShaderVersion )
 {
+#if defined( DYNAMIC_SHADER_COMPILE ) || !defined( _X360 )
+
 	int nCompileFlags = D3DXSHADER_AVOID_FLOW_CONTROL;
 
 #ifdef _DEBUG
@@ -987,6 +1020,14 @@ IShaderBuffer *CShaderManager::CompileShader( const char *pProgram, size_t nBufL
 	}
 
 	return pShaderBuffer;
+
+#else // !DYNAMIC_SHADER_COMPILE && _X360
+
+	Warning( "ERROR: CompileShader called in a non-DYNAMIC_SHADER_COMPILE build!\n" );
+	DebuggerBreak();
+	return NULL;
+
+#endif // DYNAMIC_SHADER_COMPILE || !_X360
 }
 
 
@@ -1017,12 +1058,12 @@ void CShaderManager::DestroyVertexShader( VertexShaderHandle_t hShader )
 	if ( hShader == VERTEX_SHADER_HANDLE_INVALID )
 		return;
 
-	VertexShaderIndex_t i = (VertexShaderIndex_t)(uintp)hShader;
+	VertexShaderIndex_t i = (VertexShaderIndex_t)hShader;
 	IDirect3DVertexShader9 *pVertexShader = m_RawVertexShaderDict[ i ];
 
 	UnregisterVS( pVertexShader );
 
-	VerifyEquals( (int)pVertexShader->Release(), 0 );
+	VerifyEquals( pVertexShader->Release(), 0 );
 	m_RawVertexShaderDict.Remove( i );
 }
 
@@ -1053,12 +1094,12 @@ void CShaderManager::DestroyPixelShader( PixelShaderHandle_t hShader )
 	if ( hShader == PIXEL_SHADER_HANDLE_INVALID )
 		return;
 
-	PixelShaderIndex_t i = (PixelShaderIndex_t)(uintp)hShader;
+	PixelShaderIndex_t i = (PixelShaderIndex_t)hShader;
 	IDirect3DPixelShader9 *pPixelShader = m_RawPixelShaderDict[ i ];
 
 	UnregisterPS( pPixelShader );
 
-	VerifyEquals( (int)pPixelShader->Release(), 0 );
+	VerifyEquals( pPixelShader->Release(), 0 );
 	m_RawPixelShaderDict.Remove( i );
 }
 
@@ -1075,18 +1116,13 @@ void CShaderManager::CreateStaticShaders()
 {
 	MEM_ALLOC_D3D_CREDIT();
 
-	if ( !HardwareConfig()->SupportsVertexAndPixelShaders() )
-	{
-		return;
-	}
-
 	if ( IsPC() )
 	{
 		// GR - hack for illegal materials
 		const DWORD psIllegalMaterial[] =
 		{
 			#ifdef DX_TO_GL_ABSTRACTION
-				// Use a PS 2.0 binary shader on DX_TO_GL_ABSTRACTION
+				// Use a PS 2.0 binary shader on POSIX
 				0xffff0200, 0x05000051, 0xa00f0000, 0x3f800000,
 				0x00000000, 0x3f800000, 0x3f800000, 0x02000001,
 				0x800f0000, 0xa0e40000, 0x02000001, 0x800f0800,
@@ -1133,19 +1169,11 @@ static const char *GetShaderSourcePath( void )
 		{
 #			if ( defined( _X360 ) )
 			{
-				char hostName[128] = "";
-				const char *pHostName = CommandLine()->ParmValue( "-host" );
-				if ( !pHostName )
-				{
-					// the 360 machine name must be <HostPC>_360
-					DWORD length = sizeof( hostName );
-					DmGetXboxName( hostName, &length );
-					char *p = strstr( hostName, "_360" );
-					*p = '\0';
-					pHostName = hostName;
-				}
-
-				Q_snprintf( shaderDir, MAX_PATH, "net:\\smb\\%s\\stdshaders", pHostName );
+				Q_snprintf( shaderDir, MAX_PATH, "d:\\shadercache" );
+			}
+#			elif ( defined (_PS3) )
+			{
+				Q_snprintf( shaderDir, MAX_PATH, "/app_home/stdshaders" );
 			}
 #			else
 			{
@@ -1160,9 +1188,203 @@ static const char *GetShaderSourcePath( void )
 	}
 	return shaderDir;
 }
-#endif
+#endif // DYNAMIC_SHADER_COMPILE
 
 #ifdef DYNAMIC_SHADER_COMPILE
+#define MAX_INCLUDE_STACK_DEPTH 10
+// for linked lists of strings
+struct StringNode_t 
+{
+	StringNode_t *m_pNext;
+	StringNode_t *m_pPrev;
+	char m_Text[1];											// the string data
+};
+
+static StringNode_t *MakeStrNode( char const *pStr )
+{
+	int nLen = strlen( pStr );
+	StringNode_t *nRet = ( StringNode_t * ) new uint8[sizeof( StringNode_t ) + nLen ];
+	strcpy( nRet->m_Text, pStr );
+	return nRet;
+}
+
+static bool ReadTextFile( const char *pFilename, const char *pPath, CUtlBuffer &buffer )
+{
+	bool bSuccess;
+	
+	buffer.SetBufferType( true, false );
+
+#ifdef PLATFORM_PS3
+	CUtlBuffer tmpBuf;
+	tmpBuf.SetBufferType( true, true );
+	bSuccess = g_pFullFileSystem->ReadFile( pFilename, pPath, tmpBuf );
+	if ( bSuccess )
+	{
+		if ( !tmpBuf.ConvertCRLF( buffer ) )
+		{
+			buffer = tmpBuf;
+		}
+	}
+#else
+	bSuccess = g_pFullFileSystem->ReadFile( pFilename, pPath, buffer );
+#endif
+
+	return bSuccess;
+}
+
+// read a whole file into a cutlbuffer while expanding #includes.
+// FIXME: Could be moved to common code to be generally useful, but needs more thought put into include paths.
+static bool ReadTextFileWithIncludes( const char *pFilename, const char *pPath, CUtlBuffer &buffer )
+{
+	CUtlBuffer pFileStack[MAX_INCLUDE_STACK_DEPTH];
+	int nSP = ARRAYSIZE( pFileStack );
+	CUtlIntrusiveDListWithTailPtr<StringNode_t> fileLines;		// tail ptr for fast adds
+	int nTotalFileBytes = 0;
+	
+	// push
+	nSP--;
+
+	if ( !ReadTextFile( pFilename, pPath, pFileStack[nSP] ) )
+		return false;
+		
+	while( nSP < ARRAYSIZE( pFileStack ) )
+	{
+		// read lines
+		for(;;)
+		{
+			char lineBuffer[2048];
+			pFileStack[nSP].GetLine( lineBuffer, sizeof( lineBuffer ) );
+			if ( !pFileStack[nSP].IsValid() )
+			{
+				break;
+			}
+			char *ln = lineBuffer;
+
+			ln += strspn( ln, "\t " );						// skip white space
+			if ( memcmp( ln, "#include", 8 ) == 0 )
+			{
+				// omg, an include
+				ln += 8;
+				ln += strspn( ln, " \t\"<" );				// skip whitespace, ", and <
+				int nPathNameLength = strcspn( ln, " \t\">\n" );
+				if ( !nPathNameLength )
+				{
+					Error( "bad include %s via %s\n", lineBuffer, pFilename );
+				}
+				ln[nPathNameLength] = 0;					// kill everything after end of filename
+				char incfilename[MAX_PATH];
+				V_strncpy( incfilename, GetShaderSourcePath(), sizeof( incfilename ) );
+				V_strncat( incfilename, "\\", sizeof( incfilename ) );
+				V_strncat( incfilename, ln, sizeof( incfilename ) );
+				nSP--;
+				
+				if ( !ReadTextFile( incfilename, pPath, pFileStack[nSP] ) )
+				{
+					Error( "can't open #include of %s\n", ln );
+				}
+
+				if ( !nSP )
+				{
+					Error( "include nesting too deep via %s", pFilename );
+				}
+			}
+			else
+			{
+				int nLen = strlen( lineBuffer );
+				nTotalFileBytes += nLen;
+				StringNode_t *pNewLine = MakeStrNode( lineBuffer );
+				fileLines.AddToTail( pNewLine );
+			}
+		}
+		pFileStack[nSP].Purge();
+		pFileStack[nSP].SetBufferType( true, false );
+		nSP++;												// pop stack
+	}
+	buffer.EnsureCapacity( nTotalFileBytes + 1);			// and NULL
+	// copy all strings and null terminate
+	int nLine = 0;
+	for( StringNode_t *i = fileLines.m_pHead; i ; i = i->m_pNext )
+	{
+		int nLen = strlen( i->m_Text );
+		buffer.Put( i->m_Text, nLen );
+		nLine++;
+	}
+	buffer.Put( "\0", 1 );
+	fileLines.Purge();
+	return true;
+}
+
+bool CShaderManager::ReadShaderSourceWithIncludes( const char *pShaderName, CUtlBuffer &bffr, bool bTryVshDirectory )
+{
+	char filename[MAX_PATH];
+
+	bffr.SetBufferType( true, false );
+	
+	if ( bTryVshDirectory )
+	{
+		// try the vsh dir first.
+		Q_strncpy( filename, GetShaderSourcePath(), MAX_PATH );
+		Q_strncat( filename, CORRECT_PATH_SEPARATOR_S, MAX_PATH, COPY_ALL_CHARACTERS );
+		Q_strncat( filename, pShaderName, MAX_PATH, COPY_ALL_CHARACTERS );
+		Q_strncat( filename, ".vsh", MAX_PATH, COPY_ALL_CHARACTERS );
+		if ( ReadTextFileWithIncludes( filename, NULL, bffr ) )
+			return true;
+	}
+
+	// try the fxc dir.
+	Q_strncpy( filename, GetShaderSourcePath(), MAX_PATH );
+	Q_strncat( filename, CORRECT_PATH_SEPARATOR_S, MAX_PATH, COPY_ALL_CHARACTERS );
+	Q_strncat( filename, pShaderName, MAX_PATH, COPY_ALL_CHARACTERS );
+	Q_strncat( filename, ".fxc", MAX_PATH, COPY_ALL_CHARACTERS );
+	if ( ReadTextFileWithIncludes( filename, NULL, bffr ) )
+		return true;
+
+	// Maybe this is a specific version [20 & 20b] -> [2x]
+	if ( Q_strlen( pShaderName ) >= 3 )
+	{
+		char *pszEndFilename = filename + strlen( filename );
+		if ( !Q_stricmp( pszEndFilename - 6, "30.fxc" ) )
+		{
+			// Total hack. Who knows what builds that 30 shader?
+			strcpy( pszEndFilename - 6, "20b.fxc" );
+			if ( ReadTextFileWithIncludes( filename, NULL, bffr ) )
+				return true;
+			strcpy( pszEndFilename - 6, "2x.fxc" );
+			if ( ReadTextFileWithIncludes( filename, NULL, bffr ) )
+				return true;
+			strcpy( pszEndFilename - 6, "20.fxc" );
+			if ( ReadTextFileWithIncludes( filename, NULL, bffr ) )
+				return true;
+		}
+		else
+		{
+			if ( !stricmp( pszEndFilename - 6, "20.fxc" ) )
+			{
+				pszEndFilename[ -5 ] = 'x';
+			}
+			else if ( !stricmp( pszEndFilename - 7, "20b.fxc" ) )
+			{
+				strcpy( pszEndFilename - 7, "2x.fxc" );
+				--pszEndFilename;
+			}
+			else if ( !stricmp( pszEndFilename - 6, "11.fxc" ) )
+			{
+				strcpy( pszEndFilename - 6, "xx.fxc" );
+			}
+
+			if ( ReadTextFileWithIncludes( filename, NULL, bffr ) )
+				return true;
+			if ( !stricmp( pszEndFilename - 6, "2x.fxc" ) )
+			{
+				pszEndFilename[ -6 ] = 'x';
+				if ( ReadTextFileWithIncludes( filename, NULL, bffr ) )
+					return true;
+			}
+		}
+	}
+	return false;
+}
+
 const CShaderManager::ShaderCombos_t *CShaderManager::FindOrCreateShaderCombos( const char *pShaderName )
 {
 	if( m_ShaderNameToCombos.Defined( pShaderName ) )
@@ -1178,7 +1400,7 @@ const CShaderManager::ShaderCombos_t *CShaderManager::FindOrCreateShaderCombos( 
 	Q_strncat( filename, ".vsh", MAX_PATH, COPY_ALL_CHARACTERS );
 	CUtlInplaceBuffer bffr( 0, 0, CUtlInplaceBuffer::TEXT_BUFFER );
 	
-	bool bOpenResult = g_pFullFileSystem->ReadFile( filename, NULL, bffr );
+	bool bOpenResult = ReadTextFileWithIncludes( filename, NULL, bffr );
 	
 	if ( bOpenResult )
 	{
@@ -1191,7 +1413,7 @@ const CShaderManager::ShaderCombos_t *CShaderManager::FindOrCreateShaderCombos( 
 		Q_strncat( filename, "\\", MAX_PATH, COPY_ALL_CHARACTERS );
 		Q_strncat( filename, pShaderName, MAX_PATH, COPY_ALL_CHARACTERS );
 		Q_strncat( filename, ".fxc", MAX_PATH, COPY_ALL_CHARACTERS );
-		bOpenResult = g_pFullFileSystem->ReadFile( filename, NULL, bffr );
+		bOpenResult = ReadTextFileWithIncludes( filename, NULL, bffr );
 
 		if ( !bOpenResult )
 		{
@@ -1203,16 +1425,16 @@ const CShaderManager::ShaderCombos_t *CShaderManager::FindOrCreateShaderCombos( 
 				{
 					// Total hack. Who knows what builds that 30 shader?
 					strcpy( pszEndFilename - 6, "20b.fxc" );
-					bOpenResult = g_pFullFileSystem->ReadFile( filename, NULL, bffr );
+					bOpenResult = ReadTextFileWithIncludes( filename, NULL, bffr );
 					if ( !bOpenResult )
 					{
 						strcpy( pszEndFilename - 6, "2x.fxc" );
-						bOpenResult = g_pFullFileSystem->ReadFile( filename, NULL, bffr );
+						bOpenResult = ReadTextFileWithIncludes( filename, NULL, bffr );
 					}
 					if ( !bOpenResult )
 					{
 						strcpy( pszEndFilename - 6, "20.fxc" );
-						bOpenResult = g_pFullFileSystem->ReadFile( filename, NULL, bffr );
+						bOpenResult = ReadTextFileWithIncludes( filename, NULL, bffr );
 					}
 				}
 				else
@@ -1231,13 +1453,13 @@ const CShaderManager::ShaderCombos_t *CShaderManager::FindOrCreateShaderCombos( 
 						strcpy( pszEndFilename - 6, "xx.fxc" );
 					}
 
-					bOpenResult = g_pFullFileSystem->ReadFile( filename, NULL, bffr );
+					bOpenResult = ReadTextFileWithIncludes( filename, NULL, bffr );
 					if ( !bOpenResult )
 					{
 						if ( !stricmp( pszEndFilename - 6, "2x.fxc" ) )
 						{
 							pszEndFilename[ -6 ] = 'x';
-							bOpenResult = g_pFullFileSystem->ReadFile( filename, NULL, bffr );
+							bOpenResult = ReadTextFileWithIncludes( filename, NULL, bffr );
 						}
 					}
 				}
@@ -1264,15 +1486,44 @@ const CShaderManager::ShaderCombos_t *CShaderManager::FindOrCreateShaderCombos( 
 		}
 
 		// Check if line intended for platform lines
-		if( IsX360() )
+		if ( IsGameConsole() )
 		{
 			if ( Q_stristr( line, "[PC]" ) )
 				continue;
+
+			if ( IsPS3() )
+			{
+				if ( Q_stristr( line, "[360]" ) || Q_stristr( line, "[XBOX]" ) || Q_stristr( line, "[!SONYPS3]" ) )
+					continue;
+			}
+			else if ( IsX360() )
+			{
+				if ( Q_stristr( line, "[SONYPS3]" ) )
+					continue;
+			}
 		}
 		else
 		{
-			if ( Q_stristr( line, "[360]" ) || Q_stristr( line, "[XBOX]" ) )
+			if ( Q_stristr( line, "[360]" ) || Q_stristr( line, "[XBOX]" ) || Q_stristr( line, "[SONYPS3]" ) || Q_stristr( line, "[CONSOLE]" ) )
 				continue;
+		}
+
+		// Skip SFM combos
+		if ( 1 ) // Change this to 0 if fxc_prep.pl disables [SFM]
+		{
+			// [SFM] enabled in fxc_prep.pl
+			if ( Q_stristr( line, "[!SFM]" ) )
+			{
+				continue;
+			}
+		}
+		else
+		{
+			// [SFM] disabled in fxc_prep.pl
+			if ( Q_stristr( line, "[SFM]" ) )
+			{
+				continue;
+			}
 		}
 
 		// Skip any lines intended for other shader version
@@ -1449,10 +1700,10 @@ public:
 #if defined( _X360 )
 	virtual HRESULT WINAPI Open( D3DXINCLUDE_TYPE IncludeType, LPCSTR pFileName, LPCVOID pParentData, LPCVOID * ppData, UINT * pBytes, LPSTR pFullPath, DWORD cbFullPath );
 #else
-	STDMETHOD(Open)(THIS_ D3DXINCLUDE_TYPE IncludeType, LPCSTR pFileName, LPCVOID pParentData, LPCVOID *ppData, UINT *pBytes);
+	virtual HRESULT	Open( D3DXINCLUDE_TYPE IncludeType, LPCSTR pFileName, LPCVOID pParentData, LPCVOID * ppData, UINT * pBytes );
 #endif
 
-	STDMETHOD(Close)(THIS_ LPCVOID pData);
+	virtual HRESULT Close( LPCVOID pData );
 
 private:
 	char m_pBasePath[MAX_PATH];
@@ -1507,7 +1758,7 @@ HRESULT CDxInclude::Close( LPCVOID pData )
 	free( pMem );
 	return S_OK;
 }
-#endif // not DX_TO_GL_ABSTRACTION
+#endif // not POSIX
 
 static const char *FileNameToShaderModel( const char *pShaderName, bool bVertexShader )
 {
@@ -1577,7 +1828,7 @@ static const char *FileNameToShaderModel( const char *pShaderName, bool bVertexS
 	}
 	return pShaderModel;
 }
-#endif
+#endif // DYNAMIC_SHADER_COMPILE
 
 #ifdef DYNAMIC_SHADER_COMPILE
 
@@ -1585,81 +1836,270 @@ static const char *FileNameToShaderModel( const char *pShaderName, bool bVertexS
 static ConVar mat_flushshaders_generate_updbs( "mat_flushshaders_generate_updbs", "0", 0, "Generates UPDBs whenever you flush shaders." );
 #endif
 
+#ifdef _PS3
+int CgcIncludeOpen( SCECGC_INCLUDE_TYPE type,
+				   const char* filename,
+				   char** data, size_t* size )
+{
+	// We manually expand out all #include's form the shader source, so it's not necessary to do anything here.
+	*data = NULL;
+	*size = 0;
+	return 0;
+}
+
+int CgcIncludeClose( const char* data )
+{
+	return 1;
+}
+
+int g_nCgAllocated;
+
+void* CgMalloc( void* arg, size_t size )  // Memory allocation callback
+{
+	g_nCgAllocated += size;	
+	uint * pData = (uint*)malloc( size + sizeof( uint ) );
+	*pData = size;
+	return pData + 1;
+}
+
+void CgFree( void* arg, void* ptr )    // Memory freeing callback
+{
+	uint * pData = ( ( uint* ) ptr ) - 1;
+	g_nCgAllocated -= *pData;
+	free( pData );
+}
+
+class CgContextWrapper
+{
+public:
+	CGCcontext *m_cgc;
+	CgContextWrapper( CGCmem *pMem )
+	{
+		m_cgc = sceCgcNewContext( pMem );
+	}
+	~CgContextWrapper()
+	{
+		sceCgcDeleteContext( m_cgc );
+	}
+	operator CGCcontext * () { return m_cgc ; }
+};
+
+bool CShaderManager::CompileShaderPS3( const char *pShaderFilename, const char *pShaderModelForD3DX, const CUtlVector<D3DXMACRO> &macros, CUtlVector< uint8 > &compiledShader )
+{	
+	CUtlBuffer buf( 0, 0, CUtlBuffer::TEXT_BUFFER );
+	bool bReadShader = ReadShaderSourceWithIncludes( pShaderFilename, buf, false );
+	if ( !bReadShader )
+	{
+		DevMsg( 0, "Failed reading source shader file: %s\n", pShaderFilename );
+		DebuggerBreak();
+		return false;
+	}
+
+	char *pShaderSource = (char *)malloc( buf.Size() + 1 );
+	memcpy( pShaderSource, buf.Base(), buf.Size() );
+	pShaderSource[buf.Size()] = '\0';
+
+	CUtlVector< CUtlString > options;
+	for ( int i=0; i < ( macros.Count() - 1 ); i++ )
+	{
+		char buf[256];
+		V_snprintf( buf, sizeof( buf ), "-D%s=%s", macros[i].Name, macros[i].Definition );
+		options.AddToTail( CUtlString( buf ) );
+	}
+
+	options.AddToTail( CUtlString( "-O1" ) );
+	options.AddToTail( CUtlString( "-fastmath" ) );
+	options.AddToTail( CUtlString( "-inline" ) );
+	options.AddToTail( CUtlString( "all" ) );
+
+	const char ** ppOptions = (const char**)stackalloc( sizeof(char*) * ( options.Count() + 1 ) );
+	for( int i = 0; i < options.Count(); ++i )
+		ppOptions[i] = options[i].Get();
+	ppOptions[ options.Count() ] = NULL;	
+
+	const char * pRsxProfile = pShaderModelForD3DX;
+	if( pShaderModelForD3DX[0] == 'v' )
+	{
+		pRsxProfile = "sce_vp_rsx";
+	}
+	else if( pShaderModelForD3DX[0] == 'p' )
+	{
+		pRsxProfile = "sce_fp_rsx";
+	}
+
+	CGCmem mem;
+	mem.malloc = CgMalloc;
+	mem.free = CgFree;
+	mem.arg = NULL;
+
+	CGCinclude incWrap;
+	incWrap.open = CgcIncludeOpen;
+	incWrap.close = CgcIncludeClose;
+	
+	CgContextWrapper cgContext( &mem );
+		
+	CGCbin *pCgCompiledShader = sceCgcNewBin( &mem );
+	CGCbin *pCgMessages = sceCgcNewBin( &mem );
+	CGCbin *pCgAcsiiOutput = sceCgcNewBin( &mem );
+
+	int nStatus = sceCgcCompileString( cgContext.m_cgc, pShaderSource, pRsxProfile, "main", ppOptions, pCgCompiledShader, pCgMessages, pCgAcsiiOutput, &incWrap );
+			
+	if ( nStatus != SCECGC_OK )
+	{
+		DevMsg( 0, "Failed dynamic shader compiled - fix the shader while the debugger is at the breakpoint, then continue. (sceCgcCompileString status=%i.)\n", nStatus );
+		DevMsg( "Compiler messages:\n%s\n", (char*)sceCgcGetBinData( pCgMessages ) );
+	}
+	else
+	{
+		if ( sceCgcGetBinSize( pCgMessages ) > 1 )
+		{
+			DevMsg( "Compilation succeeded with compiler messages:\n%s\n", (char*)sceCgcGetBinData( pCgMessages ) );
+		}
+
+		compiledShader.SetCount( sceCgcGetBinSize( pCgCompiledShader ) );
+		memcpy( &compiledShader[0], sceCgcGetBinData( pCgCompiledShader ), sceCgcGetBinSize( pCgCompiledShader ) );
+	}
+			
+	sceCgcDeleteBin( pCgCompiledShader );
+	pCgCompiledShader = NULL;
+	
+	sceCgcDeleteBin( pCgMessages );
+	pCgMessages = NULL;
+
+	sceCgcDeleteBin( pCgAcsiiOutput );
+	pCgAcsiiOutput = NULL;
+
+	return nStatus == SCECGC_OK;
+}
+#endif // _PS3
+
 HardwareShader_t CShaderManager::CompileShader( const char *pShaderName, 
-												int nStaticIndex, int nDynamicIndex, bool bVertexShader )
+												unsigned int nStaticIndex, 
+												unsigned int nDynamicIndex,
+												bool bVertexShader )
 {
 	VPROF_BUDGET( "CompileShader", "CompileShader" );
-	Assert( m_ShaderNameToCombos.Defined( pShaderName ) );
-	if( !m_ShaderNameToCombos.Defined( pShaderName ) )
+	if ( !m_ShaderNameToCombos.Defined( pShaderName ) )
 	{
-		return INVALID_HARDWARE_SHADER;
+		FindOrCreateShaderCombos( pShaderName );
 	}
 	const ShaderCombos_t &combos = m_ShaderNameToCombos[pShaderName];
-#ifdef _DEBUG
-	int numStaticCombos = combos.GetNumStaticCombos();
-	int numDynamicCombos = combos.GetNumDynamicCombos();
-#endif
-	Assert( nStaticIndex % numDynamicCombos == 0 );
-	Assert( ( nStaticIndex % numDynamicCombos ) >= 0 && ( nStaticIndex % numDynamicCombos ) < numStaticCombos );
-	Assert( nDynamicIndex >= 0 && nDynamicIndex < numDynamicCombos );
+	#ifdef _DEBUG
+		unsigned int numStaticCombos = combos.GetNumStaticCombos();
+		unsigned int numDynamicCombos = combos.GetNumDynamicCombos();
+		Assert( nStaticIndex % numDynamicCombos == 0 );
+		Assert( ( nStaticIndex % numDynamicCombos ) >= 0 && ( nStaticIndex % numDynamicCombos ) < numStaticCombos );
+		Assert( nDynamicIndex >= 0 && nDynamicIndex < numDynamicCombos );
+	#endif
 
-#	ifdef DYNAMIC_SHADER_COMPILE_VERBOSE
+	#ifdef DYNAMIC_SHADER_COMPILE_VERBOSE
+		bool bVerbose = true;
+		if ( V_strlen( mat_dynamic_shader_substring.GetString() ) > 0 )
+		{
+			if ( V_stristr( pShaderName, mat_dynamic_shader_substring.GetString() ) == NULL ) // If didn't find a match
+			{
+				bVerbose = false;
+			}
+		}
 
-	//Warning( "Compiling %s %s\n\tdynamic:", bVertexShader ? "vsh" : "psh", pShaderName );
-	Warning( "Compiling " );
-	if ( bVertexShader )
-		ConColorMsg( Color( 0, 255, 0, 255 ), "vsh - %s ", pShaderName );
-	else
-		ConColorMsg( Color( 0, 255, 255, 255 ), "psh - %s ", pShaderName );
-	Warning( "\n\tdynamic:" );
-
-#	endif
+		if ( bVerbose )
+		{
+			if ( bVertexShader )
+				ConColorMsg( Color( 0, 187, 255, 255 ), "Compiling VS - %s\n", pShaderName );
+			else
+				ConColorMsg( Color( 67, 217, 87, 255 ), "Compiling PS - %s\n", pShaderName );
+		}
+	#endif
 
 	CUtlVector<D3DXMACRO> macros;
 	// plus 1 for null termination, plus 1 for #define SHADER_MODEL_*, and plus 1 for #define _X360 on 360
-	macros.SetCount( combos.m_DynamicCombos.Count() + combos.m_StaticCombos.Count() + 2 + ( IsX360() ? 1 : 0 ) );
+	macros.SetCount( combos.m_DynamicCombos.Count() + combos.m_StaticCombos.Count() + 2 + ( ( IsX360() || IsPS3() ) ? 1 : 0 ) );
 
-	int nCombo = nStaticIndex + nDynamicIndex;
+	// Loop over all dynamic combos first
+	unsigned int nCombo = nStaticIndex + nDynamicIndex;
 	int macroIndex = 0;
 	int i;
-	for( i = 0; i < combos.m_DynamicCombos.Count(); i++ )
+	for ( i = 0; i < combos.m_DynamicCombos.Count(); i++ )
 	{
-		int countForCombo = combos.m_DynamicCombos[i].m_nMax - combos.m_DynamicCombos[i].m_nMin + 1;
-		int val = nCombo % countForCombo + combos.m_DynamicCombos[i].m_nMin;
+		unsigned int countForCombo = combos.m_DynamicCombos[i].m_nMax - combos.m_DynamicCombos[i].m_nMin + 1;
+		unsigned int val = nCombo % countForCombo + combos.m_DynamicCombos[i].m_nMin;
 		nCombo /= countForCombo;
 		macros[macroIndex].Name = m_ShaderSymbolTable.String( combos.m_DynamicCombos[i].m_ComboName );
 		char buf[16];
 		sprintf( buf, "%d", val );
 		CUtlSymbol valSymbol( buf );
 		macros[macroIndex].Definition = valSymbol.String();
-#	ifdef DYNAMIC_SHADER_COMPILE_VERBOSE
-		Warning( " %s=%s", macros[macroIndex].Name, macros[macroIndex].Definition );
-#	endif
 		macroIndex++;
 	}
 
-#	ifdef DYNAMIC_SHADER_COMPILE_VERBOSE
-	Warning( "\n\tstatic:" );
-#	endif
-	for( i = 0; i < combos.m_StaticCombos.Count(); i++ )
+	// Loop over all static combos and print combo info
+	#ifdef DYNAMIC_SHADER_COMPILE_VERBOSE
+		if ( bVerbose )
+			ConColorMsg( Color( 200, 200, 200, 255 ), "\tStatic:" );
+	#endif
+	for ( i = 0; i < combos.m_StaticCombos.Count(); i++ )
 	{
-		int countForCombo = combos.m_StaticCombos[i].m_nMax - combos.m_StaticCombos[i].m_nMin + 1;
-		int val = nCombo % countForCombo + combos.m_StaticCombos[i].m_nMin;
+		unsigned int countForCombo = combos.m_StaticCombos[i].m_nMax - combos.m_StaticCombos[i].m_nMin + 1;
+		unsigned int val = nCombo % countForCombo + combos.m_StaticCombos[i].m_nMin;
 		nCombo /= countForCombo;
 		macros[macroIndex].Name = m_ShaderSymbolTable.String( combos.m_StaticCombos[i].m_ComboName );
 		char buf[16];
 		sprintf( buf, "%d", val );
 		CUtlSymbol valSymbol( buf );
 		macros[macroIndex].Definition = valSymbol.String();
-#	ifdef DYNAMIC_SHADER_COMPILE_VERBOSE
-		Warning( " %s=%s", macros[macroIndex].Name, macros[macroIndex].Definition );
-#	endif
+
+		#ifdef DYNAMIC_SHADER_COMPILE_VERBOSE
+			if ( bVerbose )
+			{
+				#ifdef DYNAMIC_SHADER_COMPILE_THIN
+				if ( V_strcmp( macros[macroIndex].Definition, "0" ) != 0 ) // If not set to 0
+				#endif
+				{
+					if ( V_strcmp( macros[macroIndex].Definition, "0" ) == 0 )
+					{
+						ConColorMsg( Color( 200, 200, 200, 255 ), " %s=0", macros[macroIndex].Name );
+					}
+					else
+					{
+						ConColorMsg( Color( 255, 100, 100, 255 ), " %s", macros[macroIndex].Name );
+						ConColorMsg( Color( 200, 200, 200, 255 ), "=" );
+						ConColorMsg( Color( 255, 255, 255, 255 ), "%s", macros[macroIndex].Definition );
+					}
+				}
+			}
+		#endif
+
 		macroIndex++;
 	}
 
-#	ifdef DYNAMIC_SHADER_COMPILE_VERBOSE
-	Warning( "\n" );
-#	endif
+	// Now print dynamic combo info
+	#ifdef DYNAMIC_SHADER_COMPILE_VERBOSE
+		if ( bVerbose )
+		{
+			ConColorMsg( Color( 200, 200, 200, 255 ), "\n\tDynamic:" );
+			for ( i = 0; i < combos.m_DynamicCombos.Count(); i++ )
+			{
+				int macroIndex = i;
+		
+				#ifdef DYNAMIC_SHADER_COMPILE_THIN
+				if ( V_strcmp( macros[macroIndex].Definition, "0" ) != 0 ) // If not set to 0
+				#endif
+				{
+					if ( V_strcmp( macros[macroIndex].Definition, "0" ) == 0 )
+					{
+						ConColorMsg( Color( 200, 200, 200, 255 ), " %s=0", macros[macroIndex].Name );
+					}
+					else
+					{
+						ConColorMsg( Color( 255, 100, 100, 255 ), " %s", macros[macroIndex].Name );
+						ConColorMsg( Color( 200, 200, 200, 255 ), "=" );
+						ConColorMsg( Color( 255, 255, 255, 255 ), "%s", macros[macroIndex].Definition );
+					}
+				}
+			}
+			ConColorMsg( Color( 200, 200, 200, 255 ), "\n" );
+		}
+	#endif
 
 	char filename[MAX_PATH];
 	Q_strncpy( filename, GetShaderSourcePath(), MAX_PATH );
@@ -1668,6 +2108,13 @@ HardwareShader_t CShaderManager::CompileShader( const char *pShaderName,
 	Q_strncat( filename, ".fxc", MAX_PATH, COPY_ALL_CHARACTERS );
 	
 	const char *pShaderModel = FileNameToShaderModel( pShaderName, bVertexShader );
+
+	const char *pShaderModelForD3DX = pShaderModel;
+	if ( 0 == V_strcmp( pShaderModelForD3DX, "ps_2_0" ) )
+	{
+		// We compile the ps20 path with ps_2_b these days since we don't support ps20 anymore.  Still want to get the perf and combo reduction of this path for low end.
+		pShaderModelForD3DX = "ps_2_b";
+	}
 	
 	// define the shader model
 	char shaderModelDefineString[1024];
@@ -1677,12 +2124,12 @@ HardwareShader_t CShaderManager::CompileShader( const char *pShaderName,
 	macros[macroIndex].Definition = "1";
 	macroIndex++;
 
-	char x360DefineString[1024];
-	if( IsX360() )
+	char platformDefineString[1024];
+	if( IsX360() || IsPS3() )
 	{
-		Q_snprintf( x360DefineString, 1024, "_X360", pShaderModel );
-		Q_strupr( x360DefineString );
-		macros[macroIndex].Name = x360DefineString;
+		Q_snprintf( platformDefineString, 1024, IsPS3() ? "_PS3" : "_X360" );
+		Q_strupr( platformDefineString );
+		macros[macroIndex].Name = platformDefineString;
 		macros[macroIndex].Definition = "1";
 		macroIndex++;
 	}
@@ -1693,8 +2140,10 @@ HardwareShader_t CShaderManager::CompileShader( const char *pShaderName,
 
 	// Instead of erroring out, infinite-loop on shader compilation
 	// (i.e. give developers a chance to fix the shader code w/out restarting the game)
-#ifndef _DEBUG
-	int retriesLeft = 20;
+	int retriesLeft = 20; 
+	retriesLeft;
+
+#if defined( PLATFORM_PS3 ) || ( !defined( POSIX ) && !defined( _DEBUG ) )
 retry_compile:
 #endif
 
@@ -1838,46 +2287,43 @@ retry_compile:
 #if defined( DYNAMIC_SHADER_COMPILE )
 	bool bShadersNeedFlush = false;
 #endif
-
-#if defined( DYNAMIC_SHADER_COMPILE ) && !defined( REMOTE_DYNAMIC_SHADER_COMPILE )
-	LPD3DXBUFFER pShader = NULL;
-	LPD3DXBUFFER pErrorMessages = NULL;
-	HRESULT hr = S_OK;
+	
+#ifndef DYNAMIC_SHADER_COMPILE
+	LPD3DXBUFFER pShader;
+	LPD3DXBUFFER pErrorMessages;
+	HRESULT hr;
 	bool b30Shader = !Q_stricmp( pShaderModel, "vs_3_0" ) || !Q_stricmp( pShaderModel, "ps_3_0" );
-
 	if ( m_ShaderCompileFileFunc30 && b30Shader )
 	{
 		CDxInclude dxInclude( filename );
 		hr = m_ShaderCompileFileFunc30( filename, macros.Base(), &dxInclude,
-			"main",	pShaderModel, 0 /* DWORD Flags */, 	&pShader, &pErrorMessages, NULL /* LPD3DXCONSTANTTABLE *ppConstantTable */ );
+			"main",	pShaderModelForD3DX, 0 /* DWORD Flags */, 	&pShader, &pErrorMessages, NULL /* LPD3DXCONSTANTTABLE *ppConstantTable */ );
 	}
 	else
 	{
-#		if ( !defined( _X360 ) )
+		#if ( !defined( _X360 ) )
 		{
 			if ( b30Shader )
 			{
 				Warning( "Compiling with a stale version of d3dx. Should have d3d9x_33.dll installed (Apr 2007)\n" );
 			}
 			hr = D3DXCompileShaderFromFile( filename, macros.Base(), NULL /* LPD3DXINCLUDE */,
-				"main",	pShaderModel, 0 /* DWORD Flags */, 	&pShader, &pErrorMessages, NULL /* LPD3DXCONSTANTTABLE *ppConstantTable */ );
+				"main",	pShaderModelForD3DX, 0 /* DWORD Flags */, 	&pShader, &pErrorMessages, NULL /* LPD3DXCONSTANTTABLE *ppConstantTable */ );
 
-
-#ifdef REMOTE_DYNAMIC_SHADER_COMPILE
-			// If we're using the remote compiling service, let's double-check against a local compile
-			if ( ( m_RemoteShaderCompileSocket != INVALID_SOCKET ) && pRemotelyCompiledShader )
-			{
-				if ( ( memcmp( pRemotelyCompiledShader, pShader->GetBufferPointer(), pShader->GetBufferSize() ) != 0 ) ||
-					( pShader->GetBufferSize() != nRemotelyCompiledShaderLength) )
+			#ifdef REMOTE_DYNAMIC_SHADER_COMPILE
+				// If we're using the remote compiling service, let's double-check against a local compile
+				if ( ( m_RemoteShaderCompileSocket != INVALID_SOCKET ) && pRemotelyCompiledShader )
 				{
-					Warning( "Remote and local shaders don't match!\n" );
-					return INVALID_HARDWARE_SHADER;
+					if ( ( memcmp( pRemotelyCompiledShader, pShader->GetBufferPointer(), pShader->GetBufferSize() ) != 0 ) ||
+						( pShader->GetBufferSize() != nRemotelyCompiledShaderLength) )
+					{
+						Warning( "Remote and local shaders don't match!\n" );
+						return INVALID_HARDWARE_SHADER;
+					}
 				}
-			}
-#endif // REMOTE_DYNAMIC_SHADER_COMPILE
-
+			#endif // REMOTE_DYNAMIC_SHADER_COMPILE
 		}
-#		else
+		#else // _X360 path
 		{
 			D3DXSHADER_COMPILE_PARAMETERS compileParams;
 			memset( &compileParams, 0, sizeof( compileParams ) );
@@ -1893,15 +2339,30 @@ retry_compile:
 				compileParams.Flags |= D3DXSHADEREX_GENERATE_UPDB;
 				compileParams.UPDBPath = pUPDBPIXLookup;
 
-				Q_snprintf( pUPDBOutputFile, MAX_PATH, "%s\\UPDB_X360\\%s_S%d_D%d.updb", GetShaderSourcePath(), pShaderName, nStaticIndex, nDynamicIndex );
-			
-				//replace "net:\smb" with another "\" turning the xbox network address format into the pc network address format
-				V_strcpy_safe( pUPDBPIXLookup, &pUPDBOutputFile[7] );
-				pUPDBPIXLookup[0] = '\\';
+				// *** IMPORTANT ***
+				// To get UPDBs working, you need to ensure that the UPDB_X360 directory is created underneath your mod folder on the Xbox 360.
+				// You must also replace DEPLOYMENT_ROOT with your mod path.
+				// This should probably be cleaned up, except that very few people use this feature and I'm not sure how to get the mod path properly in shaderapidx9.dll.
+				
+				#define DEPLOYMENT_ROOT "xe:\\portal2"
+
+				char outputFileOnly[MAX_PATH];
+				const char *pOutputFileStart = &outputFileOnly[0];
+				Q_snprintf( outputFileOnly, MAX_PATH, "%s_S%d_D%d.updb", pShaderName, nStaticIndex, nDynamicIndex );
+				int nOutputFileNameLen = Q_strlen( outputFileOnly );
+				if ( nOutputFileNameLen >= 40 )
+				{
+					// X360 has a ~41 character filename limit
+					pOutputFileStart += ( nOutputFileNameLen - 40 );
+				}
+				Q_snprintf( pUPDBOutputFile, MAX_PATH, "d:\\UPDB_X360\\%s", pOutputFileStart );
+				Q_strncpy( pUPDBPIXLookup, DEPLOYMENT_ROOT, MAX_PATH );
+				// Skip past the "d:" part of the output file path
+				Q_strncat( pUPDBPIXLookup, pUPDBOutputFile + 2, MAX_PATH );
 			}
 
 			hr = D3DXCompileShaderFromFileEx( filename, macros.Base(), NULL /* LPD3DXINCLUDE */,
-				"main",	pShaderModel, 0 /* DWORD Flags */, 	&pShader, &pErrorMessages, NULL /* LPD3DXCONSTANTTABLE *ppConstantTable */, &compileParams );
+				"main",	pShaderModelForD3DX, 0 /* DWORD Flags */, 	&pShader, &pErrorMessages, NULL /* LPD3DXCONSTANTTABLE *ppConstantTable */, &compileParams );
 		
 			if( (pUPDBOutputFile[0] != '\0') && compileParams.pUPDBBuffer ) //Did we generate a updb?
 			{
@@ -1910,12 +2371,13 @@ retry_compile:
 				outbuffer.EnsureCapacity( dataSize );
 				memcpy( outbuffer.Base(), compileParams.pUPDBBuffer->GetBufferPointer(), dataSize );
 				outbuffer.SeekPut( CUtlBuffer::SEEK_CURRENT, dataSize );				
+				CreateDirectoryA( "d:\\UPDB_X360", NULL );
 				g_pFullFileSystem->WriteFile( pUPDBOutputFile, NULL, outbuffer );
 
 				compileParams.pUPDBBuffer->Release();
 			}
 		}
-#		endif		
+		#endif // ( !defined( _X360 ) )
 	}
 
 	if ( hr != D3D_OK )
@@ -1924,108 +2386,176 @@ retry_compile:
 		Plat_DebugString( pErrorMessageString );
 		Plat_DebugString( "\n" );
 
-#ifndef _DEBUG
-		if ( retriesLeft-- > 0 )
-		{
-			DevMsg( 0, "Failed dynamic shader compiled - fix the shader while the debugger is at the breakpoint, then continue\n" );
-			DebuggerBreakIfDebugging();
-#if defined( DYNAMIC_SHADER_COMPILE )
-			bShadersNeedFlush = true;
-#endif
-			goto retry_compile;
-		}
-		if( !IsX360() ) //errors make the 360 puke and die. We have a better solution for this particular error
-			Error( "Failed dynamic shader compile\nBuild shaderapidx9.dll in debug to find problem\n" );
-#else
-		Assert( 0 );
-
-#endif // _DEBUG
+		#ifndef _DEBUG
+			if ( retriesLeft-- > 0 )
+			{
+				DevMsg( 0, "Failed dynamic shader compiled - fix the shader while the debugger is at the breakpoint, then continue\n" );
+				DebuggerBreakIfDebugging();
+				#if defined( DYNAMIC_SHADER_COMPILE )
+					// We probably changed code to fix the error, so go ahead and sync the shader cache from the PC to the 360.
+					SyncShaderCache();
+				#endif
+				#if defined( DYNAMIC_SHADER_COMPILE )
+					bShadersNeedFlush = true;
+				#endif
+				goto retry_compile;
+			}
+			if( !IsX360() ) //errors make the 360 puke and die. We have a better solution for this particular error
+				Error( "Failed dynamic shader compile\nBuild shaderapidx9.dll in debug to find problem\n" );
+		#else // _DEBUG
+			Assert( 0 );
+			#if defined( DYNAMIC_SHADER_COMPILE )
+				// We probably changed code to fix the error, so go ahead and sync the shader cache from the PC to the 360.
+				SyncShaderCache();
+			#endif
+			#if defined( DYNAMIC_SHADER_COMPILE )
+				bShadersNeedFlush = true;
+			#endif
+		#endif // _DEBUG
 
 		return INVALID_HARDWARE_SHADER;
 	}
 	else
-#endif // #if defined( DYNAMIC_SHADER_COMPILE ) && !defined( REMOTE_DYNAMIC_SHADER_COMPILE )
+#endif // not DX_TO_GL_ABSTRACTION
 		
 	{
-#ifdef DYNAMIC_SHADER_COMPILE_WRITE_ASSEMBLY
-		// enable to dump the disassembly for shader validation
-		char exampleCommandLine[2048];
-		Q_strncpy( exampleCommandLine, "// Run from stdshaders\n// ..\\..\\dx9sdk\\utilities\\fxc.exe ", sizeof( exampleCommandLine ) );
-		int i;
-		for( i = 0; macros[i].Name; i++ )
+		// Output number of instructions
+		#if defined( DYNAMIC_SHADER_COMPILE_VERBOSE ) && !defined( PLATFORM_PS3 )
+		if ( bVerbose )
 		{
-			Q_strncat( exampleCommandLine, "/D", sizeof( exampleCommandLine ) );
-			Q_strncat( exampleCommandLine, macros[i].Name, sizeof( exampleCommandLine ) );
-			Q_strncat( exampleCommandLine, "=", sizeof( exampleCommandLine ) );
-			Q_strncat( exampleCommandLine, macros[i].Definition, sizeof( exampleCommandLine ) );
+			LPD3DXBUFFER pDisassembly = NULL;
+			#ifdef _X360
+				D3DXDisassembleShaderEx( static_cast<DWORD*>( pShader->GetBufferPointer() ), D3DXDISASSEMBLER_SHOW_TIMING_ESTIMATE, NULL, &pDisassembly );
+			#else
+				D3DXDisassembleShader( static_cast<DWORD*>( pShader->GetBufferPointer() ), false, NULL, &pDisassembly );
+			#endif
+			const char *pString = ( pDisassembly != NULL ) ? ( const char * )pDisassembly->GetBufferPointer() : "Error!";
+
+			const char *pInstructions;
+			if ( IsX360() )
+			{
+				pInstructions = strstr( pString, "// Shader Timing Estimate" );
+			}
+			else
+			{
+				pInstructions = strstr( pString, "// approximately " );
+			}
+			if ( pInstructions != NULL )
+			{
+				if ( IsX360() )
+				{
+					ConColorMsg( Color( 255, 255, 100, 255 ), "%s\n", pInstructions );
+				}
+				else
+				{
+					ConColorMsg( Color( 255, 255, 100, 255 ), "\t%s\n", &( pInstructions[ V_strlen( "// approximately " ) ] ) );
+				}
+			}
+	
+			if ( pDisassembly != NULL)
+				pDisassembly->Release();
+		}
+		#endif
+
+		#ifdef DYNAMIC_SHADER_COMPILE_WRITE_ASSEMBLY
+		{
+			// enable to dump the disassembly for shader validation
+			char exampleCommandLine[2048];
+			Q_strncpy( exampleCommandLine, "// Run from stdshaders\n// ..\\..\\dx9sdk\\utilities\\fxc.exe ", sizeof( exampleCommandLine ) );
+			int i;
+			for( i = 0; macros[i].Name; i++ )
+			{
+				Q_strncat( exampleCommandLine, "/D", sizeof( exampleCommandLine ) );
+				Q_strncat( exampleCommandLine, macros[i].Name, sizeof( exampleCommandLine ) );
+				Q_strncat( exampleCommandLine, "=", sizeof( exampleCommandLine ) );
+				Q_strncat( exampleCommandLine, macros[i].Definition, sizeof( exampleCommandLine ) );
+				Q_strncat( exampleCommandLine, " ", sizeof( exampleCommandLine ) );
+			}
+
+			Q_strncat( exampleCommandLine, "/T", sizeof( exampleCommandLine ) );
+			Q_strncat( exampleCommandLine, pShaderModelForD3DX, sizeof( exampleCommandLine ) );
 			Q_strncat( exampleCommandLine, " ", sizeof( exampleCommandLine ) );
-		}
+			Q_strncat( exampleCommandLine, filename, sizeof( exampleCommandLine ) );
+			Q_strncat( exampleCommandLine, "\n", sizeof( exampleCommandLine ) );
 
-		Q_strncat( exampleCommandLine, "/T", sizeof( exampleCommandLine ) );
-		Q_strncat( exampleCommandLine, pShaderModel, sizeof( exampleCommandLine ) );
-		Q_strncat( exampleCommandLine, " ", sizeof( exampleCommandLine ) );
-		Q_strncat( exampleCommandLine, filename, sizeof( exampleCommandLine ) );
-		Q_strncat( exampleCommandLine, "\n", sizeof( exampleCommandLine ) );
+			ID3DXBuffer *pd3dxBuffer;
+			HRESULT hr;
+			hr = D3DXDisassembleShader( ( DWORD* )pShader->GetBufferPointer(), false, NULL, &pd3dxBuffer );
+			Assert( hr == D3D_OK );
+			CUtlBuffer tempBuffer;
+			tempBuffer.SetBufferType( true, false );
+			int exampleCommandLineLength = strlen( exampleCommandLine );
+			tempBuffer.EnsureCapacity( pd3dxBuffer->GetBufferSize() + exampleCommandLineLength );
+			memcpy( tempBuffer.Base(), exampleCommandLine, exampleCommandLineLength );
+			memcpy( ( char * )tempBuffer.Base() + exampleCommandLineLength, pd3dxBuffer->GetBufferPointer(), pd3dxBuffer->GetBufferSize() );
+			tempBuffer.SeekPut( CUtlBuffer::SEEK_CURRENT, pd3dxBuffer->GetBufferSize() + exampleCommandLineLength );
+			char filename[MAX_PATH];
+			sprintf( filename, "%s_%d_%d.asm", pShaderName, nStaticIndex, nDynamicIndex );
+			g_pFullFileSystem->WriteFile( filename, "DEFAULT_WRITE_PATH", tempBuffer );
+		}
+		#endif
 
-		ID3DXBuffer *pd3dxBuffer;
-		HRESULT hr;
-		hr = D3DXDisassembleShader( ( DWORD* )pShader->GetBufferPointer(), false, NULL, &pd3dxBuffer );
-		Assert( hr == D3D_OK );
-		CUtlBuffer tempBuffer;
-		tempBuffer.SetBufferType( true, false );
-		int exampleCommandLineLength = strlen( exampleCommandLine );
-		tempBuffer.EnsureCapacity( pd3dxBuffer->GetBufferSize() + exampleCommandLineLength );
-		memcpy( tempBuffer.Base(), exampleCommandLine, exampleCommandLineLength );
-		memcpy( ( char * )tempBuffer.Base() + exampleCommandLineLength, pd3dxBuffer->GetBufferPointer(), pd3dxBuffer->GetBufferSize() );
-		tempBuffer.SeekPut( CUtlBuffer::SEEK_CURRENT, pd3dxBuffer->GetBufferSize() + exampleCommandLineLength );
-		char filename[MAX_PATH];
-		sprintf( filename, "%s_%d_%d.asm", pShaderName, nStaticIndex, nDynamicIndex );
-		g_pFullFileSystem->WriteFile( filename, "DEFAULT_WRITE_PATH", tempBuffer );
-#endif
+		#ifdef REMOTE_DYNAMIC_SHADER_COMPILE
+		{
+			if ( bVertexShader )
+			{
+				return CreateD3DVertexShader( ( DWORD * )pRemotelyCompiledShader, nRemotelyCompiledShaderLength, pShaderName );
+			}
+			else
+			{
+				return CreateD3DPixelShader( ( DWORD * )pRemotelyCompiledShader, 0, nRemotelyCompiledShaderLength, pShaderName ); // hack hack hack!  need to get centroid info from the source
+			}
+		}
+		#elif defined( PLATFORM_PS3 )
+		{
+			if ( bVertexShader )
+			{
+				return CreateD3DVertexShader( ( DWORD * )compiledShaderPS3.Base(), compiledShaderPS3.Count(), pShaderName );
+			}
+			else
+			{
+				return CreateD3DPixelShader( ( DWORD * )compiledShaderPS3.Base(), 0, compiledShaderPS3.Count(), pShaderName ); // hack hack hack!  need to get centroid info from the source
+			}
+		}
+		#else // local compile, not remote
+		{
+			if ( bVertexShader )
+			{
+				return CreateD3DVertexShader( ( DWORD * )pShader->GetBufferPointer(), pShader->GetBufferSize(), pShaderName );
+			}
+			else
+			{
+				return CreateD3DPixelShader( ( DWORD * )pShader->GetBufferPointer(), 0, pShader->GetBufferSize(), pShaderName ); // hack hack hack!  need to get centroid info from the source
+			}
+		}
+		#endif
 
-#ifdef REMOTE_DYNAMIC_SHADER_COMPILE
-		if ( bVertexShader )
+		#if defined( DYNAMIC_SHADER_COMPILE )
 		{
-			return CreateD3DVertexShader( ( DWORD * )pRemotelyCompiledShader, nRemotelyCompiledShaderLength, pShaderName );
+			// We keep up with whether we hit a compile error above.  If we did, then we likely need to recompile everything again since we could have changed global code.
+			if ( bShadersNeedFlush )
+			{
+				MatFlushShaders();
+			}
 		}
-		else
-		{
-			return CreateD3DPixelShader( ( DWORD * )pRemotelyCompiledShader, 0, nRemotelyCompiledShaderLength, pShaderName ); // hack hack hack!  need to get centroid info from the source
-		}
-#else // local compile, not remote
-		if ( bVertexShader )
-		{
-			return CreateD3DVertexShader( ( DWORD * )pShader->GetBufferPointer(), pShader->GetBufferSize(), pShaderName );
-		}
-		else
-		{
-			return CreateD3DPixelShader( ( DWORD * )pShader->GetBufferPointer(), 0, pShader->GetBufferSize(), pShaderName ); // hack hack hack!  need to get centroid info from the source
-		}
-#endif
-
-#if defined( DYNAMIC_SHADER_COMPILE )
-		// We keep up with whether we hit a compile error above.  If we did, then we likely need to recompile everything again since we could have changed global code.
-		if ( bShadersNeedFlush )
-		{
-			MatFlushShaders();
-		}
-#endif
+		#endif
 	}
 
-#ifndef REMOTE_DYNAMIC_SHADER_COMPILE	
-	if ( pShader )
+	#if !defined( REMOTE_DYNAMIC_SHADER_COMPILE ) && !defined( PLATFORM_PS3 )
 	{
-		pShader->Release();
+		if ( pShader )
+		{
+			pShader->Release();
+		}
 	}
-#endif
+	#endif
 
-#if defined( DYNAMIC_SHADER_COMPILE ) && !defined( REMOTE_DYNAMIC_SHADER_COMPILE )
+#ifdef DYNAMIC_SHADER_COMPILE_VERBOSE
 	if ( pErrorMessages )
 	{
 		pErrorMessages->Release();
 	}
-#endif
-	
+	#endif
 }
 #endif
 
@@ -2058,7 +2588,7 @@ bool CShaderManager::LoadAndCreateShaders_Dynamic( ShaderLookup_t &lookup, bool 
 //-----------------------------------------------------------------------------
 FileHandle_t CShaderManager::OpenFileAndLoadHeader( const char *pFileName, ShaderHeader_t *pHeader )
 {
-	FileHandle_t fp = g_pFullFileSystem->Open( pFileName, "rb", "GAME" );
+	FileHandle_t fp = g_pFullFileSystem->Open( pFileName, "rb", "PLATFORM" );
 	if ( fp == FILESYSTEM_INVALID_HANDLE )
 	{
 		return FILESYSTEM_INVALID_HANDLE;
@@ -2111,6 +2641,7 @@ void CShaderManager::WriteTranslatedFile( ShaderLookup_t *pLookup, int dynamicCo
 	g_pFullFileSystem->WriteFile( filename, "DEFAULT_WRITE_PATH", tempBuffer );
 }
 
+
 //-----------------------------------------------------------------------------
 // Disassemble a shader for debugging. Writes .asm files.
 //-----------------------------------------------------------------------------
@@ -2154,7 +2685,7 @@ bool CShaderManager::CreateDynamicCombos_Ver4( void *pContext, uint8 *pComboBuff
 	{
 		// reference combo is *always* the largest combo, so safe worst case size for uncompression buffer
 		pReferenceShader = (uint8 *)pFileCache->m_ReferenceCombo.Base();
-		pDiffOutputBuffer = (uint8 *)_alloca( nReferenceComboSizeForDiffs ); 
+		pDiffOutputBuffer = (uint8 *)stackalloc( nReferenceComboSizeForDiffs ); 
 	}
 
 	// build this shader's dynamic combos
@@ -2221,6 +2752,7 @@ bool CShaderManager::CreateDynamicCombos_Ver4( void *pContext, uint8 *pComboBuff
 		else
 		{
 			const char *pShaderName = m_ShaderSymbolTable.String( pLookup->m_Name );
+
 			if ( pFileCache->m_bVertexShader )
 			{
 				hardwareShader = CreateD3DVertexShader( reinterpret_cast< DWORD *>( pByteCode ), nByteCodeSize, pShaderName );
@@ -2257,8 +2789,6 @@ static uint32 NextULONG( uint8 * &pData )
 	pData += sizeof( nRet );
 	return nRet;
 }
-
-
 bool CShaderManager::CreateDynamicCombos_Ver5( void *pContext, uint8 *pComboBuffer, char *debugLabel )
 {
 	ShaderLookup_t* pLookup = (ShaderLookup_t *)pContext;
@@ -2315,9 +2845,10 @@ bool CShaderManager::CreateDynamicCombos_Ver5( void *pContext, uint8 *pComboBuff
 
 			case 0x40000000:								// lzma compressed
 			{
+				CLZMA lzDecoder;
 				nBlockSize &= 0x3fffffff;
-
-				size_t nOutsize = CLZMA::Uncompress(
+				
+				size_t nOutsize = lzDecoder.Uncompress(
 					reinterpret_cast<uint8 *>( pCompressedShaders ),
 					pUnpackBuffer );
 				pCompressedShaders += nBlockSize;
@@ -2356,6 +2887,14 @@ bool CShaderManager::CreateDynamicCombos_Ver5( void *pContext, uint8 *pComboBuff
 			}
 			else
 			{
+				static char foo = 0;
+				if (foo)
+				{
+#ifdef OSX
+					Debugger();
+#endif
+				}
+
 				const char *pShaderName = m_ShaderSymbolTable.String( pLookup->m_Name );
 
 				if ( pFileCache->m_bVertexShader )
@@ -2386,30 +2925,23 @@ bool CShaderManager::CreateDynamicCombos_Ver5( void *pContext, uint8 *pComboBuff
 
 
 					// GLSL options
+					nOptions |= D3DToGL_OptionGLSL;// | D3DToGL_OptionAllowStaticControlFlow | D3DToGL_AddHexComments | D3DToGL_PutHexCommentsAfterLines;
+					sg_NewD3DToOpenGLTranslator.TranslateShader( (uint32 *) pReadPtr, &bufGLSLCode, &bVertexShader, nOptions, -1, 0, debugLabel );
 					nOptions |= D3DToGL_OptionGLSL; // | D3DToGL_AddHexComments | D3DToGL_PutHexCommentsAfterLines;
 					if ( !IsOSX() )
 					{
 						nOptions |= D3DToGL_OptionAllowStaticControlFlow;
 					}
 					sg_NewD3DToOpenGLTranslator.TranslateShader( (uint32 *) pReadPtr, &bufGLSLCode, &bVertexShader, nOptions, -1, 0, debugLabel );
+					nOptions |= D3DToGL_OptionGLSL;// | D3DToGL_AddHexComments | D3DToGL_PutHexCommentsAfterLines;
+					sg_D3DToOpenGLTranslator.TranslateShader( (uint32 *) pReadPtr, &bufGLSLCode, &bVertexShader, nOptions, -1, 0, debugLabel );
 					Assert( bVertexShader );
 
-					// Test to make sure these are identical
-//					if ( bDumpGLSL )//V_strcmp( (char *)bufGLCode.Base(), (char *)bufNewGLCode.Base() ) )
-//					{
-//						WriteTranslatedFile( pLookup, iIndex, (char *)bufGLCode.Base(), "avp" );		// Old
-//						WriteTranslatedFile( pLookup, iIndex, (char *)bufNewGLCode.Base(), "avp2" );	// New
-						WriteTranslatedFile( pLookup, iIndex, (char *)bufGLSLCode.Base(), "glsl_v" );	// GLSL
-//						DisassembleShader( pLookup, iIndex, pReadPtr );									// Direct3D
-//					}
-
-					#if defined( WRITE_ASSEMBLY )
-						WriteTranslatedFile( pLookup, iIndex, (char *)bufGLCode.Base(), "avp" );
-					#endif
-#endif // 0
+					WriteTranslatedFile( pLookup, iIndex, (char *)bufGLSLCode.Base(), "glsl_v" );	// GLSL
+#endif
 
 #ifdef DX_TO_GL_ABSTRACTION
-					// munge the debug label a bit to aid in decoding... catenate the iIndex on the end
+					// munge the debug label a bit to aid in decoding... concatenate the iIndex on the end
 					char temp[1024];
 					sprintf(temp, "%s vs-combo %d", (debugLabel)?debugLabel:"none", iIndex );
 					debugLabelPtr = temp;
@@ -2426,14 +2958,13 @@ bool CShaderManager::CreateDynamicCombos_Ver5( void *pContext, uint8 *pComboBuff
 					CUtlBuffer bufGLSLCode( 1000, 50000, CUtlBuffer::TEXT_BUFFER );
 					bool bVertexShader;
 
-
 					uint32 nOptions = D3DToGL_OptionUseEnvParams;
 
 //					sg_D3DToOpenGLTranslator.TranslateShader( (uint32 *) pReadPtr, (char *)bufGLCode.Base(), bufGLCode.Size(), &bVertexShader, D3DToGL_OptionUseEnvParams, -1, debugLabel );
 //					sg_NewD3DToOpenGLTranslator.TranslateShader( (uint32 *) pReadPtr, &bufNewGLCode, &bVertexShader, D3DToGL_OptionUseEnvParams, -1, debugLabel );
 
 					// GLSL options
-					nOptions |= D3DToGL_OptionGLSL;// | D3DToGL_OptionSRGBWriteSuffix | D3DToGL_AddHexComments | D3DToGL_PutHexCommentsAfterLines;
+					nOptions |= D3DToGL_OptionGLSL; // | D3DToGL_OptionSRGBWriteSuffix | D3DToGL_AddHexComments | D3DToGL_PutHexCommentsAfterLines;
 					if ( !IsOSX() )
 					{
 						nOptions |= D3DToGL_OptionAllowStaticControlFlow;
@@ -2442,22 +2973,11 @@ bool CShaderManager::CreateDynamicCombos_Ver5( void *pContext, uint8 *pComboBuff
 
 					Assert( !bVertexShader );
 
-					// Test to make sure these are identical
-//					if ( V_strcmp( (char *)bufGLCode.Base(), (char *)bufNewGLCode.Base() ) )
-//					{
-//						WriteTranslatedFile( pLookup, iIndex, (char *)bufGLCode.Base(), "afp" );		// Old
-//						WriteTranslatedFile( pLookup, iIndex, (char *)bufNewGLCode.Base(), "afp2" );	// New
-						WriteTranslatedFile( pLookup, iIndex, (char *)bufGLSLCode.Base(), "glsl_p" );	// GLSL
-//						DisassembleShader( pLookup, iIndex, pReadPtr );									// Direct3D
-//					}
-
-					#if defined( WRITE_ASSEMBLY )
-						WriteTranslatedFile( pLookup, iIndex, (char *)bufGLCode.Base(), "afp" );
-					#endif
-#endif // 0
+					WriteTranslatedFile( pLookup, iIndex, (char *)bufGLSLCode.Base(), "glsl_p" );	// GLSL
+#endif
 
 #ifdef DX_TO_GL_ABSTRACTION
-					// munge the debug label a bit to aid in decoding... catenate the iIndex on the end
+					// munge the debug label a bit to aid in decoding... conatenate the iIndex on the end
 					char temp[1024];
 					sprintf(temp, "%s ps-combo %d", (debugLabel)?debugLabel:"", iIndex );
 					debugLabelPtr = temp;
@@ -2473,6 +2993,8 @@ bool CShaderManager::CreateDynamicCombos_Ver5( void *pContext, uint8 *pComboBuff
 					bOK = false;
 					break;
 				}
+
+				pLookup->m_ShaderStaticCombos.m_nNumDynamicCombosAfterSkips++;
 			}
 			pLookup->m_ShaderStaticCombos.m_pHardwareShaders[iIndex] = hardwareShader;
 			pReadPtr += nShaderSize;
@@ -2510,6 +3032,86 @@ void CShaderManager::QueuedLoaderCallback( void *pContext, void *pContext2, cons
 	}
 }
 
+#ifdef DYNAMIC_SHADER_COMPILE
+bool CShaderManager::DoesShaderCRCMatchSourceCode( const char *pShaderName, uint32 crc32, uint32 &sourceCRC )
+{
+	if ( mat_dynamic_shader_compile_force_reload.GetBool() )
+	{
+		return false;
+	}
+
+	CUtlBuffer buf( 0, 0, CUtlBuffer::TEXT_BUFFER );
+	bool bTryVshDirectory = false;
+	if ( ReadShaderSourceWithIncludes( pShaderName, buf, bTryVshDirectory )	)
+	{
+		sourceCRC = CRC32_ProcessSingleBuffer( buf.Base(), MAX( 0, buf.TellPut() - 1 ) );
+
+		if ( sourceCRC == crc32 )
+		{
+			#if defined( _GAMECONSOLE )
+				Warning( "crc match for %s\n", pShaderName );
+			#endif
+			return true;
+		}
+	}
+	Warning( "***** CRC mismatch for %s 0x%x 0x%x\n", pShaderName, sourceCRC, crc32 );
+	return false;
+}
+#endif
+
+// Convert from a static combo/dynamic combo back into the combo values and spew.
+void BitchAboutSkippedCombo( const char *pShaderName, int nStaticComboID, int nDynamicComboID )
+{
+	char path[MAX_PATH];
+	V_strncpy( path, pShaderName, MAX_PATH );
+	V_FileBase( path, path, MAX_PATH );
+	if ( IsGameConsole() )
+	{
+		// Need to filebase twice to get rid of the .360.vcs or .ps3.vcs on the game consoles.
+		V_FileBase( path, path, MAX_PATH );
+	}
+	CUtlSymbol symbol;
+	symbol = s_ShaderComboInfoByName.Find( path );
+	if ( symbol == ( CUtlSymbol )UTL_INVAL_SYMBOL )
+	{
+		Warning( "Can't find combo info for skipped combo!  Tell a programmer!!!\n" );
+		return;
+	}
+
+	const ShaderComboSemantics_t *pSemantics = s_ShaderComboInfoByName[symbol];
+
+	Warning( "static combos: " );
+	for ( int i = 0; i < pSemantics->nStaticShaderComboArrayCount; i++ )
+	{
+		int comboSize = pSemantics->pStaticShaderComboArray[i].m_nComboMax - pSemantics->pStaticShaderComboArray[i].m_nComboMin + 1;
+		int comboVal = nStaticComboID % comboSize;
+		if ( SHADER_COMBO_SPEW_VERBOSE || comboVal != 0 )
+		{
+			const char *pName = pSemantics->pStaticShaderComboArray[i].m_pComboName;
+			Warning( "%s=%d ", pName, comboVal );
+		}
+		nStaticComboID /= comboSize;
+	}
+	Warning( "\n" );
+
+	if ( nDynamicComboID != -1 )
+	{
+		Warning( "dynamic combos: " );
+		for ( int i = 0; i < pSemantics->nDynamicShaderComboArrayCount; i++ )
+		{
+			int comboSize = pSemantics->pDynamicShaderComboArray[i].m_nComboMax - pSemantics->pDynamicShaderComboArray[i].m_nComboMin + 1;
+			int comboVal = nDynamicComboID % comboSize;
+			if ( SHADER_COMBO_SPEW_VERBOSE || comboVal != 0 )
+			{
+				const char *pName = pSemantics->pDynamicShaderComboArray[i].m_pComboName;
+				Warning( "%s=%d ", pName, comboVal );
+			}
+			nDynamicComboID /= comboSize;
+		}
+		Warning( "\n" );
+	}
+}
+
 //-----------------------------------------------------------------------------
 // Loads all shaders
 //-----------------------------------------------------------------------------
@@ -2538,6 +3140,9 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 	FileHandle_t hFile = FILESYSTEM_INVALID_HANDLE;
 	if ( pFileCache->IsValid() )
 	{
+#ifdef DYNAMIC_SHADER_COMPILE
+		lookup.m_nVcsCrc32 = pHeader->m_nSourceCRC32;
+#endif
 		// using cached header, just open file, no read of header needed
 		hFile = OpenFileAndLoadHeader( m_ShaderSymbolTable.String( pFileCache->m_Filename ), NULL );
 		if ( hFile == FILESYSTEM_INVALID_HANDLE )
@@ -2557,26 +3162,44 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 		hFile = OpenFileAndLoadHeader( filename, pHeader );
 		if ( hFile == FILESYSTEM_INVALID_HANDLE )
 		{
-#ifdef DYNAMIC_SHADER_COMPILE
-			// Dynamically compile if it's HLSL.
-			if ( LoadAndCreateShaders_Dynamic( lookup, bVertexShader ) )
-			{
-				return true;
-			}
-			else
-			{
-				return false;
-			}
-#endif
 			// next, try the fxc dir
 			Q_snprintf( filename, MAX_PATH, "shaders\\fxc\\%s" SHADER_FNAME_EXTENSION, pName );
 			hFile = OpenFileAndLoadHeader( filename, pHeader );
+#ifdef DYNAMIC_SHADER_COMPILE
+			lookup.m_nVcsCrc32 = pHeader->m_nSourceCRC32;
+			// See if the CRC in the VCS file matches the source.  If so, load from there rather than compiling dynamically.
+			uint32 sourceCRC;
+			if ( hFile == FILESYSTEM_INVALID_HANDLE || !DoesShaderCRCMatchSourceCode( m_ShaderSymbolTable.String( lookup.m_Name ), pHeader->m_nSourceCRC32, sourceCRC ) )
+			{
+				if ( hFile != FILESYSTEM_INVALID_HANDLE )
+				{
+					g_pFullFileSystem->Close( hFile );
+					hFile = FILESYSTEM_INVALID_HANDLE;
+				}
+				
+				// Clear out the header that we loaded (if we loaded it) in case the CRCs don't match.
+				memset( pHeader, 0, sizeof( *pHeader ) );
+				// Dynamically compile if it's HLSL.
+				if ( LoadAndCreateShaders_Dynamic( lookup, bVertexShader ) )
+				{
+					return true;
+				}
+				else
+				{
+					return false;
+				}
+			}
+#endif
 			if ( hFile == FILESYSTEM_INVALID_HANDLE )
 			{
 				lookup.m_Flags |= SHADER_FAILED_LOAD;
 				Warning( "Couldn't load %s shader %s\n", bVertexShader ? "vertex" : "pixel", pName );
 				return false;
 			}
+		}
+		else
+		{
+			lookup.m_Flags |= SHADER_IS_ASM;
 		}
 
 		lookup.m_Flags = pHeader->m_nFlags;
@@ -2619,6 +3242,7 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 	int i;
 	lookup.m_ShaderStaticCombos.m_nCount = pHeader->m_nDynamicCombos;
 	lookup.m_ShaderStaticCombos.m_pHardwareShaders = new HardwareShader_t[pHeader->m_nDynamicCombos];
+	lookup.m_ShaderStaticCombos.m_nNumDynamicCombosAfterSkips = 0;
 	if ( IsPC() && m_bCreateShadersOnDemand )
 	{
 		lookup.m_ShaderStaticCombos.m_pCreationData = new ShaderStaticCombos_t::ShaderCreationData_t[pHeader->m_nDynamicCombos];
@@ -2638,7 +3262,18 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 		// read in shader's dynamic combos directory
 		lookup.m_pComboDictionary = new ShaderDictionaryEntry_t[pHeader->m_nDynamicCombos];
 		g_pFullFileSystem->Seek( hFile, nDictionaryOffset + lookup.m_nStaticIndex * sizeof( ShaderDictionaryEntry_t ), FILESYSTEM_SEEK_HEAD );
-		g_pFullFileSystem->Read( lookup.m_pComboDictionary, pHeader->m_nDynamicCombos * sizeof( ShaderDictionaryEntry_t ), hFile );
+		if( !g_pFullFileSystem->Read( lookup.m_pComboDictionary, pHeader->m_nDynamicCombos * sizeof( ShaderDictionaryEntry_t ), hFile ) )
+		{
+			g_pFullFileSystem->Close( hFile );
+#ifndef _CERT
+			{
+				const char *pShaderName;
+				pShaderName = m_ShaderSymbolTable.String( pFileCache->m_Filename );
+				Warning( "Shader '%s' - Cannot read, skipping.\n", pShaderName );
+			}
+#endif
+			return false;
+		}
 
 		// want single read of all this shader's dynamic combos into a target buffer
 		// shaders are written sequentially, determine starting offset and length
@@ -2662,7 +3297,10 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 		if ( !nStartingOffset )
 		{
 			g_pFullFileSystem->Close( hFile );
-			Warning( "Shader '%s' - All dynamic combos skipped. This is bad!\n", m_ShaderSymbolTable.String( pFileCache->m_Filename ) );
+			const char *pShaderName;
+			pShaderName = m_ShaderSymbolTable.String( pFileCache->m_Filename );
+			Warning( "Shader '%s' - All dynamic combos skipped. This is bad!\n", pShaderName );
+			Assert( 0 );
 			return false;
 		}
 	}
@@ -2673,7 +3311,13 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 		{
 			g_pFullFileSystem->Close( hFile );
 			lookup.m_Flags |= SHADER_FAILED_LOAD;
-			Warning( "Shader '%s' - Couldn't load combo %d of shader (dyn=%d)\n", m_ShaderSymbolTable.String( pFileCache->m_Filename ), lookup.m_nStaticIndex, pFileCache->m_Header.m_nDynamicCombos );
+			const char *pShaderName;
+			pShaderName = m_ShaderSymbolTable.String( pFileCache->m_Filename );
+			Warning( "*************************************************\n" );
+			Warning( "Shader '%s' - Couldn't load combo %d of shader (dyn=%d)\n", pShaderName, lookup.m_nStaticIndex, pFileCache->m_Header.m_nDynamicCombos );
+			BitchAboutSkippedCombo( pShaderName, lookup.m_nStaticIndex / pFileCache->m_Header.m_nDynamicCombos, -1 );
+			Warning( "*************************************************\n" );
+			Assert( 0 );
 			return false;
 		}
 
@@ -2691,11 +3335,11 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 	lookup.m_nDataOffset = nStartingOffset - nAlignedOffset;
 
 	bool bOK = true;
-	if ( IsX360() && g_pQueuedLoader->IsMapLoading() )
+	if ( IsGameConsole() && g_pQueuedLoader->IsMapLoading() )
 	{
 		LoaderJob_t loaderJob;
 		loaderJob.m_pFilename = m_ShaderSymbolTable.String( pFileCache->m_Filename );
-		loaderJob.m_pPathID = "GAME";
+		loaderJob.m_pPathID = "PLATFORM";
 		loaderJob.m_pCallback = QueuedLoaderCallback;
 		loaderJob.m_pContext = (void *)&lookup;
 		loaderJob.m_pContext2 = (void *)pFileCache->IsOldVersion();
@@ -2710,15 +3354,16 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 		// single optimal read of all dynamic combos into monolithic buffer
 		uint8 *pOptimalBuffer = (uint8 *)g_pFullFileSystem->AllocOptimalReadBuffer( hFile, nAlignedBytesToRead, nAlignedOffset );
 		g_pFullFileSystem->Seek( hFile, nAlignedOffset, FILESYSTEM_SEEK_HEAD );
-		g_pFullFileSystem->Read( pOptimalBuffer, nAlignedBytesToRead, hFile );
-
-		if ( pFileCache->IsOldVersion() )
+		if( g_pFullFileSystem->Read( pOptimalBuffer, nAlignedBytesToRead, hFile ) )
 		{
-			bOK = CreateDynamicCombos_Ver4( &lookup, pOptimalBuffer );
-		}
-		else
-		{
-			bOK = CreateDynamicCombos_Ver5( &lookup, pOptimalBuffer, debugLabel );
+			if ( pFileCache->IsOldVersion() )
+			{
+				bOK = CreateDynamicCombos_Ver4( &lookup, pOptimalBuffer );
+			}
+			else
+			{
+				bOK = CreateDynamicCombos_Ver5( &lookup, pOptimalBuffer, debugLabel );
+			}
 		}
 
 		g_pFullFileSystem->FreeOptimalReadBuffer( pOptimalBuffer );
@@ -2739,196 +3384,254 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 
 #if 0
 
-	// Set this convar internally to build or add to the shader cache file
-	// We really only expect this to work on DX_TO_GL_ABSTRACTION
-	ConVar mat_cacheshaders( "mat_cacheshaders", "0", FCVAR_DEVELOPMENTONLY );
+// Set this convar internally to build or add to the shader cache file
+// We really only expect this to work on POSIX
+ConVar mat_cacheshaders( "mat_cacheshaders", "0", FCVAR_DEVELOPMENTONLY );
 
-	#define SHADER_CACHE_FILE "shader_cache.cfg"
-	#define PROGRAM_CACHE_FILE "program_cache.cfg"
+#define SHADER_CACHE_FILE "shader_cache.cfg"
+#define PROGRAM_CACHE_FILE "program_cache.cfg"
 
-	static void WriteToShaderCache( const char *pShaderName, const int nIndex )
-	{
+static void WriteToShaderCache( const char *pShaderName, const int nIndex )
+{
 #ifndef DX_TO_GL_ABSTRACTION
-			return;
+	return;
 #endif
 
-		KeyValues *pShaderCache = new KeyValues( "shadercache" );
-				// we don't load anything, it starts empty..  pShaderCache->LoadFromFile( g_pFullFileSystem, SHADER_CACHE_FILE, "MOD" );
+	KeyValues *pShaderCache = new KeyValues( "shadercache" );
+	// we don't load anything, it starts empty..  pShaderCache->LoadFromFile( g_pFullFileSystem, SHADER_CACHE_FILE, "MOD" );
 
-		if ( !pShaderCache )
-		{
-			Warning( "Could not write to shader cache file!\n" );
-			return;
-		}
-
-		// Subkey for specific shader
-		KeyValues *pShaderKey = pShaderCache->FindKey( pShaderName, true );
-		Assert( pShaderKey );
-
-		bool bFound = false;
-		int nKeys = 0;
-		char szIndex[8];
-		FOR_EACH_VALUE( pShaderKey, pValues )
-		{
-			if ( pValues->GetInt() == nIndex )
-			{
-				bFound = true;
-			}
-			nKeys++;
-		}
-
-		if ( !bFound )
-		{
-			V_snprintf( szIndex, 8, "%d", nKeys );
-			pShaderKey->SetInt( szIndex, nIndex );
-		}
-
-		pShaderCache->SaveToFile( g_pFullFileSystem, SHADER_CACHE_FILE, "MOD" );
-		pShaderCache->deleteThis();
+	if ( !pShaderCache )
+	{
+		Warning( "Could not write to shader cache file!\n" );
+		return;
 	}
 
-void CShaderManager::WarmShaderCache()
+	// Subkey for specific shader
+	KeyValues *pShaderKey = pShaderCache->FindKey( pShaderName, true );
+	Assert( pShaderKey );
+
+	bool bFound = false;
+	int nKeys = 0;
+	char szIndex[8];
+	FOR_EACH_VALUE( pShaderKey, pValues )
 	{
+		if ( pValues->GetInt() == nIndex )
+		{
+			bFound = true;
+		}
+		nKeys++;
+	}
+
+	if ( !bFound )
+	{
+		V_snprintf( szIndex, 8, "%d", nKeys );
+		pShaderKey->SetInt( szIndex, nIndex );
+	}
+
+	pShaderCache->SaveToFile( g_pFullFileSystem, SHADER_CACHE_FILE, "MOD" );
+	pShaderCache->deleteThis();
+}
+
+void CShaderManager::WarmShaderCache()
+{
 #ifndef DX_TO_GL_ABSTRACTION
-			return;
+	return;
 #endif
 
-		// Don't access the cache if we're building it!
-		if ( mat_cacheshaders.GetBool() )
-			return;
-
-		// Don't warm the cache if we're just going to monkey with the shaders anyway
-	#ifdef DYNAMIC_SHADER_COMPILE
+	// Don't access the cache if we're building it!
+	if ( mat_cacheshaders.GetBool() )
 		return;
-	#endif
 
-		double st = Sys_FloatTime();
+	// Don't warm the cache if we're just going to monkey with the shaders anyway
+#ifdef DYNAMIC_SHADER_COMPILE
+	return;
+#endif
+
+	double st = Sys_FloatTime();
 
 
-		//
-		// First we warm SHADERS  ===============================================
-		//
+	//
+	// First we warm SHADERS  ===============================================
+	//
 
-		KeyValues *pShaderCache = new KeyValues( "shadercache" );
-		pShaderCache->LoadFromFile( g_pFullFileSystem, SHADER_CACHE_FILE, "MOD" );
+	KeyValues *pShaderCache = new KeyValues( "shadercache" );
+	pShaderCache->LoadFromFile( g_pFullFileSystem, SHADER_CACHE_FILE, "MOD" );
 
-		if ( !pShaderCache )
+	if ( !pShaderCache )
+	{
+		Warning( "Could not find shader cache file!\n" );
+		return;
+	}
+
+	// Run through each shader in the cache
+	FOR_EACH_SUBKEY( pShaderCache, pShaderKey )
+	{
+		const char *pShaderName = pShaderKey->GetName();
+		bool bVertexShader = Q_stristr( pShaderName, "_vs20" ) || Q_stristr( pShaderName, "_vs30" );
+
+		FOR_EACH_VALUE( pShaderKey, pValue )
 		{
-			Warning( "Could not find shader cache file!\n" );
-			return;
-		}
+			char	temp[1024];
+			int		staticIndex = pValue->GetInt();
 
-		// Run through each shader in the cache
-		FOR_EACH_SUBKEY( pShaderCache, pShaderKey )
-		{
-			const char *pShaderName = pShaderKey->GetName();
-			bool bVertexShader = Q_stristr( pShaderName, "_vs20" ) || Q_stristr( pShaderName, "_vs30" );
-
-			FOR_EACH_VALUE( pShaderKey, pValue )
+			if ( bVertexShader )
 			{
-				char	temp[1024];
-				int		staticIndex = pValue->GetInt();
-				
-				if ( bVertexShader )
-				{
-					V_snprintf( temp, sizeof(temp), "vs-file %s vs-index %d", pShaderName, staticIndex );
-					CreateVertexShader( pShaderName, staticIndex, temp );
-				}
-				else
-				{
-					V_snprintf( temp, sizeof(temp), "ps-file %s ps-index %d", pShaderName, staticIndex );
-					CreatePixelShader( pShaderName, staticIndex, temp );
-				}
-			}
-		}
-
-		pShaderCache->deleteThis();
-
-
-		//
-		// Next, we warm PROGRAMS (which are pairs of shaders)  =================
-		//
-
-		KeyValues *pProgramCache = new KeyValues( "programcache" );
-		pProgramCache->LoadFromFile( g_pFullFileSystem, PROGRAM_CACHE_FILE, "MOD" );
-
-		if ( !pProgramCache )
-		{
-			Warning( "Could not find program cache file!\n" );
-			return;
-		}
-
-		// Run through each program in the cache
-		FOR_EACH_SUBKEY( pProgramCache, pProgramKey )
-		{
-			KeyValues *pValue = pProgramKey->GetFirstValue();
-			const char *pVertexShaderName = pValue->GetString();
-			pValue = pValue->GetNextValue();
-			const char *pPixelShaderName = pValue->GetString();
-			pValue = pValue->GetNextValue();
-			int nVertexShaderStaticIndex = pValue->GetInt();
-			pValue = pValue->GetNextValue();
-			int nPixelShaderStaticIndex = pValue->GetInt();
-			pValue = pValue->GetNextValue();
-			int nVertexShaderDynamicIndex = pValue->GetInt();
-			pValue = pValue->GetNextValue();
-			int nPixelShaderDynamicIndex = pValue->GetInt();
-
-			ShaderLookup_t vshLookup;
-			vshLookup.m_Name = m_ShaderSymbolTable.AddString( pVertexShaderName ); // TODO: use String() here and catch this odd case
-			vshLookup.m_nStaticIndex = nVertexShaderStaticIndex;
-			VertexShader_t vertexShader = m_VertexShaderDict.Find( vshLookup );
-
-			ShaderLookup_t pshLookup;
-			pshLookup.m_Name = m_ShaderSymbolTable.AddString( pPixelShaderName );
-			pshLookup.m_nStaticIndex = nPixelShaderStaticIndex;
-			PixelShader_t pixelShader = m_PixelShaderDict.Find( pshLookup );
-
-			// If we found both shaders, do the link!
-			if ( ( vertexShader != m_VertexShaderDict.InvalidIndex() ) && ( pixelShader != m_PixelShaderDict.InvalidIndex() ) )
-			{
-	#ifdef DX_TO_GL_ABSTRACTION
-				//HardwareShader_t hardwareVertexShader = vshLookup.m_ShaderStaticCombos.m_pHardwareShaders[nVertexShaderDynamicIndex];
-				//HardwareShader_t hardwarePixelShader = pshLookup.m_ShaderStaticCombos.m_pHardwareShaders[nPixelShaderDynamicIndex];
-
-				HardwareShader_t hardwareVertexShader = m_VertexShaderDict[vertexShader].m_ShaderStaticCombos.m_pHardwareShaders[nVertexShaderDynamicIndex];
-				HardwareShader_t hardwarePixelShader = m_PixelShaderDict[pixelShader].m_ShaderStaticCombos.m_pHardwareShaders[nPixelShaderDynamicIndex];
-
-				if ( ( hardwareVertexShader != INVALID_HARDWARE_SHADER ) && ( hardwarePixelShader != INVALID_HARDWARE_SHADER ) )
-				{
-					if ( S_OK != Dx9Device()->LinkShaderPair( (IDirect3DVertexShader9 *)hardwareVertexShader, (IDirect3DPixelShader9 *)hardwarePixelShader ) )
-					{
-						Warning( "Could not link OpenGL shaders: %s (%d, %d) : %s (%d, %d)\n", pVertexShaderName, nVertexShaderStaticIndex, nVertexShaderDynamicIndex, pPixelShaderName, nPixelShaderStaticIndex, nPixelShaderDynamicIndex );
-					}
-				}
-	#endif
+				V_snprintf( temp, sizeof(temp), "vs-file %s vs-index %d", pShaderName, staticIndex );
+				CreateVertexShader( pShaderName, staticIndex, temp );
 			}
 			else
 			{
-				Warning( "Invalid shader linkage: %s (%d, %d) : %s (%d, %d)\n", pVertexShaderName, nVertexShaderStaticIndex, nVertexShaderDynamicIndex, pPixelShaderName, nPixelShaderStaticIndex, nPixelShaderDynamicIndex );
+				V_snprintf( temp, sizeof(temp), "ps-file %s ps-index %d", pShaderName, staticIndex );
+				CreatePixelShader( pShaderName, staticIndex, temp );
 			}
 		}
-
-		pProgramCache->deleteThis();
-
-		float elapsed = ( float )( Sys_FloatTime() - st ) * 1000.0;
-		DevMsg( "WarmShaderCache took %.3f msec\n", elapsed );
 	}
+
+	pShaderCache->deleteThis();
+
+
+	//
+	// Next, we warm PROGRAMS (which are pairs of shaders)  =================
+	//
+
+	KeyValues *pProgramCache = new KeyValues( "programcache" );
+	pProgramCache->LoadFromFile( g_pFullFileSystem, PROGRAM_CACHE_FILE, "MOD" );
+
+	if ( !pProgramCache )
+	{
+		Warning( "Could not find program cache file!\n" );
+		return;
+	}
+
+	// Run through each program in the cache
+	FOR_EACH_SUBKEY( pProgramCache, pProgramKey )
+	{
+		KeyValues *pValue = pProgramKey->GetFirstValue();
+		const char *pVertexShaderName = pValue->GetString();
+		pValue = pValue->GetNextValue();
+		const char *pPixelShaderName = pValue->GetString();
+		pValue = pValue->GetNextValue();
+		int nVertexShaderStaticIndex = pValue->GetInt();
+		pValue = pValue->GetNextValue();
+		int nPixelShaderStaticIndex = pValue->GetInt();
+		pValue = pValue->GetNextValue();
+		int nVertexShaderDynamicIndex = pValue->GetInt();
+		pValue = pValue->GetNextValue();
+		int nPixelShaderDynamicIndex = pValue->GetInt();
+
+		ShaderLookup_t vshLookup;
+		vshLookup.m_Name = m_ShaderSymbolTable.AddString( pVertexShaderName ); // TODO: use String() here and catch this odd case
+		vshLookup.m_nStaticIndex = nVertexShaderStaticIndex;
+		VertexShader_t vertexShader = m_VertexShaderDict.Find( vshLookup );
+
+		ShaderLookup_t pshLookup;
+		pshLookup.m_Name = m_ShaderSymbolTable.AddString( pPixelShaderName );
+		pshLookup.m_nStaticIndex = nPixelShaderStaticIndex;
+		PixelShader_t pixelShader = m_PixelShaderDict.Find( pshLookup );
+
+		// If we found both shaders, do the link!
+		if ( ( vertexShader != m_VertexShaderDict.InvalidIndex() ) && ( pixelShader != m_PixelShaderDict.InvalidIndex() ) )
+		{
+#ifdef DX_TO_GL_ABSTRACTION
+			//HardwareShader_t hardwareVertexShader = vshLookup.m_ShaderStaticCombos.m_pHardwareShaders[nVertexShaderDynamicIndex];
+			//HardwareShader_t hardwarePixelShader = pshLookup.m_ShaderStaticCombos.m_pHardwareShaders[nPixelShaderDynamicIndex];
+
+			HardwareShader_t hardwareVertexShader = m_VertexShaderDict[vertexShader].m_ShaderStaticCombos.m_pHardwareShaders[nVertexShaderDynamicIndex];
+			HardwareShader_t hardwarePixelShader = m_PixelShaderDict[pixelShader].m_ShaderStaticCombos.m_pHardwareShaders[nPixelShaderDynamicIndex];
+
+			if ( ( hardwareVertexShader != INVALID_HARDWARE_SHADER ) && ( hardwarePixelShader != INVALID_HARDWARE_SHADER ) )
+			{
+				if ( S_OK != Dx9Device()->LinkShaderPair( (IDirect3DVertexShader9 *)hardwareVertexShader, (IDirect3DPixelShader9 *)hardwarePixelShader ) )
+				{
+					Warning( "Could not link OpenGL shaders: %s (%d, %d) : %s (%d, %d)\n", pVertexShaderName, nVertexShaderStaticIndex, nVertexShaderDynamicIndex, pPixelShaderName, nPixelShaderStaticIndex, nPixelShaderDynamicIndex );
+				}
+			}
+#endif
+		}
+		else
+		{
+			Warning( "Invalid shader linkage: %s (%d, %d) : %s (%d, %d)\n", pVertexShaderName, nVertexShaderStaticIndex, nVertexShaderDynamicIndex, pPixelShaderName, nPixelShaderStaticIndex, nPixelShaderDynamicIndex );
+		}
+	}
+
+	pProgramCache->deleteThis();
+
+	float elapsed = ( float )( Sys_FloatTime() - st ) * 1000.0;
+	DevMsg( "WarmShaderCache took %.3f msec\n", elapsed );
+}
 
 #endif
 //----------------------------------------------------------------------------------old code
 
-#ifdef DX_TO_GL_ABSTRACTION
-// if shaders are changed in a way that requires the client-side cache to be invalidated,
-// increment this string - such changes include combo changes (skips, adding combos)
-const char *k_pszShaderCacheRootKey = "glshadercachev002";
-#endif
+
+//-----------------------------------------------------------------------------
+// Purpose: compare two KeyValues by name
+//-----------------------------------------------------------------------------
+typedef KeyValues* PKEYVALUES;
+int __cdecl KeyValueNameCompare( const PKEYVALUES *pLeft, const PKEYVALUES *pRight )
+{
+	// Compare vertex shader name
+
+	const char *pLeftString = (*pLeft)->GetString( "vs" );
+	const char *pRightString = (*pRight)->GetString( "vs" );
+
+	int nVSCompare = Q_stricmp( pLeftString, pRightString );
+	if ( nVSCompare > 0 )
+		return 1;
+	else if ( nVSCompare < 0 )
+		return -1;
+
+	// Compare pixel shader name
+	pLeftString = (*pLeft)->GetString( "ps" );
+	pRightString = (*pRight)->GetString( "ps" );
+
+	int nPSCompare = Q_stricmp( pLeftString, pRightString );
+	if ( nPSCompare > 0 )
+		return 1;
+	else if ( nPSCompare < 0 )
+		return -1;
+
+	// Compare vs static index
+	int nLeft  = (*pLeft)->GetInt( "vs_static" );
+	int nRight = (*pRight)->GetInt( "vs_static" );
+	if ( nLeft > nRight )
+		return 1;
+	else if ( nRight > nLeft )
+		return -1;
+
+	// Compare ps static index
+	nLeft  = (*pLeft)->GetInt( "ps_static" );
+	nRight = (*pRight)->GetInt( "ps_static" );
+	if ( nLeft > nRight )
+		return 1;
+	else if ( nRight > nLeft )
+		return -1;
+
+	// Compare vs dynamic index
+	nLeft  = (*pLeft)->GetInt( "vs_dynamic" );
+	nRight = (*pRight)->GetInt( "vs_dynamic" );
+	if ( nLeft > nRight )
+		return 1;
+	else if ( nRight > nLeft )
+		return -1;
+
+	// Compare ps dynamic index
+	nLeft  = (*pLeft)->GetInt( "ps_dynamic" );
+	nRight = (*pRight)->GetInt( "ps_dynamic" );
+	if ( nLeft > nRight )
+		return 1;
+	else if ( nRight > nLeft )
+		return -1;
+
+	return 0; // exactly equal...this should never happen
+}
+
 
 void	CShaderManager::SaveShaderCache( char *cacheName )
 {
 #ifdef DX_TO_GL_ABSTRACTION	// must ifdef, it uses calls which don't exist in the real DX9 interface
 
-	KeyValues *pProgramCache = new KeyValues( k_pszShaderCacheRootKey );
+	KeyValues *pProgramCache = new KeyValues( "glshadercache" );
 
 	if ( !pProgramCache )
 	{
@@ -2943,12 +3646,12 @@ void	CShaderManager::SaveShaderCache( char *cacheName )
 	{
 		Dx9Device()->QueryShaderPair( i, &info );
 		
-		if (info.m_status==1)
+		if ( info.m_status == 1 )
 		{
 			// found one
 			// extract values of interest which represent a pair of shaders
 			
-			if (info.m_vsName[0] && info.m_psName[0] && (info.m_vsDynamicIndex > -1) && (info.m_psDynamicIndex > -1) )
+			if ( info.m_vsName[0] && info.m_psName[0] && (info.m_vsDynamicIndex > -1) && (info.m_psDynamicIndex > -1) )
 			{
 				// make up a key - this thing is really a list of tuples, so need not be keyed by anything particular
 				KeyValues *pProgramKey = pProgramCache->CreateNewKey();
@@ -2966,40 +3669,54 @@ void	CShaderManager::SaveShaderCache( char *cacheName )
 		}
 		i++;
 	} while( info.m_status >= 0 );
+
+
+	// Let's sort these so that the shader cache files are more diff-able
+	CUtlVector<KeyValues *> allSubKeys;
+
+	FOR_EACH_SUBKEY( pProgramCache, pvSubKey )
+	{
+		allSubKeys.AddToTail( pvSubKey );
+	}
+
+	KeyValues *pProgramCacheToDisk = new KeyValues( "glshadercache" );
+
+	allSubKeys.Sort( KeyValueNameCompare );
+
+	FOR_EACH_VEC( allSubKeys, i )
+	{
+		KeyValues *pNewChild = allSubKeys[i]->MakeCopy();
+		char pNewChildName[8];
+		V_snprintf( pNewChildName, sizeof( pNewChildName ), "%d", i );
+		pNewChild->SetName( pNewChildName );
+		pProgramCacheToDisk->AddSubKey( pNewChild );
+	}
 	
-	pProgramCache->SaveToFile( g_pFullFileSystem, cacheName, "MOD" );
+	pProgramCacheToDisk->SaveToFile( g_pFullFileSystem, cacheName, "MOD" );
+
+	pProgramCacheToDisk->deleteThis();
 	pProgramCache->deleteThis();
 	
 	// done! whew
 #endif
+
 }
 
 bool	CShaderManager::LoadShaderCache( char *cacheName )
 {
 #ifdef DX_TO_GL_ABSTRACTION
-	KeyValues *pProgramCache = new KeyValues( "" );
+	KeyValues *pProgramCache = new KeyValues( "glshadercache" );
 	bool found = pProgramCache->LoadFromFile( g_pFullFileSystem, cacheName, "MOD" );
 
-	if ( !found ) 
+	if ( !found )
 	{
 		Warning( "Could not load program cache file %s\n", cacheName );
 		return false;
 	}
 
-	    if ( Q_stricmp( pProgramCache->GetName(), k_pszShaderCacheRootKey ) ) 
-	    {
-			Warning( "Ignoring out-of-date shader cache (%s) with root key %s\n", cacheName, pProgramCache->GetName() );
-	        return false;
-	    }
-    	
-	int nTotalLinkedShaders = 0;
-	int nTotalKeyValues = 0;
-
 	// walk the table..
 	FOR_EACH_SUBKEY( pProgramCache, pProgramKey )
 	{
-		nTotalKeyValues++;
-
 		// extract values decribing the specific active pair
 		// then see if either stage needs a compilation done
 		// then proceed to link
@@ -3060,7 +3777,7 @@ bool	CShaderManager::LoadShaderCache( char *cacheName )
 		if( pixelShader == m_PixelShaderDict.InvalidIndex())
 		{
 			char	temp[1024];
-			
+				
 			V_snprintf( temp, sizeof(temp), "ps-file %s ps-index %d", pPixelShaderName, nPixelShaderStaticIndex );
 			CreatePixelShader( pPixelShaderName, nPixelShaderStaticIndex, temp );
 			
@@ -3087,10 +3804,6 @@ bool	CShaderManager::LoadShaderCache( char *cacheName )
 						{
 							Warning( "Could not link OpenGL shaders: %s (%d, %d) : %s (%d, %d)\n", pVertexShaderName, nVertexShaderStaticIndex, nVertexShaderDynamicIndex, pPixelShaderName, nPixelShaderStaticIndex, nPixelShaderDynamicIndex );
 						}
-						else
-						{
-							nTotalLinkedShaders++;
-						}
 					}
 				}
 				else
@@ -3108,11 +3821,8 @@ bool	CShaderManager::LoadShaderCache( char *cacheName )
 			Warning( "Invalid shader linkage: %s (%d, %d) : %s (%d, %d)\n", pVertexShaderName, nVertexShaderStaticIndex, nVertexShaderDynamicIndex, pPixelShaderName, nPixelShaderStaticIndex, nPixelShaderDynamicIndex );
 		}
 	}
-
-	Msg( "Loaded program cache file \"%s\", total keyvalues: %i, total successfully linked: %i\n", cacheName, nTotalKeyValues, nTotalLinkedShaders );
-
+	pProgramCache->deleteThis();
 	return true;
-
 #else
 	return false;	// have to return a value on Windows build to appease compiler
 #endif
@@ -3131,13 +3841,6 @@ VertexShader_t CShaderManager::CreateVertexShader( const char *pFileName, int nS
 	{
 		return INVALID_SHADER;
 	}
-
-	#if 0 //old
-		if ( mat_cacheshaders.GetBool() )
-		{
-			WriteToShaderCache( pFileName, nStaticVshIndex );
-		}
-	#endif
 	
 	VertexShader_t shader;
 	ShaderLookup_t lookup;
@@ -3169,13 +3872,6 @@ PixelShader_t CShaderManager::CreatePixelShader( const char *pFileName, int nSta
 	{
 		return INVALID_SHADER;
 	}
-
-	#if 0 //old
-		if ( mat_cacheshaders.GetBool() )
-		{
-			WriteToShaderCache( pFileName, nStaticPshIndex );
-		}
-	#endif
 	
 	PixelShader_t shader;
 	ShaderLookup_t lookup;
@@ -3272,21 +3968,19 @@ void* CShaderManager::GetCurrentPixelShader()
 //-----------------------------------------------------------------------------
 // The low-level dx call to set the vertex shader state
 //-----------------------------------------------------------------------------
-void CShaderManager::SetVertexShaderState( HardwareShader_t shader, DataCacheHandle_t hCachedShader )
+void CShaderManager::SetVertexShaderState_Internal( HardwareShader_t shader, DataCacheHandle_t hCachedShader )
 {
-	if ( m_HardwareVertexShader != shader )
-	{
-		RECORD_COMMAND( DX8_SET_VERTEX_SHADER, 1 );
-		RECORD_INT( ( int )shader ); // hack hack hack
+	RECORD_COMMAND( DX8_SET_VERTEX_SHADER, 1 );
+	RECORD_INT( ( int )shader ); // hack hack hack
 
-		Dx9Device()->SetVertexShader( (IDirect3DVertexShader9*)shader );
-		m_HardwareVertexShader = shader;
-	}
+	VPROF_INCREMENT_GROUP_COUNTER( "vertex shader change", COUNTER_GROUP_DEFAULT, 1 );
+	Dx9Device()->SetVertexShader( (IDirect3DVertexShader9*)shader );
+	m_HardwareVertexShader = shader;
 }
 
 void CShaderManager::BindVertexShader( VertexShaderHandle_t hVertexShader )
 {
-	HardwareShader_t hHardwareShader = m_RawVertexShaderDict[ (VertexShaderIndex_t)(uintp)hVertexShader] ;
+	HardwareShader_t hHardwareShader = m_RawVertexShaderDict[ (VertexShaderIndex_t)hVertexShader] ;
 	SetVertexShaderState( hHardwareShader );
 }
 
@@ -3315,6 +4009,9 @@ void CShaderManager::SetVertexShader( VertexShader_t shader )
 //		vshLookup.m_nStaticIndex, m_nVertexShaderIndex );
 
 #ifdef DYNAMIC_SHADER_COMPILE
+	// *** IMPORTANT ***
+	// If enabling DYNAMIC_SHADER_COMPILE causes a crash here in a Release PC build, make sure you add the compiler switch /FC to the .vpc file.
+	// The crash occurs because __FILE__ macros return different values in Release vs Debug unless /FC is enabled, and so the shader path cannot be found without it.
 	HardwareShader_t &dxshader = m_VertexShaderDict[shader].m_ShaderStaticCombos.m_pHardwareShaders[vshIndex];
 	if ( dxshader == INVALID_HARDWARE_SHADER )
 	{
@@ -3328,11 +4025,7 @@ void CShaderManager::SetVertexShader( VertexShader_t shader )
 			while( dxshader == INVALID_HARDWARE_SHADER )
 			{
 				Warning( "A dynamically compiled vertex shader has failed to build. Pausing for 5 seconds and attempting rebuild.\n" );
-#ifdef _WIN32
 				Sleep( 5000 );
-#elif POSIX
-				usleep( 5000 );
-#endif
 				dxshader = CompileShader( m_ShaderSymbolTable.String( vshLookup.m_Name ), vshLookup.m_nStaticIndex, vshIndex, true );
 			}
 		}
@@ -3347,7 +4040,6 @@ void CShaderManager::SetVertexShader( VertexShader_t shader )
 	vshDebugIndex = (vshDebugIndex + 1) % MAX_SHADER_HISTORY;
 	Q_strncpy( vshDebugName[vshDebugIndex], m_ShaderSymbolTable.String( vshLookup.m_Name ), sizeof( vshDebugName[0] ) );
 #endif
-	Assert( vshIndex < vshLookup.m_ShaderStaticCombos.m_nCount );
 	HardwareShader_t dxshader = vshLookup.m_ShaderStaticCombos.m_pHardwareShaders[vshIndex];
 #endif
 
@@ -3372,9 +4064,20 @@ void CShaderManager::SetVertexShader( VertexShader_t shader )
 	Assert( dxshader );
 
 #ifndef DYNAMIC_SHADER_COMPILE
-	if( !dxshader )
+	if ( !dxshader )
 	{
-		Error( "!!!!!Using invalid shader combo!!!!!  Consult a programmer and tell them to build debug materialsystem.dll and stdshader*.dll.  Run with \"mat_bufferprimitives 0\" and look for CMaterial in the call stack and see what m_pDebugName is.  You are likely using a shader combo that has been skipped.\n" );
+		static bool s_bFirst = true;
+		if ( s_bFirst )
+		{
+			s_bFirst = false;
+
+			Warning( "*************************************************\n" );
+			Warning( "!!!!!Using invalid shader combo!!!!!  Consult a programmer and tell them to build debug materialsystem.dll and stdshader*.dll.  Run with \"mat_bufferprimitives 0\" and look for CMaterial in the call stack and see what m_pDebugName is.  You are likely using a shader combo that has been skipped.\n" );
+			Warning( "Shader: %s static: %d dynamic: %d\n", m_ShaderSymbolTable.String( vshLookup.m_Name ), vshLookup.m_nStaticIndex, m_nVertexShaderIndex );
+			BitchAboutSkippedCombo( m_ShaderSymbolTable.String( vshLookup.m_Name ), vshLookup.m_nStaticIndex, m_nVertexShaderIndex );
+			Warning( "*************************************************\n" );
+			Assert( 0 );
+		}
 	}
 #endif
 
@@ -3384,18 +4087,16 @@ void CShaderManager::SetVertexShader( VertexShader_t shader )
 //-----------------------------------------------------------------------------
 // The low-level dx call to set the pixel shader state
 //-----------------------------------------------------------------------------
-void CShaderManager::SetPixelShaderState( HardwareShader_t shader, DataCacheHandle_t hCachedShader )
+void CShaderManager::SetPixelShaderState_Internal( HardwareShader_t shader, DataCacheHandle_t hCachedShader )
 {
-	if ( m_HardwarePixelShader != shader )
-	{		
-		Dx9Device()->SetPixelShader( (IDirect3DPixelShader*)shader );		
-		m_HardwarePixelShader = shader;
-	}
+	VPROF_INCREMENT_GROUP_COUNTER( "pixel shader change", COUNTER_GROUP_DEFAULT, 1 );
+	Dx9Device()->SetPixelShader( (IDirect3DPixelShader*)shader );		
+	m_HardwarePixelShader = shader;
 }
 
 void CShaderManager::BindPixelShader( PixelShaderHandle_t hPixelShader )
 {
-	HardwareShader_t hHardwareShader = m_RawPixelShaderDict[ (PixelShaderIndex_t)(uintp)hPixelShader ];
+	HardwareShader_t hHardwareShader = m_RawPixelShaderDict[ (PixelShaderIndex_t)hPixelShader ];
 	SetPixelShaderState( hHardwareShader );
 }
 
@@ -3414,9 +4115,18 @@ void CShaderManager::SetPixelShader( PixelShader_t shader )
 	int pshIndex = m_nPixelShaderIndex;
 	Assert( pshIndex >= 0 );
 	ShaderLookup_t &pshLookup = m_PixelShaderDict[shader];
-//	Warning( "psh: %s static: %d dynamic: %d\n", m_ShaderSymbolTable.String( pshLookup.m_Name ),
-//		pshLookup.m_nStaticIndex, m_nPixelShaderIndex );
 
+	// Check to see if we're out of range
+	if ( pshIndex > pshLookup.m_ShaderStaticCombos.m_nCount )
+	{
+		SetPixelShaderState( 0 );
+		Warning( "***** Invalid pixel shader index (out of range)." );
+		Assert( 0 );
+		return;
+	}
+	
+//	Warning( "psh: %s static: %d dynamic: %d\n", m_ShaderSymbolTable.String( lookup.m_Name ),
+//		lookup.m_nStaticIndex, m_nPixelShaderIndex );
 #ifdef DYNAMIC_SHADER_COMPILE
 	HardwareShader_t &dxshader = m_PixelShaderDict[shader].m_ShaderStaticCombos.m_pHardwareShaders[pshIndex];
 	if ( dxshader == INVALID_HARDWARE_SHADER )
@@ -3431,11 +4141,7 @@ void CShaderManager::SetPixelShader( PixelShader_t shader )
 			while( dxshader == INVALID_HARDWARE_SHADER )
 			{
 				Warning( "A dynamically compiled pixel shader has failed to build. Pausing for 5 seconds and attempting rebuild.\n" );
-#ifdef _WIN32
 				Sleep( 5000 );
-#elif POSIX
-				usleep( 5000 );
-#endif
 				dxshader = CompileShader( m_ShaderSymbolTable.String( pshLookup.m_Name ), pshLookup.m_nStaticIndex, pshIndex, false );
 			}
 		}
@@ -3444,12 +4150,13 @@ void CShaderManager::SetPixelShader( PixelShader_t shader )
 	if ( pshLookup.m_Flags & SHADER_FAILED_LOAD )
 	{
 		Assert( 0 );
+		Warning( "***** Trying to set a pixel shader that failed loading!\n" );
 		return;
 	}
-#ifdef _DEBUG
-	pshDebugIndex = (pshDebugIndex + 1) % MAX_SHADER_HISTORY;
-	Q_strncpy( pshDebugName[pshDebugIndex], m_ShaderSymbolTable.String( pshLookup.m_Name ), sizeof( pshDebugName[0] ) );
-#endif
+	#ifdef _DEBUG
+		pshDebugIndex = (pshDebugIndex + 1) % MAX_SHADER_HISTORY;
+		Q_strncpy( pshDebugName[pshDebugIndex], m_ShaderSymbolTable.String( pshLookup.m_Name ), sizeof( pshDebugName[0] ) );
+	#endif
 	HardwareShader_t dxshader = pshLookup.m_ShaderStaticCombos.m_pHardwareShaders[pshIndex];
 #endif
 
@@ -3473,6 +4180,22 @@ void CShaderManager::SetPixelShader( PixelShader_t shader )
 	}
 
 	AssertMsg( dxshader != INVALID_HARDWARE_SHADER, "Failed to set pixel shader." );
+	if ( dxshader == INVALID_HARDWARE_SHADER )
+	{
+		static bool s_bFirst = true;
+		if ( s_bFirst )
+		{
+			s_bFirst = false;
+
+			Warning( "*************************************************\n" );
+			Warning( "!!!!!Using invalid pixel shader combo!!!!!  Consult a programmer and tell them to build debug materialsystem.dll and stdshader*.dll.  Run with \"mat_bufferprimitives 0\" and look for CMaterial in the call stack and see what m_pDebugName is.  You are likely using a shader combo that has been skipped.\n" );
+			Warning( "Shader: %s static: %d dynamic: %d\n", m_ShaderSymbolTable.String( pshLookup.m_Name ), pshLookup.m_nStaticIndex, m_nPixelShaderIndex );
+			BitchAboutSkippedCombo( m_ShaderSymbolTable.String( pshLookup.m_Name ), pshLookup.m_nStaticIndex, m_nPixelShaderIndex );
+			Warning( "*************************************************\n" );
+			Assert( 0 );
+		}
+	}
+
 	SetPixelShaderState( dxshader );
 }
 
@@ -3559,12 +4282,10 @@ void CShaderManager::DestroyPixelShader( PixelShader_t pixelShader )
 //-----------------------------------------------------------------------------
 void CShaderManager::DestroyAllShaders( void )
 {
-	// Remarking this out because it's conflicting with dxabstract's shutdown resource leak detection code (we leak thousands of shaders at shutdown with this in place). 
-	// I see no reason why we would want to do this in D3D9 but not GL?
-//#ifdef DX_TO_GL_ABSTRACTION
-//		return;
-//#endif
-	
+#ifdef DX_TO_GL_ABSTRACTION
+	return;
+#endif
+
 	for ( VertexShader_t vshIndex = m_VertexShaderDict.Head(); 
 		 vshIndex != m_VertexShaderDict.InvalidIndex(); )
 	{
@@ -3594,11 +4315,12 @@ void CShaderManager::SpewVertexAndPixelShaders( void )
 {
 	// only spew a populated shader file cache
 	Msg( "\nShader File Cache:\n" );
-	for ( intp cacheIndex = m_ShaderFileCache.Head();
+	for ( int cacheIndex = m_ShaderFileCache.Head(); 
 		 cacheIndex != m_ShaderFileCache.InvalidIndex();
 		 cacheIndex = m_ShaderFileCache.Next( cacheIndex ) )
 	{
-		ShaderFileCache_t *pCache = &m_ShaderFileCache[cacheIndex];
+		ShaderFileCache_t *pCache;
+		pCache = &m_ShaderFileCache[cacheIndex];
 		Msg( "Total Combos:%9d Static:%9d Dynamic:%7d SeekTable:%7d Ver:%d '%s'\n", 
 			pCache->m_Header.m_nTotalCombos, 
 			pCache->m_Header.m_nTotalCombos/pCache->m_Header.m_nDynamicCombos,
@@ -3612,16 +4334,17 @@ void CShaderManager::SpewVertexAndPixelShaders( void )
 	// spew vertex shader dictionary
 	int totalVertexShaders = 0;
 	int totalVertexShaderSets = 0;
+	const char *pName;
 	for ( VertexShader_t vshIndex = m_VertexShaderDict.Head(); 
 		 vshIndex != m_VertexShaderDict.InvalidIndex();
 		 vshIndex = m_VertexShaderDict.Next( vshIndex ) )
 	{
 		const ShaderLookup_t &lookup = m_VertexShaderDict[vshIndex];
-		const char *pName = m_ShaderSymbolTable.String( lookup.m_Name );
+		pName = m_ShaderSymbolTable.String( lookup.m_Name );
 		Msg( "vsh 0x%8.8x: static combo:%9d dynamic combos:%6d refcount:%4d \"%s\"\n", vshIndex,
-			( int )lookup.m_nStaticIndex, ( int )lookup.m_ShaderStaticCombos.m_nCount,
+			( int )lookup.m_nStaticIndex, ( int )lookup.m_ShaderStaticCombos.m_nNumDynamicCombosAfterSkips,
 			lookup.m_nRefCount, pName );
-		totalVertexShaders += lookup.m_ShaderStaticCombos.m_nCount;
+		totalVertexShaders += lookup.m_ShaderStaticCombos.m_nNumDynamicCombosAfterSkips;
 		totalVertexShaderSets++;
 	}
 
@@ -3633,11 +4356,11 @@ void CShaderManager::SpewVertexAndPixelShaders( void )
 		 pshIndex = m_PixelShaderDict.Next( pshIndex ) )
 	{
 		const ShaderLookup_t &lookup = m_PixelShaderDict[pshIndex];
-		const char *pName = m_ShaderSymbolTable.String( lookup.m_Name );
+		pName = m_ShaderSymbolTable.String( lookup.m_Name );
 		Msg( "psh 0x%8.8x: static combo:%9d dynamic combos:%6d refcount:%4d \"%s\"\n", pshIndex,
-			( int )lookup.m_nStaticIndex, ( int )lookup.m_ShaderStaticCombos.m_nCount,
+			( int )lookup.m_nStaticIndex, ( int )lookup.m_ShaderStaticCombos.m_nNumDynamicCombosAfterSkips,
 			lookup.m_nRefCount, pName );
-		totalPixelShaders += lookup.m_ShaderStaticCombos.m_nCount;
+		totalPixelShaders += lookup.m_ShaderStaticCombos.m_nNumDynamicCombosAfterSkips;
 		totalPixelShaderSets++;
 	}
 
@@ -3678,15 +4401,27 @@ const char *CShaderManager::GetActivePixelShaderName()
 #endif
 }
 
-#ifdef DYNAMIC_SHADER_COMPILE
 void CShaderManager::FlushShaders( void )
 {
+#ifdef DYNAMIC_SHADER_COMPILE
 	for( VertexShader_t shader = m_VertexShaderDict.Head(); 
 	     shader != m_VertexShaderDict.InvalidIndex(); 
 		 shader = m_VertexShaderDict.Next( shader ) )
 	{
 		int i;
 		ShaderStaticCombos_t &combos = m_VertexShaderDict[shader].m_ShaderStaticCombos;
+		if( m_VertexShaderDict[shader].m_Flags & SHADER_IS_ASM )
+		{
+			// don't nuke non-HLSL shaders since we don't dynamically compile them.
+			continue;
+		}
+		uint32 sourceCRC;
+		if ( DoesShaderCRCMatchSourceCode( m_ShaderSymbolTable.String( m_VertexShaderDict[shader].m_Name ), m_VertexShaderDict[shader].m_nVcsCrc32, sourceCRC ) )
+		{
+			continue;
+		}
+		m_VertexShaderDict[shader].m_nVcsCrc32 = sourceCRC;
+
 		for( i = 0; i < combos.m_nCount; i++ )
 		{
 			if( combos.m_pHardwareShaders[i] != INVALID_HARDWARE_SHADER )
@@ -3707,6 +4442,19 @@ void CShaderManager::FlushShaders( void )
 	{
 		int i;
 		ShaderStaticCombos_t &combos = m_PixelShaderDict[shader].m_ShaderStaticCombos;
+		if( m_PixelShaderDict[shader].m_Flags & SHADER_IS_ASM )
+		{
+			// don't nuke non-HLSL shaders since we don't dynamically compile them.
+			continue;
+		}
+
+		uint32 sourceCRC;
+		if ( DoesShaderCRCMatchSourceCode( m_ShaderSymbolTable.String( m_PixelShaderDict[shader].m_Name ), m_PixelShaderDict[shader].m_nVcsCrc32, sourceCRC ) )
+		{
+			continue;
+		}
+		m_PixelShaderDict[shader].m_nVcsCrc32 = sourceCRC;
+
 		for( i = 0; i < combos.m_nCount; i++ )
 		{
 			if( combos.m_pHardwareShaders[i] != INVALID_HARDWARE_SHADER )
@@ -3723,15 +4471,13 @@ void CShaderManager::FlushShaders( void )
 
 	// invalidate the file cache
 	m_ShaderFileCache.Purge();
-}
 #endif
+}
 
 #ifdef DYNAMIC_SHADER_COMPILE
 static void MatFlushShaders( void )
 {
-#if defined( _X360 )
-	XBX_rSyncShaderCache();
-#endif
+	SyncShaderCache();
 	( ( CShaderManager * )ShaderManager() )->FlushShaders();
 }
 #endif
@@ -3750,37 +4496,37 @@ CON_COMMAND( mat_shadercount, "display count of all shaders and reset that count
 	s_NumPixelShadersCreated = 0;
 }
 
+void DestroyAllVertexAndPixelShaders( void )
+{
+	( ( CShaderManager * )ShaderManager() )->DestroyAllShaders();
+}
+
+void CShaderManager::AddShaderComboInformation( const ShaderComboSemantics_t *pSemantics )
+{
+	if ( !s_ShaderComboInfoByName.Defined( pSemantics->pShaderName ) )
+	{
+		s_ShaderComboInfoByName[pSemantics->pShaderName] = pSemantics;
+	}
+}
+
 #if defined( DX_TO_GL_ABSTRACTION )
 void	CShaderManager::DoStartupShaderPreloading()
 {
-#if ANDROID || IOS// Too slow
-	return;
-#endif
-
 	if (mat_autoload_glshaders.GetInt())
 	{
-		double flStartTime = Plat_FloatTime();
-
-		s_NumVertexShadersCreated = s_NumPixelShadersCreated = 0;
-
 		// try base file
-#ifdef OSX		
-		if ( !LoadShaderCache("glbaseshaders_osx.cfg") )		// factory cache
-#else
-		if ( !LoadShaderCache("glbaseshaders.cfg") )		// factory cache
-#endif
+		if ( !LoadShaderCache( "glbaseshaders.cfg" ) )		// factory cache
 		{
 			Warning( "Could not find base GL shader cache file\n" );
 		}
 
-		if ( !LoadShaderCache("glshaders.cfg") )			// user mutable cache
+		if ( !LoadShaderCache( "glshaders.cfg" ) )			// user mutable cache
 		{
 			Warning( "Could not find user GL shader cache file\n" );
 		}
-
-		double flEndTime = Plat_FloatTime();
-		Msg( "Precache: Took %d ms, Vertex %d, Pixel %d\n", ( int )( ( flEndTime - flStartTime ) * 1000.0 ), s_NumVertexShadersCreated, s_NumPixelShadersCreated );
 	}
 }
 #endif
+
+
 

@@ -80,6 +80,7 @@ class NET_Tick;
 class NET_StringCmd;
 class NET_SetConVar;
 class NET_SignonState;
+class NET_SplitScreenUser;
 
 
 class INetMessageHandler 
@@ -91,6 +92,7 @@ public:
 	PROCESS_NET_MESSAGE( StringCmd ) = 0;
 	PROCESS_NET_MESSAGE( SetConVar ) = 0;
 	PROCESS_NET_MESSAGE( SignonState ) = 0;
+	PROCESS_NET_MESSAGE( SplitScreenUser ) = 0;
 };
 
 class CLC_ClientInfo;
@@ -103,6 +105,9 @@ class CLC_FileCRCCheck;
 class CLC_FileMD5Check;
 class CLC_SaveReplay;
 class CLC_CmdKeyValues;
+class CLC_SplitPlayerConnect;
+class CLC_LoadingProgress;
+class CLC_SplitPlayerConnect;
 
 class IClientMessageHandler : public INetMessageHandler
 {
@@ -117,6 +122,8 @@ public:
 	PROCESS_CLC_MESSAGE( RespondCvarValue ) = 0;
 	PROCESS_CLC_MESSAGE( FileCRCCheck ) = 0;
 	PROCESS_CLC_MESSAGE( FileMD5Check ) = 0;
+	PROCESS_CLC_MESSAGE( SplitPlayerConnect ) = 0;
+	PROCESS_CLC_MESSAGE( LoadingProgress ) = 0;
 #if defined( REPLAY_ENABLED )
 	PROCESS_CLC_MESSAGE( SaveReplay ) = 0;
 #endif
@@ -148,6 +155,9 @@ class SVC_GameEventList;
 class SVC_GetCvarValue;
 class SVC_CmdKeyValues;
 class SVC_SetPauseTimed;
+class SVC_SplitScreen;
+class SVC_PaintmapData;
+
 
 class IServerMessageHandler : public INetMessageHandler
 {
@@ -182,6 +192,8 @@ public:
 	PROCESS_SVC_MESSAGE( GetCvarValue ) = 0;
 	PROCESS_SVC_MESSAGE( CmdKeyValues ) = 0;
 	PROCESS_SVC_MESSAGE( SetPauseTimed ) = 0;
+	PROCESS_SVC_MESSAGE( SplitScreen ) = 0;
+	PROCESS_SVC_MESSAGE( PaintmapData ) = 0;
 };
 
 class MM_Heartbeat;

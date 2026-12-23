@@ -18,6 +18,8 @@ enum ESourceApp
 	k_App_PORTAL,
 	k_App_HL2_EP2,
 	k_App_TF2,
+	k_App_L4D,
+	k_App_PORTAL2,
 	k_App_MAX
 };
 

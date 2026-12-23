@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: Implements all the functions exported by the GameUI dll
 //
@@ -6,12 +6,16 @@
 //===========================================================================//
 
 
+#include "cl_splitscreen.h"
 #include "client_pch.h"
 
 #include "tier0/platform.h"
 
 #ifdef IS_WINDOWS_PC
 #include "winlite.h"
+
+#elif OSX
+	#include <Carbon/Carbon.h>
 #endif
 #include "appframework/ilaunchermgr.h"
 #include <vgui_controls/Panel.h>
@@ -50,18 +54,18 @@
 #include "vgui_texturebudgetpanel.h"
 #include "vgui_budgetpanel.h"
 #include "ivideomode.h"
-#include "sourcevr/isourcevirtualreality.h"
 #include "cl_pluginhelpers.h"
 #include "cl_main.h" // CL_IsHL2Demo()
 #include "cl_steamauth.h"
+#include "inputsystem/iinputstacksystem.h"
 
 // interface to gameui dll
-#include <GameUI/IGameUI.h>
-#include <GameUI/IGameConsole.h>
+#include <gameui/igameui.h>
+#include <gameui/igameconsole.h>
 
 // interface to expose vgui root panels
 #include <ienginevgui.h>
-#include "VGuiMatSurface/IMatSystemSurface.h"
+#include "vguimatsurface/imatsystemsurface.h"
 
 #include "cl_texturelistpanel.h"
 #include "cl_demouipanel.h"
@@ -70,51 +74,55 @@
 
 // vgui2 interface
 // note that GameUI project uses ..\public\vgui and ..\public\vgui_controls, not ..\utils\vgui\include
-#include <vgui/VGUI.h>
-#include <vgui/Cursor.h>
-#include <KeyValues.h>
-#include <vgui/ILocalize.h>
-#include <vgui/IPanel.h>
-#include <vgui/IScheme.h>
-#include <vgui/IVGui.h>
-#include <vgui/ISystem.h>
-#include <vgui/ISurface.h>
-#include <vgui_controls/EditablePanel.h>
+#include <vgui/vgui.h>
+#include <vgui/cursor.h>
+#include <keyvalues.h>
+#include <vgui/ilocalize.h>
+#include <vgui/ipanel.h>
+#include <vgui/ischeme.h>
+#include <vgui/ivgui.h>
+#include <vgui/isystem.h>
+#include <vgui/isurface.h>
+#include <vgui_controls/editablepanel.h>
 
-#include <vgui_controls/MenuButton.h>
-#include <vgui_controls/Menu.h>
-#include <vgui_controls/PHandle.h>
+#include <vgui_controls/menubutton.h>
+#include <vgui_controls/menu.h>
+#include <vgui_controls/phandle.h>
 
-#include "IVguiModule.h"
+#include "ivguimodule.h"
 #include "vgui_baseui_interface.h"
-#include "vgui_DebugSystemPanel.h"
+#include "vgui_debugsystempanel.h"
 #include "toolframework/itoolframework.h"
-#include "filesystem/IQueuedLoader.h"
+#include "filesystem/iqueuedloader.h"
+#include "loadscreenupdate.h"
 
 #if defined( _X360 )
 #include "xbox/xbox_win32stubs.h"
 #endif
 
 #include "vgui_askconnectpanel.h"
-
-#if defined( REPLAY_ENABLED )
-#include "replay_internal.h"
-#endif
+#include "tier1/tokenset.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-#ifndef USE_SDL
-extern HWND *pmainwindow;
-#endif
+using namespace vgui;
 
 extern IVEngineClient *engineClient;
+extern HWND *pmainwindow;
 extern bool g_bTextMode;
 static int g_syncReportLevel = -1;
+
+static void VGui_PlaySound(const char *pFileName);
 
 void VGui_ActivateMouse();
 
 extern CreateInterfaceFn g_AppSystemFactory;
+
+#if !defined( NO_STEAM )
+static CSteamAPIContext s_SteamAPIContext;	
+CSteamAPIContext *steamapicontext = &s_SteamAPIContext;
+#endif //NO_STEAM
 
 // functions to reference GameUI and GameConsole functions, from GameUI.dll
 IGameUI *staticGameUIFuncs = NULL;
@@ -126,13 +134,50 @@ bool s_bWindowsInputEnabled = true;
 ConVar r_drawvgui( "r_drawvgui", "1", FCVAR_CHEAT, "Enable the rendering of vgui panels" );
 ConVar gameui_xbox( "gameui_xbox", "0", 0 );
 
-void Con_CreateConsolePanel( vgui::Panel *parent );
-void CL_CreateEntityReportPanel( vgui::Panel *parent );
+void Con_CreateConsolePanel( Panel *parent );
+void CL_CreateEntityReportPanel( Panel *parent );
 void ClearIOStates( void );
 
-// turn this on if you're tuning progress bars
-//#define ENABLE_LOADING_PROGRESS_PROFILING
+// Enabled for IHV demos
+void CreateWatermarkPanel( Panel *parent );
 
+// turn this on if you're tuning progress bars
+// #define ENABLE_LOADING_PROGRESS_PROFILING
+
+#define PT( x ) #x, x
+
+static tokenset_t< LevelLoadingProgress_e > g_ProgressTokens[]=
+{
+	{ PT( PROGRESS_DEFAULT ) },
+	{ PT( PROGRESS_NONE ) },
+	{ PT( PROGRESS_CHANGELEVEL ) },
+	{ PT( PROGRESS_SPAWNSERVER ) },
+	{ PT( PROGRESS_LOADWORLDMODEL ) },
+	{ PT( PROGRESS_CRCMAP ) },
+	{ PT( PROGRESS_CRCCLIENTDLL ) },
+	{ PT( PROGRESS_CREATENETWORKSTRINGTABLES ) },
+	{ PT( PROGRESS_PRECACHEWORLD ) },
+	{ PT( PROGRESS_CLEARWORLD ) },
+	{ PT( PROGRESS_LEVELINIT ) },
+	{ PT( PROGRESS_PRECACHE ) },
+	{ PT( PROGRESS_ACTIVATESERVER ) },
+	{ PT( PROGRESS_BEGINCONNECT ) },
+	{ PT( PROGRESS_SIGNONCHALLENGE ) },
+	{ PT( PROGRESS_SIGNONCONNECT ) },
+	{ PT( PROGRESS_SIGNONCONNECTED ) },
+	{ PT( PROGRESS_PROCESSSERVERINFO ) },
+	{ PT( PROGRESS_PROCESSSTRINGTABLE ) },
+	{ PT( PROGRESS_SIGNONNEW ) },
+	{ PT( PROGRESS_SENDCLIENTINFO ) },
+	{ PT( PROGRESS_SENDSIGNONDATA ) },
+	{ PT( PROGRESS_SIGNONSPAWN ) },
+	{ PT( PROGRESS_CREATEENTITIES ) },
+	{ PT( PROGRESS_FULLYCONNECTED ) },
+	{ PT( PROGRESS_PRECACHELIGHTING ) },
+	{ PT( PROGRESS_READYTOPLAY ) },
+	{ PT( PROGRESS_HIGHESTITEM ) },
+	{ NULL, PROGRESS_INVALID }
+};
 //-----------------------------------------------------------------------------
 // Purpose: Console command to hide the gameUI, most commonly called from gameUI.dll
 //-----------------------------------------------------------------------------
@@ -193,12 +238,21 @@ static ConCommand progress_enable("progress_enable", &BaseUI_ProgressEnabled_f )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-class CEnginePanel : public vgui::EditablePanel
+class CEnginePanel : public EditablePanel
 {
-	typedef vgui::EditablePanel BaseClass;
+	typedef EditablePanel BaseClass;
 public:
-	CEnginePanel( vgui::Panel *pParent, const char *pName ) : BaseClass( pParent, pName )
+	CEnginePanel( Panel *pParent, const char *pName ) : BaseClass( pParent, pName )
 	{
+		//m_bCanFocus = true;
+		SetMouseInputEnabled( true );
+		SetKeyBoardInputEnabled( true );
+	}
+
+	CEnginePanel( VPANEL parent, const char *pName ) : BaseClass( NULL, pName )
+	{
+		SetParent( parent );
+
 		//m_bCanFocus = true;
 		SetMouseInputEnabled( true );
 		SetKeyBoardInputEnabled( true );
@@ -210,34 +264,19 @@ public:
 		SetMouseInputEnabled( state );
 		SetKeyBoardInputEnabled( state );
 	}
-
-/*	virtual vgui::VPANEL IsWithinTraverse(int x, int y, bool traversePopups)
-	{
-		if ( !m_bCanFocus )
-			return NULL;
-
-		vgui::VPANEL retval = BaseClass::IsWithinTraverse( x, y, traversePopups );
-		if ( retval == GetVPanel() )
-			return NULL;
-		return retval;
-	}*/
-
-//private:
-//	bool		m_bCanFocus;
 };
-
 
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-class CStaticPanel : public vgui::Panel
+class CStaticPanel : public Panel
 {
-	typedef vgui::Panel BaseClass;
+	typedef Panel BaseClass;
 
 public:
-	CStaticPanel( vgui::Panel *pParent, const char *pName ) : vgui::Panel( pParent, pName )
+	CStaticPanel( Panel *pParent, const char *pName ) : Panel( pParent, pName )
 	{
-		SetCursor( vgui::dc_none );
+		SetCursor( dc_none );
 		SetKeyBoardInputEnabled( false );
 		SetMouseInputEnabled( false );
 	}
@@ -248,12 +287,12 @@ vgui::VPanelHandle g_DrawTreeSelectedPanel;
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-class CFocusOverlayPanel : public vgui::Panel
+class CFocusOverlayPanel : public Panel
 {
-	typedef vgui::Panel BaseClass;
+	typedef Panel BaseClass;
 
 public:
-	CFocusOverlayPanel( vgui::Panel *pParent, const char *pName );
+	CFocusOverlayPanel( Panel *pParent, const char *pName );
 
 	virtual void PostChildPaint( void );
 	static void GetColorForSlot( int slot, int& r, int& g, int& b )
@@ -265,7 +304,119 @@ public:
 
 	bool DrawTitleSafeOverlay( void );
 	bool DrawFocusPanelList( void );
+	bool DrawKeyFocusPanel( void );
 };
+
+//-----------------------------------------------------------------------------
+// Purpose: 
+//-----------------------------------------------------------------------------
+class CTransitionEffectPanel : public EditablePanel
+{
+	typedef EditablePanel BaseClass;
+
+public:
+	CTransitionEffectPanel( Panel *pParent, const char *pName ) : BaseClass( pParent, pName )
+	{
+		SetBounds( 0, 0, videomode->GetModeWidth(), videomode->GetModeHeight() );
+		SetPaintBorderEnabled( false );
+		SetPaintBackgroundEnabled( false );
+		SetPaintEnabled( true );
+		SetVisible( true );
+		SetCursor( dc_none );
+		SetMouseInputEnabled( false );
+		SetKeyBoardInputEnabled( true );
+	}
+
+	bool IsEffectEnabled()
+	{
+		return staticGameUIFuncs->IsTransitionEffectEnabled();
+	}
+};
+
+#if defined( PORTAL2_PUZZLEMAKER )
+//-----------------------------------------------------------------------------
+// Purpose: 
+//-----------------------------------------------------------------------------
+class CPuzzleMakerPanel : public EditablePanel
+{
+	typedef CPuzzleMakerPanel ThisClass;
+	typedef EditablePanel BaseClass;
+
+public:
+	CPuzzleMakerPanel( Panel *pParent, const char *pName )
+	 :	BaseClass( pParent, pName ),
+		m_hChild( 0 ),
+		m_bShowing( false )
+	{
+		SetMouseInputEnabled( true );
+		SetKeyBoardInputEnabled( true );
+		if ( SteamClient() )
+		{
+			SteamAPI_InitSafe();
+			s_SteamAPIContext.Init();
+			steamapicontext = &s_SteamAPIContext;
+		}
+	}
+
+	void OnChildAdded( VPANEL child )
+	{
+		Assert( !m_hChild );
+		if ( !m_hChild )
+			m_hChild = child;
+	}
+
+	void ShowPuzzleMaker( bool bShow )
+	{
+		if ( m_hChild )
+		{
+			if ( bShow )
+			{
+				// Send a message to the child to have them start transitioning in... we are instantly visible
+				ivgui()->PostMessage( m_hChild, new KeyValues( "Show", "show", 1 ), GetVPanel() );
+				SetVisible( true );
+				m_bShowing = true;
+
+				if ( g_pInputSystem->IsSteamControllerActive() )
+				{
+					g_pInputSystem->ActivateSteamControllerActionSetForSlot( STEAM_CONTROLLER_HANDLE_ALL_CONTROLLERS, GAME_ACTION_SET_PUZZLEMAKER );
+				}
+			}
+			else
+			{
+				// Send a message to the child to have them start transitioning out... we remain visible until the transition completes
+				ivgui()->PostMessage( m_hChild, new KeyValues( "Show", "show", 0 ), GetVPanel() );
+				m_bShowing = false;
+				if ( g_pInputSystem->IsSteamControllerActive() )
+				{
+					g_pInputSystem->ActivateSteamControllerActionSetForSlot( STEAM_CONTROLLER_HANDLE_ALL_CONTROLLERS, GAME_ACTION_SET_FPSCONTROLS );
+				}
+			}
+		}
+	}
+
+	MESSAGE_FUNC( OnEndTransitionOut, "EndTransitionOut" )
+	{
+		// The child frame has completed its 'transition out' animation, so turn the frame off
+		// [ NOTE: we check m_bShowing because the 'Show 1' message may not reach the child panel until the frame after its next OnThink... ]
+		Assert( IsVisible() );
+		if ( !m_bShowing )
+			SetVisible( false );
+	}
+
+	void OnGameUIHidden( void )
+	{
+		if ( IsVisible() && m_bShowing )
+		{
+			// Prevent the GameUI unpausing the game when it closes, if the puzzlemaker is still showing:
+			engineClient->ClientCmd_Unrestricted( "setpause nomsg" );
+		}
+	}
+
+private:
+	VPANEL m_hChild;
+	bool m_bShowing;
+};
+#endif // PORTAL2_PUZZLEMAKER
 
 //-----------------------------------------------------------------------------
 //
@@ -279,7 +430,7 @@ public:
 	~CEngineVGui();
 
 	// Methods of IEngineVGui
-	virtual vgui::VPANEL GetPanel( VGuiPanel_t type );
+	virtual VPANEL GetPanel( VGuiPanel_t type );
 
 	// Methods of IEngineVGuiInternal
 	virtual void Init();
@@ -310,7 +461,7 @@ public:
 	virtual void ClearConsole();
 
 	// level loading
-	virtual void OnLevelLoadingStarted();
+	virtual void OnLevelLoadingStarted( char const *levelName, bool bLocalServer );
 	virtual void OnLevelLoadingFinished();
 	virtual void NotifyOfServerConnect(const char *game, int IP, int connectionPort, int queryPort);
 	virtual void NotifyOfServerDisconnect();
@@ -338,6 +489,20 @@ public:
 		m_bNotAllowedToShowGameUI = bNotAllowedToShow;
 	}
 
+	virtual void HideLoadingPlaque( void )
+	{
+		if ( scr_drawloading )
+		{
+			OnLevelLoadingFinished();
+			S_OnLoadScreen( false );
+		}
+
+		S_PreventSound(false);//it is now safe to use audio again.
+
+		scr_disabled_for_loading = false;
+		scr_drawloading = false;
+	}
+
 	void SetGameDLLPanelsVisible( bool show )
 	{
 		if ( !staticGameDLLPanel )
@@ -348,33 +513,32 @@ public:
 		staticGameDLLPanel->SetVisible( show );
 	}
 
-	virtual void ShowNewGameDialog( int chapter = -1 ); // -1 means just keep the currently select chapter
+	// Allows the level loading progress to show map-specific info
+	virtual void SetProgressLevelName( const char *levelName );
 
-	// Xbox 360
-	virtual void SessionNotification( const int notification, const int param = 0 );
-	virtual void SystemNotification( const int notification );
-	virtual void ShowMessageDialog( const uint nType, vgui::Panel *pOwner = NULL );
-	virtual void UpdatePlayerInfo( uint64 nPlayerId, const char *pName, int nTeam, byte cVoiceState, int nPlayersNeeded, bool bHost );
-	virtual void SessionSearchResult( int searchIdx, void *pHostData, XSESSION_SEARCHRESULT *pResult, int ping );
-	virtual void OnCreditsFinished( void );
+	virtual void OnToolModeChanged( bool bGameMode );
+	virtual InputContextHandle_t GetGameUIInputContext() { return m_hGameUIInputContext; }
 
-	// Storage device validation:
-	//		returns true right away if storage device has been previously selected.
-	//		otherwise returns false and will set the variable pointed by pStorageDeviceValidated to 1
-	//				  once the storage device is selected by user.
-	virtual bool ValidateStorageDevice( int *pStorageDeviceValidated );
+	virtual void NeedConnectionProblemWaitScreen();
+	virtual void ShowPasswordUI( char const *pchCurrentPW );
 
 	void SetProgressBias( float bias );
-	void UpdateProgressBar( float progress );
+	void UpdateProgressBar( float progress, const char *pszDesc = NULL );
 
-	virtual void ConfirmQuit( void );
+	virtual bool IsPlayingFullScreenVideo();
+
+#if defined( PORTAL2_PUZZLEMAKER )
+	virtual void ShowPuzzleMaker( bool bShow );
+#endif // PORTAL2_PUZZLEMAKER
 
 private:
-	vgui::Panel *GetRootPanel( VGuiPanel_t type );
+	Panel *GetRootPanel( VGuiPanel_t type );
 	void SetEngineVisible( bool state );
 	void DrawMouseFocus( void );
-	void CreateVProfPanels( vgui::Panel *pParent );
+	void DrawKeyFocus( void );
+	void CreateVProfPanels( Panel *pParent );
 	void DestroyVProfPanels( );
+	void HideVProfPanels();
 
 	virtual void Simulate();
 
@@ -387,6 +551,8 @@ private:
 	bool IsCtrlKeyDown();
 
 	CON_COMMAND_MEMBER_F( CEngineVGui, "debugsystemui", ToggleDebugSystemUI, "Show/hide the debug system UI.", FCVAR_CHEAT );
+
+	void PreparePanel( Panel *panel, int nZPos, bool bVisible = true );
 
 private:
 	enum { MAX_NUM_FACTORIES = 5 };
@@ -403,12 +569,18 @@ private:
 	CEnginePanel *staticClientDLLPanel;
 	CEnginePanel *staticClientDLLToolsPanel;
 	CEnginePanel *staticGameUIPanel;
+	CEnginePanel *staticGameUIBackgroundPanel;
 	CEnginePanel *staticGameDLLPanel;
 
 	// Want engine tools to be on top of other engine panels
 	CEnginePanel *staticEngineToolsPanel;
 	CDebugSystemPanel *staticDebugSystemPanel;
+	CEnginePanel *staticSteamOverlayPanel;
 	CFocusOverlayPanel *staticFocusOverlayPanel;
+	CTransitionEffectPanel *staticTransitionPanel;
+#if defined( PORTAL2_PUZZLEMAKER )
+	CPuzzleMakerPanel *staticPuzzleMakerPanel;
+#endif // PORTAL2_PUZZLEMAKER
 
 #ifdef VPROF_ENABLED
 	CVProfPanel *m_pVProfPanel;
@@ -436,10 +608,14 @@ private:
 	bool					m_bNotAllowedToHideGameUI : 1;
 	bool					m_bNotAllowedToShowGameUI : 1;
 
-	vgui::IInputInternal *m_pInputInternal;
+	IInputInternal *m_pInputInternal;
 
 	// used to start the progress from an arbitrary position
 	float					m_ProgressBias;
+
+	InputContextHandle_t m_hGameUIInputContext;
+
+	IMaterial *m_pConstantColorMaterial;
 };
 
 
@@ -466,6 +642,7 @@ public:
 	{ 
 		// initialize to disabled state
 		m_SnappedProgress = -1;
+		m_flLastProgress = 0.0f;
 	}
 
 	void BeginProgress()
@@ -474,9 +651,13 @@ public:
 		m_SnappedProgress = 0;
 	}
 
-	void UpdateProgress( float progress )
+	void UpdateProgress( float progress, bool bForce )
 	{
-		if ( m_SnappedProgress == - 1 )
+		if ( !bForce )
+		{
+			m_flLastProgress = progress;
+		}
+		if ( m_SnappedProgress == - 1 && !bForce )
 		{
 			// not enabled
 			return;
@@ -484,8 +665,8 @@ public:
 
 		int snappedProgress = progress * 15;
 
-		// Need excessive updates on the 360 to keep the XBox slider inny bar active
-		if ( !IsX360() && ( snappedProgress <= m_SnappedProgress ) )
+		// Need excessive updates on the console to keep the XBox slider inny bar/XMB active
+		if ( !IsGameConsole() && ( snappedProgress <= m_SnappedProgress ) )
 		{
 			// prevent excessive updates
 			return;
@@ -493,7 +674,7 @@ public:
 		m_SnappedProgress = snappedProgress;
 
 		// up to reserved
-		g_EngineVGuiImp.UpdateProgressBar( PROGRESS_RESERVE * progress );
+		g_EngineVGuiImp.UpdateProgressBar( bForce ? 1.0f : ( PROGRESS_RESERVE * progress ) );
 	}
 
 	void EndProgress()
@@ -503,8 +684,14 @@ public:
 		m_SnappedProgress = -1;
 	}
 
+	void PauseNonInteractiveProgress( bool bPause )
+	{
+		PauseLoadingUpdates( bPause );
+	}
+
 private:
 	int m_SnappedProgress;
+	float m_flLastProgress;
 };
 static CLoaderProgress s_LoaderProgress;
 
@@ -519,13 +706,20 @@ CEngineVGui::CEngineVGui()
 	staticClientDLLPanel = NULL;
 	staticGameDLLPanel = NULL;
 	staticGameUIPanel = NULL;
+	staticGameUIBackgroundPanel = NULL;
 	staticEngineToolsPanel = NULL;
 	staticDebugSystemPanel = NULL;
+	staticSteamOverlayPanel = NULL;
 	staticFocusOverlayPanel = NULL;
+	staticTransitionPanel = NULL;
+#if defined( PORTAL2_PUZZLEMAKER )
+	staticPuzzleMakerPanel = NULL;
+#endif // PORTAL2_PUZZLEMAKER
 
+	m_hGameUIInputContext = INPUT_CONTEXT_HANDLE_INVALID;
 	m_hStaticGameUIModule = NULL;
 	m_GameUIFactory = NULL;
-
+	
 #ifdef VPROF_ENABLED
 	m_pVProfPanel = NULL;
 #endif
@@ -537,6 +731,7 @@ CEngineVGui::CEngineVGui()
 	m_bNotAllowedToShowGameUI = false;
 	m_pInputInternal = NULL;
 	m_ProgressBias = 0;
+	m_pConstantColorMaterial = NULL;
 }
 
 
@@ -553,8 +748,35 @@ CEngineVGui::~CEngineVGui()
 //-----------------------------------------------------------------------------
 bool CEngineVGui::SetVGUIDirectories()
 {
-	// Legacy, not supported anymore
+	// add vgui skins directory last
+#if defined(_WIN32)
+	if ( IsPC() )
+	{
+		char temp[ 512 ];
+		char skin[128];
+		skin[0] = 0;
+		Sys_GetRegKeyValue("Software\\Valve\\Steam", "Skin", skin, sizeof(skin), "");
+		if (strlen(skin) > 0)
+		{
+			sprintf( temp, "%s/platform/skins/%s", GetBaseDirectory(), skin );
+			g_pFileSystem->AddSearchPath( temp, "SKIN" );
+		}
+	}
+#endif
+
 	return true;
+}
+
+void CEngineVGui::PreparePanel( Panel *panel, int nZPos, bool bVisible /*= true*/ )
+{
+	panel->SetBounds( 0, 0, videomode->GetModeWidth(), videomode->GetModeHeight() );
+	panel->SetPaintBorderEnabled(false);
+	panel->SetPaintBackgroundEnabled(false);
+	panel->SetPaintEnabled(false);
+	panel->SetVisible(true);
+	panel->SetCursor( dc_none );
+	panel->SetVisible( bVisible );
+	panel->SetZPos( nZPos );
 }
 
 //-----------------------------------------------------------------------------
@@ -562,15 +784,27 @@ bool CEngineVGui::SetVGUIDirectories()
 //-----------------------------------------------------------------------------
 void CEngineVGui::Init()
 {
-	COM_TimestampedLog( "Loading gameui.dll" );
-
-	// load the GameUI dll
-	const char *szDllName = "GameUI";
-	m_hStaticGameUIModule = g_pFileSystem->LoadModule(szDllName, "EXECUTABLE_PATH", true); // LoadModule() does a GetLocalCopy() call
-	m_GameUIFactory = Sys_GetFactory(m_hStaticGameUIModule);
-	if ( !m_GameUIFactory )
+	const char *szDllName = "";
+	
+	if ( CommandLine()->FindParm( "-gameuidll" ) )
 	{
-		Error( "Could not load: %s\n", szDllName );
+		COM_TimestampedLog( "Loading gameui.dll" );
+
+		// load the GameUI dll
+		szDllName = "gameui";
+		m_hStaticGameUIModule = g_pFileSystem->LoadModule(szDllName, "GAMEBIN", true); // LoadModule() does a GetLocalCopy() call
+		m_GameUIFactory = Sys_GetFactory(m_hStaticGameUIModule);
+		if ( !m_GameUIFactory )
+		{
+			Error( "Could not load: %s\n", szDllName );
+		}
+	}
+	else
+	{
+		// Get the gameui interfaces from client.dll
+		extern CreateInterfaceFn g_ClientFactory;
+		m_GameUIFactory = g_ClientFactory;
+		szDllName = "client";
 	}
 	
 	// get the initialization func
@@ -613,7 +847,7 @@ void CEngineVGui::Init()
 		return;
 	}
 
-	if ( IsX360() || IsSteamDeck() )
+	if ( IsGameConsole() )
 	{
 		CCommand ccommand;
 		if ( CL_ShouldLoadBackgroundLevel( ccommand ) )
@@ -625,106 +859,95 @@ void CEngineVGui::Init()
 		}
 	}
 
-	COM_TimestampedLog( "vgui::ivgui()->Start()" );
+	COM_TimestampedLog( "ivgui()->Start()" );
 
 	// Start the App running
-	vgui::ivgui()->Start();
-	vgui::ivgui()->SetSleep(false);
+	ivgui()->Start();
+	ivgui()->SetSleep(false);
+
+	bool bTools = CommandLine()->CheckParm( "-tools" ) != NULL;
 
 	// setup base panel for the whole VGUI System
 	// The root panel for everything ( NULL parent makes it a child of the embedded panel )
 
 	// Ideal hierarchy:
 
-	COM_TimestampedLog( "Building Panels (staticPanel)" );
-
 	// Root -- staticPanel
-	//		staticBackgroundImagePanel (from gamui) zpos == 0
-	//      staticClientDLLPanel ( zpos == 25 )
-	//		staticClientDLLToolsPanel ( zpos == 28
-	//		staticGameDLLPanel ( zpos == 30 )
-	//		staticEngineToolsPanel ( zpos == 75 )
-	//		staticGameUIPanel ( GameUI stuff ) ( zpos == 100 )
-	//		staticDebugSystemPanel ( Engine debug stuff ) zpos == 125 )
+#if defined( TOOLFRAMEWORK_VGUI_REFACTOR )
 
+	//		staticGameUIBackgroundPanel ( loading image only ) (zpos 0)
+	//      staticClientDLLPanel ( zpos == 25 )
+	//		staticClientDLLPanelFullscreen ( zpos == 26 )
+	//		staticGameUIPanel ( GameUI stuff, zpos 40 )
+	//		staticClientDLLToolsPanel ( zpos == 28 )
+	//		staticGameDLLPanel ( zpos == 50 )  [ Tool Framework Root ]
+	//		staticEngineToolsPanel ( zpos == 75 )
+	//		staticDebugSystemPanel ( Engine debug stuff ) zpos == 125 )
+	//		staticSteamOverlayPanel (STEAM OVERLAY ON PS3) zpos = 140
+	//		staticFocusOverlayPanel (zpos == 150)
+#endif
+
+	COM_TimestampedLog( "Building Panels (staticPanel)" );
 	staticPanel = new CStaticPanel( NULL, "staticPanel" );	
-	staticPanel->SetBounds( 0, 0, videomode->GetModeUIWidth(), videomode->GetModeUIHeight() );
-	staticPanel->SetPaintBorderEnabled(false);
-	staticPanel->SetPaintBackgroundEnabled(false);
-	staticPanel->SetPaintEnabled(false);
-	staticPanel->SetVisible(true);
-	staticPanel->SetCursor( vgui::dc_none );
-	staticPanel->SetZPos(0);
-	staticPanel->SetVisible(true);
-	staticPanel->SetParent( vgui::surface()->GetEmbeddedPanel() );
+	staticPanel->SetParent( surface()->GetEmbeddedPanel() );
+	PreparePanel( staticPanel, 0 );
+
+	COM_TimestampedLog( "Building Panels (staticGameUIBackgroundPanel)" );
+	staticGameUIBackgroundPanel = new CEnginePanel( staticPanel, "GameUI Background Panel" );
+	PreparePanel( staticGameUIBackgroundPanel, 0 );
+
+#if defined( PORTAL2_PUZZLEMAKER )
+	COM_TimestampedLog( "Building Panels (staticPuzzleMakerPanel)" );
+	staticPuzzleMakerPanel = new CPuzzleMakerPanel( staticPanel, "staticPuzzleMakerPanel" );
+	PreparePanel( staticPuzzleMakerPanel, 10, false );
+#endif // PORTAL2_PUZZLEMAKER
 
 	COM_TimestampedLog( "Building Panels (staticClientDLLPanel)" );
-
 	staticClientDLLPanel = new CEnginePanel( staticPanel, "staticClientDLLPanel" );
-	staticClientDLLPanel->SetBounds( 0, 0, videomode->GetModeUIWidth(), videomode->GetModeUIHeight() );
-	staticClientDLLPanel->SetPaintBorderEnabled(false);
-	staticClientDLLPanel->SetPaintBackgroundEnabled(false);
+	PreparePanel( staticClientDLLPanel, 25, false );
 	staticClientDLLPanel->SetKeyBoardInputEnabled( false );	// popups in the client DLL can enable this.
-	staticClientDLLPanel->SetPaintEnabled(false);
-	staticClientDLLPanel->SetVisible( false );
-	staticClientDLLPanel->SetCursor( vgui::dc_none );
-	staticClientDLLPanel->SetZPos( 25 );
 
-	CreateAskConnectPanel( staticPanel->GetVPanel() );
+	// This panel has it's own animation controller, which makes it 1.1Mb to instance
+	//  which is too much on the console which doesn't support plugins anyway.
+	if ( IsPC() )
+	{
+		COM_TimestampedLog( "Building Panels (CreateAskConnectPanel)" );
+		CreateAskConnectPanel( staticPanel->GetVPanel() );
+	}
 
 	COM_TimestampedLog( "Building Panels (staticClientDLLToolsPanel)" );
-
 	staticClientDLLToolsPanel = new CEnginePanel( staticPanel, "staticClientDLLToolsPanel" );
-	staticClientDLLToolsPanel->SetBounds( 0, 0, videomode->GetModeUIWidth(), videomode->GetModeUIHeight() );
-	staticClientDLLToolsPanel->SetPaintBorderEnabled(false);
-	staticClientDLLToolsPanel->SetPaintBackgroundEnabled(false);
-	staticClientDLLToolsPanel->SetKeyBoardInputEnabled( false );	// popups in the client DLL can enable this.
-	staticClientDLLToolsPanel->SetPaintEnabled(false);
-	staticClientDLLToolsPanel->SetVisible( true );
-	staticClientDLLToolsPanel->SetCursor( vgui::dc_none );
-	staticClientDLLToolsPanel->SetZPos( 28 );
-
-	staticEngineToolsPanel = new CEnginePanel( staticPanel, "Engine Tools" );
-	staticEngineToolsPanel->SetBounds( 0, 0, videomode->GetModeUIWidth(), videomode->GetModeUIHeight() );
-	staticEngineToolsPanel->SetPaintBorderEnabled(false);
-	staticEngineToolsPanel->SetPaintBackgroundEnabled(false);
-	staticEngineToolsPanel->SetPaintEnabled(false);
-	staticEngineToolsPanel->SetVisible( true );
-	staticEngineToolsPanel->SetCursor( vgui::dc_none );
-	staticEngineToolsPanel->SetZPos( 75 );
+	PreparePanel( staticClientDLLToolsPanel, 28 );
+	// popups in the client DLL can enable this.
+	staticClientDLLToolsPanel->SetKeyBoardInputEnabled( false );	
 
 	COM_TimestampedLog( "Building Panels (staticGameUIPanel)" );
-
 	staticGameUIPanel = new CEnginePanel( staticPanel, "GameUI Panel" );
+#if defined( TOOLFRAMEWORK_VGUI_REFACTOR )
+	PreparePanel( staticGameUIPanel, 40 );
+#else
+	PreparePanel( staticGameUIPanel, 100 );
+#endif
 
-	if(NeedProportional())
-		staticGameUIPanel->SetProportional(true);
-
-	staticGameUIPanel->SetBounds( 0, 0, videomode->GetModeUIWidth(), videomode->GetModeUIHeight() );
-	staticGameUIPanel->SetPaintBorderEnabled(false);
-	staticGameUIPanel->SetPaintBackgroundEnabled(false);
-	staticGameUIPanel->SetPaintEnabled(false);
-	staticGameUIPanel->SetVisible( true );
-	staticGameUIPanel->SetCursor( vgui::dc_none );
-	staticGameUIPanel->SetZPos( 100 );
-
+	COM_TimestampedLog( "Building Panels (staticGameDLLPanel)" );
 	staticGameDLLPanel = new CEnginePanel( staticPanel, "staticGameDLLPanel" );
-	staticGameDLLPanel->SetBounds( 0, 0, videomode->GetModeUIWidth(), videomode->GetModeUIHeight() );
-	staticGameDLLPanel->SetPaintBorderEnabled(false);
-	staticGameDLLPanel->SetPaintBackgroundEnabled(false);
+#if defined( TOOLFRAMEWORK_VGUI_REFACTOR )
+	PreparePanel( staticGameDLLPanel, 50 );
+#else
+	PreparePanel( staticGameDLLPanel, 135 );
+#endif
 	staticGameDLLPanel->SetKeyBoardInputEnabled( false );	// popups in the game DLL can enable this.
-	staticGameDLLPanel->SetPaintEnabled(false);
-	staticGameDLLPanel->SetCursor( vgui::dc_none );
-	staticGameDLLPanel->SetZPos( 135 );
 
-	if ( CommandLine()->CheckParm( "-tools" ) != NULL )
-	{
-		staticGameDLLPanel->SetVisible( true );
-	}
-	else
-	{
-		staticGameDLLPanel->SetVisible( false );
-	}
+	COM_TimestampedLog( "Building Panels (Engine Tools)" );
+
+	staticEngineToolsPanel = new CEnginePanel( bTools ? staticGameDLLPanel->GetVPanel() : staticPanel->GetVPanel(), "Engine Tools" );
+#if defined( TOOLFRAMEWORK_VGUI_REFACTOR )
+	PreparePanel( staticEngineToolsPanel, 75 );
+#else
+	PreparePanel( staticEngineToolsPanel, 100 );
+#endif
+	staticEngineToolsPanel->SetKeyBoardInputEnabled( false );	// popups in the game DLL can enable this.
+	staticEngineToolsPanel->SetMouseInputEnabled( false );	// popups in the game DLL can enable this.
 
 	if ( IsPC() )
 	{
@@ -760,25 +983,66 @@ void CEngineVGui::Init()
 		colorcorrectiontools->Init();
 	}
 
+	COM_TimestampedLog( "Building Panels (staticTransitionPanel)" );
+
+	staticTransitionPanel = new CTransitionEffectPanel( staticPanel, "TransitionEffect" );
+	staticTransitionPanel->SetZPos( 135 );
+
+	if ( IsPS3() )
+	{
+		COM_TimestampedLog( "Building Panels (staticSteamOverlayPanel)" );
+
+		staticSteamOverlayPanel = new CEnginePanel( staticPanel, "Steam Overlay" );
+		staticSteamOverlayPanel->SetZPos( 140 );
+		staticSteamOverlayPanel->SetKeyBoardInputEnabled( false );
+		staticSteamOverlayPanel->SetMouseInputEnabled( false );
+	}
+
+	COM_TimestampedLog( "Building Panels (FocusOverlayPanel)" );
+
 	// Make sure this is on top of everything
 	staticFocusOverlayPanel = new CFocusOverlayPanel( staticPanel, "FocusOverlayPanel" );
-	staticFocusOverlayPanel->SetBounds( 0, 0, videomode->GetModeUIWidth(), videomode->GetModeUIHeight() );
+	staticFocusOverlayPanel->SetBounds( 0, 0, videomode->GetModeWidth(), videomode->GetModeHeight() );
 	staticFocusOverlayPanel->SetZPos( 150 );
 	staticFocusOverlayPanel->MoveToFront();
+
+	COM_TimestampedLog( "Building Panels (console, entity report, drawtree, texturelist, vprof)" );
 
 	// Create engine vgui panels
 	if ( IsPC() )
 	{
+// 		if ( GetSteamUniverse() == k_EUniversePublic ) // IHV_DEMO - we must remove this before we publicly release
+// 		{
+// 			CreateWatermarkPanel( staticEngineToolsPanel );
+// 		}
+
 		Con_CreateConsolePanel( staticEngineToolsPanel );
 		CL_CreateEntityReportPanel( staticEngineToolsPanel );
 		VGui_CreateDrawTreePanel( staticEngineToolsPanel );
 		CL_CreateTextureListPanel( staticEngineToolsPanel );
 		CreateVProfPanels( staticEngineToolsPanel );
 	}
+#ifndef _CERT
+	else if ( IsGameConsole() )
+	{
+		Con_CreateConsolePanel( staticEngineToolsPanel );
+		CL_CreateEntityReportPanel( staticEngineToolsPanel );
+	}
+#endif // !_CERT
+
 	staticEngineToolsPanel->LoadControlSettings( "scripts/EngineVGuiLayout.res" );
+	// Loading the .res will show some panels which really should stay hidden
+	HideVProfPanels();
 
 	COM_TimestampedLog( "materials->CacheUsedMaterials()" );
 
+	// This material is used by CPotteryWheelPanel::Paint() to copy stencil to the render target's alpha. Not sure of the best place to put it, but this needs to be done sometime before the used materials are precached.
+	m_pConstantColorMaterial = materials->FindMaterial( "dev/constant_color", TEXTURE_GROUP_OTHER, true );
+	if ( m_pConstantColorMaterial )
+	{
+		m_pConstantColorMaterial->IncrementReferenceCount();
+	}
+		
 	// Make sure that these materials are in the materials cache
 	materials->CacheUsedMaterials();
 
@@ -787,29 +1051,41 @@ void CEngineVGui::Init()
 	// load the base localization file
 	g_pVGuiLocalize->AddFile( "Resource/valve_%language%.txt" );
 
-	COM_TimestampedLog( "staticGameUIFuncs->Initialize" );
-
-	staticGameUIFuncs->Initialize( g_AppSystemFactory );
-
-	COM_TimestampedLog( "staticGameUIFuncs->Start" );
-	staticGameUIFuncs->Start();
-
 	// don't need to load the "valve" localization file twice
-	// Each mod acn have its own language.txt in addition to the valve_%%langauge%%.txt file under defaultgamedir.
+	// Each mod can have its own language.txt in addition to the valve_%%langauge%%.txt file under defaultgamedir.
 	// load mod-specific localization file for kb_act.lst, user.scr, settings.scr, etc.
 	char szFileName[MAX_PATH];
 	Q_snprintf( szFileName, sizeof( szFileName ) - 1, "resource/%s_%%language%%.txt", GetCurrentMod() );
 	szFileName[ sizeof( szFileName ) - 1 ] = '\0';
 	g_pVGuiLocalize->AddFile( szFileName );
 
+	// Load a low-violence-specific string file to override strings in the mod string file
+	if ( g_bLowViolence )
+	{
+		Q_snprintf( szFileName, sizeof( szFileName ) - 1, "resource/%s_%%language%%_lv.txt", GetCurrentMod() );
+		szFileName[ sizeof( szFileName ) - 1 ] = '\0';
+		g_pVGuiLocalize->AddFile( szFileName );
+	}
+
+	COM_TimestampedLog( "staticGameUIFuncs->Initialize" );
+
+	staticGameUIFuncs->Initialize( g_GameSystemFactory );
+
+	COM_TimestampedLog( "staticGameUIFuncs->Start" );
+	staticGameUIFuncs->Start();
+
 	// setup console
 	if ( staticGameConsole )
 	{
 		staticGameConsole->Initialize();
+#if defined( TOOLFRAMEWORK_VGUI_REFACTOR )
+		staticGameConsole->SetParent(staticEngineToolsPanel->GetVPanel());
+#else
 		staticGameConsole->SetParent(staticGameUIPanel->GetVPanel());
+#endif
 	}
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		// provide an interface for loader to send progress notifications
 		g_pQueuedLoader->InstallProgress( &s_LoaderProgress ); 
@@ -828,13 +1104,13 @@ void CEngineVGui::Init()
 		staticGameConsole->Activate();
 	}
 
-	m_bNoShaderAPI = CommandLine()->FindParm( "-noshaderapi" );
+	m_bNoShaderAPI = CommandLine()->FindParm( "-noshaderapi" ) ? true : false;
 }
 
 void CEngineVGui::PostInit()
 {
 	staticGameUIFuncs->PostInit();
-#if defined( _X360 )
+#if defined( _GAMECONSOLE )
 	g_pMatSystemSurface->ClearTemporaryFontCache();
 #endif
 }
@@ -844,17 +1120,26 @@ void CEngineVGui::PostInit()
 //-----------------------------------------------------------------------------
 void CEngineVGui::Connect()
 {
-	m_pInputInternal = (vgui::IInputInternal *)g_GameSystemFactory( VGUI_INPUTINTERNAL_INTERFACE_VERSION,  NULL );
+	m_pInputInternal = (IInputInternal *)g_GameSystemFactory( VGUI_INPUTINTERNAL_INTERFACE_VERSION,  NULL );
 	staticGameUIFuncs->Connect( g_GameSystemFactory );
 
+	#if OSX
+//		g_pLauncherMgr = (ILauncherMgr *)g_GameSystemFactory(  COCOAMGR_INTERFACE_VERSION, NULL );	
+	#endif
+	#if LINUX
+//		g_pLauncherMgr = (ILauncherMgr *)g_GameSystemFactory(  LINUXMGR_INTERFACE_VERSION, NULL );	
+	#endif
+	#if defined( _WIN32 ) && defined( DX_TO_GL_ABSTRACTION )
+//		g_pLauncherMgr = (ILauncherMgr *)g_GameSystemFactory(  WINMGR_INTERFACE_VERSION, NULL );	
+	#endif
 }
 
 //-----------------------------------------------------------------------------
 // Create/destroy the vprof panels
 //-----------------------------------------------------------------------------
-void CEngineVGui::CreateVProfPanels( vgui::Panel *pParent )
+void CEngineVGui::CreateVProfPanels( Panel *pParent )
 {
-	if ( IsX360() )
+	if ( IsGameConsole() )
 		return;
 
 #ifdef VPROF_ENABLED
@@ -865,9 +1150,22 @@ void CEngineVGui::CreateVProfPanels( vgui::Panel *pParent )
 #endif
 }
 
+void CEngineVGui::HideVProfPanels()
+{
+	if ( IsGameConsole() )
+		return;
+
+#ifdef VPROF_ENABLED
+	m_pVProfPanel->SetVisible( false );
+	m_pBudgetPanel->SetVisible( false );
+	HideVProfGraphPanel();
+	m_pTextureBudgetPanel->SetVisible( false );
+#endif
+}
+
 void CEngineVGui::DestroyVProfPanels( )
 {
-	if ( IsX360() )
+	if ( IsGameConsole() )
 		return;
 
 #ifdef VPROF_ENABLED
@@ -906,9 +1204,15 @@ extern bool g_bUsingLegacyAppSystems;
 //-----------------------------------------------------------------------------
 void CEngineVGui::Shutdown()
 {
+	if ( m_pConstantColorMaterial )
+	{
+		m_pConstantColorMaterial->DecrementReferenceCount();
+		m_pConstantColorMaterial = NULL;
+	}
+
 	if ( IsPC() && CL_IsHL2Demo() ) // if they are playing the demo then open the storefront on shutdown
 	{
-		vgui::system()->ShellExecute("open", "steam://store_demo/220");
+		system()->ShellExecute("open", "steam://store_demo/220");
 	}
 
 	if ( IsPC() && CL_IsPortalDemo() ) // if they are playing the demo then open the storefront on shutdown
@@ -932,29 +1236,33 @@ void CEngineVGui::Shutdown()
 	//  we'll leak this panel here instead!!!
 	if ( g_bUsingLegacyAppSystems )
 	{
-		staticClientDLLPanel->SetParent( (vgui::VPANEL)0 );
+		staticClientDLLPanel->SetParent( (VPANEL)0 );
 	}
 
-	// This will delete the engine subpanel since it's a child
-	delete staticPanel;
-	staticPanel = NULL;
+	staticGameConsole = NULL;
+	staticGameUIPanel = NULL;
 	staticClientDLLToolsPanel = NULL;
 	staticClientDLLPanel	= NULL;
 	staticEngineToolsPanel = NULL;
 	staticDebugSystemPanel = NULL;
+	staticSteamOverlayPanel = NULL;
 	staticFocusOverlayPanel = NULL;
 	staticGameDLLPanel = NULL;
 
+	// This will delete the engine subpanel since it's a child
+	delete staticPanel;
+	staticPanel = NULL;
+
 	// Give panels a chance to settle so things
 	//  Marked for deletion will actually get deleted
-	vgui::ivgui()->RunFrame();
+	{
+		FORCE_DEFAULT_SPLITSCREEN_PLAYER_GUARD;
+		ivgui()->RunFrame();
+	}
 
 	// unload the gameUI
 	staticGameUIFuncs->Shutdown();
-
 	staticGameUIFuncs = NULL;
-	staticGameConsole = NULL;
-	staticGameUIPanel = NULL;
 
 	// stop the App running
 	vgui::ivgui()->Stop();
@@ -970,7 +1278,7 @@ void CEngineVGui::Shutdown()
 //-----------------------------------------------------------------------------
 // Purpose: Retrieve specified root panel
 //-----------------------------------------------------------------------------
-inline vgui::Panel *CEngineVGui::GetRootPanel( VGuiPanel_t type )
+inline Panel *CEngineVGui::GetRootPanel( VGuiPanel_t type )
 {
 	if ( sv.IsDedicated() )
 	{
@@ -992,10 +1300,20 @@ inline vgui::Panel *CEngineVGui::GetRootPanel( VGuiPanel_t type )
 		return staticGameDLLPanel;
 	case PANEL_CLIENTDLL_TOOLS:
 		return staticClientDLLToolsPanel;
+	case PANEL_GAMEUIBACKGROUND:
+		return staticGameUIBackgroundPanel;
+#if defined( PORTAL2_PUZZLEMAKER )
+	case PANEL_PUZZLEMAKER:
+		return staticPuzzleMakerPanel;
+#endif // PORTAL2_PUZZLEMAKER
+	case PANEL_TRANSITIONEFFECT:
+		return staticTransitionPanel;
+	case PANEL_STEAMOVERLAY:
+		return staticSteamOverlayPanel;
 	}
 }
 
-vgui::VPANEL CEngineVGui::GetPanel( VGuiPanel_t type )
+VPANEL CEngineVGui::GetPanel( VGuiPanel_t type )
 {
 	return GetRootPanel( type )->GetVPanel();
 }
@@ -1025,15 +1343,6 @@ bool CEngineVGui::ShouldPause()
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: 
-//-----------------------------------------------------------------------------
-void CEngineVGui::ConfirmQuit()
-{
-	ActivateGameUI();
-	staticGameUIFuncs->OnConfirmQuit();
-}
-	
-//-----------------------------------------------------------------------------
 // Purpose: Shows any GameUI related panels
 //-----------------------------------------------------------------------------
 void CEngineVGui::ActivateGameUI()
@@ -1044,22 +1353,17 @@ void CEngineVGui::ActivateGameUI()
 	if (!staticGameUIFuncs)
 		return;
 
-#if defined( REPLAY_ENABLED )
-	// Don't allow the game UI to be activated when a replay is being rendered
-	if ( g_pReplayMovieManager && g_pReplayMovieManager->IsRendering() )
-		return;
-#endif
-
 	// clear any keys that might be stuck down
 	ClearIOStates();
 
 	staticGameUIPanel->SetVisible(true);
+	staticGameUIBackgroundPanel->SetVisible( true );
 	staticGameUIPanel->MoveToFront();	
 
 	staticClientDLLPanel->SetVisible(false);
 	staticClientDLLPanel->SetMouseInputEnabled(false);
 
-	vgui::surface()->SetCursor( vgui::dc_arrow );
+	surface()->SetCursor( dc_arrow );
 
 	//staticGameDLLPanel->SetVisible( true );
 	//staticGameDLLPanel->SetMouseInputEnabled( true );
@@ -1077,12 +1381,23 @@ bool CEngineVGui::HideGameUI()
 	if ( m_bNotAllowedToHideGameUI )
 		return false;
 
+	// Tracker 18820:  Pulling up options/console was perma-pausing the background levels, now we
+	//  unpause them when you hit the Esc key even though the UI remains...
 	const char *levelName = engineClient->GetLevelName();
+	if ( engineClient->IsPaused() && levelName && levelName[0] && 
+		 ( ( engineClient->GetMaxClients() <= 1 ) || sv.IsPlayingSoloAgainstBots() ) )
+	{
+		Cbuf_AddText(Cbuf_GetCurrentPlayer(), "unpause\n");
+	}
+
 	bool bInNonBgLevel = levelName && levelName[0] && !engineClient->IsLevelMainMenuBackground();
 	if ( bInNonBgLevel )
 	{
 		staticGameUIPanel->SetVisible(false);
+		staticGameUIBackgroundPanel->SetVisible( false );
+#if !defined( TOOLFRAMEWORK_VGUI_REFACTOR )
 		staticGameUIPanel->SetPaintBackgroundEnabled(false);
+#endif
 	
 		staticClientDLLPanel->SetVisible(true);
 		staticClientDLLPanel->MoveToFront();
@@ -1094,18 +1409,11 @@ bool CEngineVGui::HideGameUI()
 		SetEngineVisible( true );
 
 		staticGameUIFuncs->OnGameUIHidden();
-	}
-	else
-	{
-		// Tracker 18820:  Pulling up options/console was perma-pausing the background levels, now we
-		//  unpause them when you hit the Esc key even though the UI remains...
-		if ( levelName && 
-			 levelName[0] && 
-			 ( engineClient->GetMaxClients() <= 1 ) && 
-			 engineClient->IsPaused() )
-		{
-			Cbuf_AddText("unpause\n");
-		}
+
+#if defined( PORTAL2_PUZZLEMAKER )
+		if ( staticPuzzleMakerPanel )
+			staticPuzzleMakerPanel->OnGameUIHidden();
+#endif // PORTAL2_PUZZLEMAKER
 	}
 
 	VGui_MoveDrawTreePanelToFront();
@@ -1118,7 +1426,7 @@ bool CEngineVGui::HideGameUI()
 //-----------------------------------------------------------------------------
 void CEngineVGui::HideConsole()
 {
-	if ( IsX360() )
+	if ( IsGameConsole() )
 		return;
 
 	if ( staticGameConsole )
@@ -1132,7 +1440,7 @@ void CEngineVGui::HideConsole()
 //-----------------------------------------------------------------------------
 void CEngineVGui::ShowConsole()
 {
-	if ( IsX360() )
+	if ( IsGameConsole() )
 		return;
 
 	ActivateGameUI();
@@ -1191,25 +1499,26 @@ struct LoadingProgressDescription_t
 LoadingProgressDescription_t g_ListenServerLoadingProgressDescriptions[] =
 {	
 	{ PROGRESS_NONE,						0,		0,		NULL },
-	{ PROGRESS_SPAWNSERVER,					2,		0,		"#LoadingProgress_SpawningServer" },
-	{ PROGRESS_LOADWORLDMODEL,				4,		7,		"#LoadingProgress_LoadMap" },
-	{ PROGRESS_CREATENETWORKSTRINGTABLES,	23,		0,		NULL },
-	{ PROGRESS_PRECACHEWORLD,				23,		0,		"#LoadingProgress_PrecacheWorld" },
-	{ PROGRESS_CLEARWORLD,					23,		0,		NULL },
-	{ PROGRESS_LEVELINIT,					34,		0,		"#LoadingProgress_LoadResources" },
-	{ PROGRESS_PRECACHE,					35,		239,	NULL },
-	{ PROGRESS_ACTIVATESERVER,				68,		0,		NULL },
-	{ PROGRESS_SIGNONCHALLENGE,				68,		0,		NULL },
-	{ PROGRESS_SIGNONCONNECT,				70,		0,		NULL },
-	{ PROGRESS_SIGNONCONNECTED,				73,		0,		"#LoadingProgress_SignonLocal" },
-	{ PROGRESS_PROCESSSERVERINFO,			75,		0,		NULL },
-	{ PROGRESS_PROCESSSTRINGTABLE,			77,		12,		NULL },	// 16
-	{ PROGRESS_SIGNONNEW,					84,		0,		NULL },
-	{ PROGRESS_SENDCLIENTINFO,				88,		0,		NULL },
-	{ PROGRESS_SENDSIGNONDATA,				91,		0,		"#LoadingProgress_SignonDataLocal" },
-	{ PROGRESS_SIGNONSPAWN,					94,		0,		NULL },
-	{ PROGRESS_FULLYCONNECTED,				97,		0,		NULL },
-	{ PROGRESS_READYTOPLAY,					99,		0,		NULL },
+	{ PROGRESS_SPAWNSERVER,					5,		0,		"#LoadingProgress_SpawningServer" },
+	{ PROGRESS_LOADWORLDMODEL,				8,		5,		"#LoadingProgress_LoadMap" },
+	{ PROGRESS_CREATENETWORKSTRINGTABLES,	12,		0,		NULL },
+	{ PROGRESS_PRECACHEWORLD,				15,		0,		"#LoadingProgress_PrecacheWorld" },
+	{ PROGRESS_CLEARWORLD,					16,		20,		NULL },
+	{ PROGRESS_LEVELINIT,					20,		200,	"#LoadingProgress_LoadResources" },
+	{ PROGRESS_ACTIVATESERVER,				50,		0,		NULL },
+	{ PROGRESS_SIGNONCHALLENGE,				51,		0,		NULL },
+	{ PROGRESS_SIGNONCONNECT,				55,		0,		NULL },
+	{ PROGRESS_SIGNONCONNECTED,				56,		1,		"#LoadingProgress_SignonLocal" },
+	{ PROGRESS_PROCESSSERVERINFO,			58,		0,		NULL },
+	{ PROGRESS_PROCESSSTRINGTABLE,			60,		3,		NULL },	// 16
+	{ PROGRESS_SIGNONNEW,					63,		200,	NULL },
+	{ PROGRESS_SENDCLIENTINFO,				80,		1,		NULL },
+	{ PROGRESS_SENDSIGNONDATA,				81,		1,		"#LoadingProgress_SignonDataLocal" },
+	{ PROGRESS_SIGNONSPAWN,					83,		10,		NULL },
+	{ PROGRESS_CREATEENTITIES,				85,		3,		NULL },
+	{ PROGRESS_FULLYCONNECTED,				86,		0,		NULL },
+	{ PROGRESS_PRECACHELIGHTING,			87,		50,		NULL },
+	{ PROGRESS_READYTOPLAY,					95,		100,	NULL },
 	{ PROGRESS_HIGHESTITEM,					100,	0,		NULL },
 };
 
@@ -1219,16 +1528,18 @@ LoadingProgressDescription_t g_RemoteConnectLoadingProgressDescriptions[] =
 	{ PROGRESS_CHANGELEVEL,					1,		0,		"#LoadingProgress_Changelevel" },
 	{ PROGRESS_BEGINCONNECT,				5,		0,		"#LoadingProgress_BeginConnect" },
 	{ PROGRESS_SIGNONCHALLENGE,				10,		0,		"#LoadingProgress_Connecting" },
-	{ PROGRESS_SIGNONCONNECTED,				15,		0,		NULL },
-	{ PROGRESS_PROCESSSERVERINFO,			20,		0,		"#LoadingProgress_ProcessServerInfo" },
-	{ PROGRESS_PROCESSSTRINGTABLE,			25,		11,		NULL },
-	{ PROGRESS_LOADWORLDMODEL,				45,		7,		"#LoadingProgress_LoadMap" },
-	{ PROGRESS_SIGNONNEW,					75,		0,		NULL },
-	{ PROGRESS_SENDCLIENTINFO,				80,		0,		"#LoadingProgress_SendClientInfo" },
-	{ PROGRESS_SENDSIGNONDATA,				85,		0,		"#LoadingProgress_SignonData" },
-	{ PROGRESS_SIGNONSPAWN,					90,		0,		NULL },
-	{ PROGRESS_FULLYCONNECTED,				95,		0,		NULL },
-	{ PROGRESS_READYTOPLAY,					99,		0,		NULL },
+	{ PROGRESS_SIGNONCONNECTED,				11,		0,		NULL },
+	{ PROGRESS_PROCESSSERVERINFO,			12,		0,		"#LoadingProgress_ProcessServerInfo" },
+	{ PROGRESS_PROCESSSTRINGTABLE,			15,		3,		NULL },
+	{ PROGRESS_LOADWORLDMODEL,				20,		14,		"#LoadingProgress_LoadMap" },
+	{ PROGRESS_SIGNONNEW,					30,		200,	"#LoadingProgress_PrecacheWorld" },
+	{ PROGRESS_SENDCLIENTINFO,				60,		1,		"#LoadingProgress_SendClientInfo" },
+	{ PROGRESS_SENDSIGNONDATA,				64,		1,		"#LoadingProgress_SignonData" },
+	{ PROGRESS_SIGNONSPAWN,					65,		10,		NULL },
+	{ PROGRESS_CREATEENTITIES,				85,		3,		NULL },
+	{ PROGRESS_FULLYCONNECTED,				86,		0,		NULL },
+	{ PROGRESS_PRECACHELIGHTING,			87,		50,		NULL },
+	{ PROGRESS_READYTOPLAY,					95,		100,	NULL },
 	{ PROGRESS_HIGHESTITEM,					100,	0,		NULL },
 };
 
@@ -1237,16 +1548,19 @@ static LoadingProgressDescription_t *g_pLoadingProgressDescriptions = NULL;
 //-----------------------------------------------------------------------------
 // Purpose: returns current progress point description
 //-----------------------------------------------------------------------------
-LoadingProgressDescription_t &GetProgressDescription(int eProgress)
+LoadingProgressDescription_t &GetProgressDescription(LevelLoadingProgress_e eProgress)
 {
 	// search for the item in the current list
 	int i = 0;
-	while (g_pLoadingProgressDescriptions[i].eProgress != PROGRESS_HIGHESTITEM)
+	while ( true )
 	{
 		// find the closest match
 		if (g_pLoadingProgressDescriptions[i].eProgress >= eProgress)
 			return g_pLoadingProgressDescriptions[i];
 	
+		if ( g_pLoadingProgressDescriptions[i].eProgress == PROGRESS_HIGHESTITEM )
+			break;
+
 		++i;
 	}
 
@@ -1257,7 +1571,7 @@ LoadingProgressDescription_t &GetProgressDescription(int eProgress)
 //-----------------------------------------------------------------------------
 // Purpose: transition handler
 //-----------------------------------------------------------------------------
-void CEngineVGui::OnLevelLoadingStarted()
+void CEngineVGui::OnLevelLoadingStarted( char const *levelName, bool bLocalServer )
 {
 	if (!staticGameUIFuncs)
 		return;
@@ -1273,14 +1587,14 @@ void CEngineVGui::OnLevelLoadingStarted()
 		}
 	}
 	
-	if ( IsX360() || IsSteamDeck() )
+	if ( IsGameConsole() || IsPC() )
 	{
 		// TCR requirement, always!!!
 		m_bShowProgressDialog = true;
 	}
 
 	// we've starting loading a level/connecting to a server
-	staticGameUIFuncs->OnLevelLoadingStarted( m_bShowProgressDialog );
+	staticGameUIFuncs->OnLevelLoadingStarted( levelName, m_bShowProgressDialog );
 
 	// reset progress bar timers
 	m_flLoadingStartTime = Plat_FloatTime();
@@ -1290,7 +1604,7 @@ void CEngineVGui::OnLevelLoadingStarted()
 	m_ProgressBias = 0;
 
 	// choose which progress bar to use
-	if (NET_IsMultiplayer())
+	if ( !bLocalServer )
 	{
 		// we're connecting
 		g_pLoadingProgressDescriptions = g_RemoteConnectLoadingProgressDescriptions;
@@ -1364,7 +1678,7 @@ void CEngineVGui::OnLevelLoadingFinished()
 		
 		// interpolated percentage is in between the real times and the most ticks
 		int nInterpPerc = (nPerc + nTickPerc) / 2;
-		Msg("\t%d\t%.3f\t\ttime: %d%%\t\tinterp: %d%%\t\trepeat: %d\n", m_LoadingProgress[i].eProgress, flTimeTaken, nPerc, nInterpPerc, nRepeatCount);
+		Msg("\t%2d/%50.50s\t%.3f\t\ttime: %d%%\t\tinterp: %d%%\t\trepeat: %d\n", m_LoadingProgress[i].eProgress, g_ProgressTokens->GetNameByToken( m_LoadingProgress[i].eProgress ), flTimeTaken, nPerc, nInterpPerc, nRepeatCount);
 
 		// reset accumlated vars
 		nRepeatCount = 0;
@@ -1372,7 +1686,6 @@ void CEngineVGui::OnLevelLoadingFinished()
 	}
 #endif // ENABLE_LOADING_PROGRESS_PROFILING
 
-	HideGameUI();
 
 	// Restore convar setting after level load
 	if ( g_syncReportLevel > 1 )
@@ -1409,7 +1722,9 @@ void CEngineVGui::ShowErrorMessage()
 //-----------------------------------------------------------------------------
 // Purpose: Updates progress
 //-----------------------------------------------------------------------------
-void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
+#define LOADING_PRESENT_UPDATE_INTERVAL 0.05f
+float g_flLastUpdateTime = 0.0f;
+void CEngineVGui::UpdateProgressBar( LevelLoadingProgress_e progress )
 {
 	if (!staticGameUIFuncs)
 		return;
@@ -1417,12 +1732,9 @@ void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
 	if ( !ThreadInMainThread() )
 		return;
 
-#if defined(ENABLE_LOADING_PROGRESS_PROFILING)
-	// track the progress times, for debugging & tuning
-	LoadingProgressEntry_t &entry = m_LoadingProgress[m_LoadingProgress.AddToTail()];
-	entry.flTime = Plat_FloatTime() - m_flLoadingStartTime;
-	entry.eProgress = progress;
-#endif
+	// Don't update in tools mode; it renders the tools too, which takes forever!
+	if ( toolframework->InToolMode() )
+		return;
 
 	if (!g_pLoadingProgressDescriptions)
 		return;
@@ -1431,14 +1743,46 @@ void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
 	if (progress < m_eLastProgressPoint)
 		return;
 
-	// count progress repeats
-	if (progress == m_eLastProgressPoint)
+	bool bNewCheckpoint = progress != m_eLastProgressPoint;
+
+	// Early time-based throttle for UpdateProgressBar
+	float t = Plat_FloatTime();
+    float dt = t - g_flLastUpdateTime;
+    if ( ( !bNewCheckpoint && ( dt < LOADING_PRESENT_UPDATE_INTERVAL ) ) || 
+		g_pMaterialSystem->IsInFrame() )
 	{
+		return;
+	}
+
+#if defined(ENABLE_LOADING_PROGRESS_PROFILING)
+	if ( dt > 0.5f )
+	{
+		Msg( "%f msec gap in %s\n", 1000.0f * dt, g_ProgressTokens->GetNameByToken( progress ) );
+	}
+	// track the progress times, for debugging & tuning
+	LoadingProgressEntry_t &entry = m_LoadingProgress[m_LoadingProgress.AddToTail()];
+	entry.flTime = Plat_FloatTime() - m_flLoadingStartTime;
+	entry.eProgress = progress;
+#endif
+
+	// count progress repeats
+	if ( !bNewCheckpoint )
+	{				         
 		++m_nLastProgressPointRepeatCount;
+#if defined(ENABLE_LOADING_PROGRESS_PROFILING)
+		//if ( !( m_nLastProgressPointRepeatCount % 500 ) )
+		{
+			Msg( "Repeating %s [%d] at %f\n", g_ProgressTokens->GetNameByToken( progress ), m_nLastProgressPointRepeatCount, t - m_flLoadingStartTime );
+		}
+#endif
 	}
 	else
 	{
 		m_nLastProgressPointRepeatCount = 0;
+
+#if defined(ENABLE_LOADING_PROGRESS_PROFILING)
+		Msg( "Entering %s at %f\n", g_ProgressTokens->GetNameByToken( progress ), t - m_flLoadingStartTime );
+#endif
 	}
 
 	// construct a string describing it
@@ -1449,10 +1793,10 @@ void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
 	if ( desc.nRepeat > 1 && m_nLastProgressPointRepeatCount )
 	{
 		// cap the repeat count
-		m_nLastProgressPointRepeatCount = min(m_nLastProgressPointRepeatCount, desc.nRepeat);
+		m_nLastProgressPointRepeatCount = MIN(m_nLastProgressPointRepeatCount, desc.nRepeat);
 
 		// next progress point
-		float flNextPerc = GetProgressDescription(progress + 1).nPercent / 100.0f;
+		float flNextPerc = GetProgressDescription((LevelLoadingProgress_e)((int)progress + 1)).nPercent / 100.0f;
 
 		// move along partially towards the next tick
 		flPerc += (flNextPerc - flPerc) * ((float)m_nLastProgressPointRepeatCount / desc.nRepeat);
@@ -1462,14 +1806,17 @@ void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
 	// isolated from the normal progress descriptions
 	flPerc = flPerc * ( 1.0f - m_ProgressBias ) + m_ProgressBias;
 
-	if ( staticGameUIFuncs->UpdateProgressBar( flPerc, desc.pszDesc ) )
-	{
-		// re-render vgui on screen
-		extern void V_RenderVGuiOnly();
-		V_RenderVGuiOnly();
-	}
+	// Send loading progress to the server
+	GetBaseLocalClient().SendLoadingProgress( (int)(flPerc * 100) );
+
+	UpdateProgressBar( flPerc, desc.pszDesc );
 
 	m_eLastProgressPoint = progress;
+
+	// NOTE: It is necessary to re-read time, since Refresh
+	// may block, and if it does, it'll force a refresh every allocation
+	// if we don't resample time after the block
+	g_flLastUpdateTime = Plat_FloatTime();
 }
 
 //-----------------------------------------------------------------------------
@@ -1477,18 +1824,9 @@ void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
 //-----------------------------------------------------------------------------
 void CEngineVGui::UpdateCustomProgressBar( float progress, const wchar_t *desc )
 {
-	if (!staticGameUIFuncs)
-		return;
-
 	char ansi[1024];
 	g_pVGuiLocalize->ConvertUnicodeToANSI( desc, ansi, sizeof( ansi ) );
-
-	if ( staticGameUIFuncs->UpdateProgressBar( progress, ansi ) )
-	{
-		// re-render vgui on screen
-		extern void V_RenderVGuiOnly();
-		V_RenderVGuiOnly();
-	}
+	UpdateProgressBar( progress, ansi );
 }
 
 void CEngineVGui::StartCustomProgress()
@@ -1497,7 +1835,7 @@ void CEngineVGui::StartCustomProgress()
 		return;
 
 	// we've starting loading a level/connecting to a server
-	staticGameUIFuncs->OnLevelLoadingStarted(true);
+	staticGameUIFuncs->OnLevelLoadingStarted( NULL, true );
 	m_bSaveProgress = staticGameUIFuncs->SetShowProgressText( true );
 }
 
@@ -1515,19 +1853,27 @@ void CEngineVGui::SetProgressBias( float bias )
 	m_ProgressBias = bias;
 }
 
-void CEngineVGui::UpdateProgressBar( float progress )
+void CEngineVGui::UpdateProgressBar( float progress, const char *pDesc )
 {
 	if ( !staticGameUIFuncs )
 		return;
 
-	if ( staticGameUIFuncs->UpdateProgressBar( progress, "" ) )
+	bool bUpdated = staticGameUIFuncs->UpdateProgressBar( progress, pDesc ? pDesc : "" );
+	if ( staticGameUIFuncs->LoadingProgressWantsIsolatedRender( false ) )
+	{
+		while ( staticGameUIFuncs->LoadingProgressWantsIsolatedRender( true ) )
+		{
+			extern void V_RenderVGuiOnly();
+			V_RenderVGuiOnly();
+		}
+	}
+	else if ( bUpdated )
 	{
 		// re-render vgui on screen
 		extern void V_RenderVGuiOnly();
 		V_RenderVGuiOnly();
 	}
 }
-
 
 //-----------------------------------------------------------------------------
 // Purpose: Returns 1 if the key event is handled, 0 if the engine should handle it
@@ -1543,7 +1889,7 @@ void CEngineVGui::UpdateButtonState( const InputEvent_t &event )
 //-----------------------------------------------------------------------------
 bool CEngineVGui::Key_Event( const InputEvent_t &event )
 {
-	bool bDown = event.m_nType != IE_ButtonReleased;
+	bool bDown = ( event.m_nType == IE_ButtonPressed ) || ( event.m_nType == IE_ButtonDoubleClicked );
 	ButtonCode_t code = (ButtonCode_t)event.m_nData;
 
 	if ( IsPC() && IsShiftKeyDown() )
@@ -1553,14 +1899,14 @@ bool CEngineVGui::Key_Event( const InputEvent_t &event )
 		case KEY_F1:
 			if ( bDown )
 			{
-				Cbuf_AddText( "debugsystemui" );
+				Cbuf_AddText( Cbuf_GetCurrentPlayer(), "debugsystemui" );
 			}
 			return true;
 
 		case KEY_F2:
 			if ( bDown )
 			{
-				Cbuf_AddText( "demoui" );
+				Cbuf_AddText( Cbuf_GetCurrentPlayer(), "demoui" );
 			}
 			return true;
 		}
@@ -1573,7 +1919,9 @@ bool CEngineVGui::Key_Event( const InputEvent_t &event )
 #endif
 			   
 	// ESCAPE toggles game ui
-	if ( bDown && ( code == KEY_ESCAPE || code == KEY_XBUTTON_START || code == STEAMCONTROLLER_START) && !g_ClientDLL->HandleUiToggle() )
+	ButtonCode_t uiToggleKey = IsPC() ? KEY_ESCAPE : KEY_XBUTTON_START;
+	// Hitting the Start button on any xbox controller brings up the game ui, so translate to base code space
+	if ( bDown && ( GetBaseButtonCode( code ) == uiToggleKey || GetBaseButtonCode( code ) == STEAMCONTROLLER_START ) )
 	{
 		if ( IsPC() )
 		{
@@ -1583,23 +1931,26 @@ bool CEngineVGui::Key_Event( const InputEvent_t &event )
 				const char *pLevelName = engineClient->GetLevelName();
 				if ( pLevelName && pLevelName[0] )
 				{
-					Cbuf_AddText( "gameui_hide" );
+					Cbuf_AddText( Cbuf_GetCurrentPlayer(), "gameui_hide" );
 					if ( IsDebugSystemVisible() )
 					{
-						Cbuf_AddText( "debugsystemui 0" );
+						Cbuf_AddText( Cbuf_GetCurrentPlayer(), "debugsystemui 0" );
 					}
 				}
 			}
 			else
+#if defined( PORTAL2_PUZZLEMAKER )
+			if ( !g_ClientDLL->IsPuzzleMakerBlockingInGameMenu() )
+#endif // PORTAL2_PUZZLEMAKER
 			{
-				Cbuf_AddText( "gameui_activate" );
+				Cbuf_AddText( Cbuf_GetCurrentPlayer(), "gameui_activate" );
 			}
 			return true;
 		}
-		if ( IsX360() && !IsGameUIVisible() )
+		if ( IsGameConsole() && !IsGameUIVisible() )
 		{
-			// 360 UI does not toggle, engine does "show", but UI needs to handle "hide"
-			Cbuf_AddText( "gameui_activate" );
+			// console UI does not toggle, engine does "show", but UI needs to handle "hide"
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "gameui_activate" );
 			return true;
 		}
 	}
@@ -1618,24 +1969,24 @@ bool CEngineVGui::Key_Event( const InputEvent_t &event )
 
 void CEngineVGui::Simulate()
 {
+	if ( IsGameConsole() && r_drawvgui.GetInt() == 0 )
+	{
+		return;
+	}
+
 	toolframework->VGui_PreSimulateAllTools();
 
 	if ( staticPanel )
 	{
-		VPROF_BUDGET( "CEngineVGui::Simulate", VPROF_BUDGETGROUP_OTHER_VGUI );
+		VPROF_BUDGET( "CEngineVGui::Simulate", "VGUI_Simulate" );
 
 		// update vgui animations
 		//!! currently this has to be done once per dll, because the anim controller object is in a lib;
 		//!! need to make it globally pumped (gameUI.dll has it's own version of this)
-		vgui::GetAnimationController()->UpdateAnimations( Sys_FloatTime() );
+		GetAnimationController()->UpdateAnimations( Sys_FloatTime() );
 
 		int w, h;
-#if defined( USE_SDL )
-		uint width,height;
-		g_pLauncherMgr->RenderedSize( width, height, false );	// false = get
-		w = width;
-		h = height;
-#else
+#if defined( WIN32 ) && !defined ( DX_TO_GL_ABSTRACTION )
 		if ( ::IsIconic( *pmainwindow ) )
 		{
 			w = videomode->GetModeWidth();
@@ -1649,6 +2000,21 @@ void CEngineVGui::Simulate()
 			w = rect.right;
 			h = rect.bottom;
 		}
+//#elif OSX
+//		uint width,height;
+//		g_extCocoaMgr->RenderedSize( width, height, false );	// false = get
+//		w = width;
+//		h = height;
+#elif defined( USE_SDL ) || defined( OSX )
+		uint width,height;
+		g_pLauncherMgr->RenderedSize( width, height, false );	// false = get
+		w = width;
+		h = height;
+
+#elif defined( _PS3 )
+		g_pMaterialSystem->GetBackBufferDimensions( w, h );
+#else
+#error
 #endif
 		// don't hold this reference over RunFrame()
 		{
@@ -1657,20 +2023,21 @@ void CEngineVGui::Simulate()
 		}
 
 		staticGameUIFuncs->RunFrame();
-		vgui::ivgui()->RunFrame();
+		surface()->CalculateMouseVisible();
+		{
+			FORCE_DEFAULT_SPLITSCREEN_PLAYER_GUARD;
+			ivgui()->RunFrame();
+		}
 
 		// Some debugging helpers
 		DrawMouseFocus();
+		DrawKeyFocus();
 		VGui_UpdateDrawTreePanel();
 		VGui_UpdateTextureListPanel();
 
-		vgui::surface()->CalculateMouseVisible();
 		VGui_ActivateMouse();
 	}
 
-//	if ( !vgui::ivgui()->IsRunning() )
-//		Cbuf_AddText( "quit\n" );
-	
 	toolframework->VGui_PostSimulateAllTools();
 }
 
@@ -1679,7 +2046,86 @@ void CEngineVGui::BackwardCompatibility_Paint()
 	Paint( (PaintMode_t)(PAINT_UIPANELS | PAINT_INGAMEPANELS) );
 }
 
+class CVGuiPaintHelper
+{
+public:
 
+	void	AddUIPanel( VPANEL panel );
+	void	Paint( VPANEL rootPanel, PaintMode_t mode );
+
+private:
+
+	struct Entry_t
+	{
+		bool	m_bWasVisible;
+		VPANEL	m_pVPanel;
+		VPANEL	m_Parent;
+	};
+
+	typedef void (CVGuiPaintHelper::*mapFunc)( Entry_t &entry );
+
+	void	MapOverEntries( mapFunc mapper );
+
+	// Mapping functions
+	void	MapHide( Entry_t &entry );
+	void	MapRestore( Entry_t &entry );
+	void	MapPaintTraverse( Entry_t &entry );
+
+	CUtlVector< Entry_t >	m_Entries;
+};
+
+void CVGuiPaintHelper::AddUIPanel( VPANEL panel )
+{
+	Entry_t e;
+	e.m_pVPanel = panel;
+	e.m_bWasVisible = ipanel()->IsVisible( panel );
+	e.m_Parent = ipanel()->GetParent( panel );
+
+	m_Entries.AddToTail( e );
+}
+
+void CVGuiPaintHelper::MapOverEntries( mapFunc mapper )
+{
+	for ( int i = 0; i < m_Entries.Count(); ++i )
+	{
+		(this->*mapper)( m_Entries[ i ] );
+	}
+}
+
+void CVGuiPaintHelper::MapHide( Entry_t &entry )
+{
+	ipanel()->SetVisible( entry.m_pVPanel, false );
+}
+
+void CVGuiPaintHelper::MapRestore( Entry_t &entry )
+{
+	ipanel()->SetVisible( entry.m_pVPanel, entry.m_bWasVisible );
+}
+
+void CVGuiPaintHelper::MapPaintTraverse( Entry_t &entry )
+{
+	ipanel()->SetParent( entry.m_pVPanel, 0 );
+	surface()->PaintTraverseEx( entry.m_pVPanel, true );
+	ipanel()->SetParent( entry.m_pVPanel, entry.m_Parent );
+}
+
+void CVGuiPaintHelper::Paint( VPANEL rootPanel, PaintMode_t mode )
+{
+	if ( mode & PAINT_UIPANELS )
+	{
+		MapOverEntries( &CVGuiPaintHelper::MapHide );
+		surface()->PaintTraverseEx( rootPanel, true );
+		MapOverEntries( &CVGuiPaintHelper::MapRestore );
+	}
+
+	if ( mode & PAINT_INGAMEPANELS )
+	{
+		bool bSaveVisible = ipanel()->IsVisible( rootPanel );
+		ipanel()->SetVisible( rootPanel, false );
+		MapOverEntries( &CVGuiPaintHelper::MapPaintTraverse );
+		ipanel()->SetVisible( rootPanel, bSaveVisible );
+	}
+}
 //-----------------------------------------------------------------------------
 // Purpose: paints all the vgui elements
 //-----------------------------------------------------------------------------
@@ -1691,11 +2137,11 @@ void CEngineVGui::Paint( PaintMode_t mode )
 		return;
 
 	// setup the base panel to cover the screen
-	vgui::VPANEL pVPanel = vgui::surface()->GetEmbeddedPanel();
+	VPANEL pVPanel = surface()->GetEmbeddedPanel();
 	if ( !pVPanel )
 		return;
-
-	bool drawVgui = r_drawvgui.GetBool();
+	
+	bool drawVgui = IsGameConsole() ? ( r_drawvgui.GetInt() == 1 ) : r_drawvgui.GetBool();
 
 	// Don't draw the console at all if vgui is off during a time demo
 	if ( demoplayer->IsPlayingTimeDemo() && !drawVgui )
@@ -1708,66 +2154,157 @@ void CEngineVGui::Paint( PaintMode_t mode )
 		return;
 	}
 
-	// draw from the main panel down
-	vgui::Panel *panel = staticPanel;
-
-	// Force engine's root panel (staticPanel) to be full screen size
+	int w, h;
+#if defined( WIN32 ) && !defined ( DX_TO_GL_ABSTRACTION )
+	if ( ::IsIconic( *pmainwindow ) )
 	{
-		int x, y, w, h;
-		CMatRenderContextPtr pRenderContext( materials );
-		pRenderContext->GetViewport( x, y, w, h );
-		panel->SetBounds(0, 0, w, h); // ignore x and y here because the viewport takes care of that
+		w = videomode->GetModeWidth();
+		h = videomode->GetModeHeight();
 	}
+	else
+	{
+		RECT rect;
+		::GetClientRect(*pmainwindow, &rect);
 
+		w = rect.right;
+		h = rect.bottom;
+	}
+//#elif OSX
+//
+//	uint width,height;
+//	g_extCocoaMgr->RenderedSize( width, height, false );	// false = get
+//	w = width;
+//	h = height;
+//
+	// this is NO GOOD if window size does not match backbuffer res
+	//	HIShapeRef windowShape;
+	//	HIWindowCopyShape( (WindowRef)*pmainwindow, kWindowStructureRgn, kHICoordSpaceScreenPixel, &windowShape );
+	//	CGRect rect;
+	//	HIShapeGetBounds( windowShape, &rect );
+	//	w = rect.size.width;
+	//	h = rect.size.height;
+#elif defined( USE_SDL ) || defined ( OSX )
+	uint width,height;
+	g_pLauncherMgr->RenderedSize( width, height, false );	// false = get
+	w = width;
+	h = height;
+
+
+#elif defined( _PS3 )
+	g_pMaterialSystem->GetBackBufferDimensions( w, h );
+#else
+#error
+#endif
+	Panel *panel = staticPanel;
+	panel->SetBounds(0, 0, w, h);
 	panel->Repaint();
 
 	toolframework->VGui_PreRenderAllTools( mode );
 
 	// Paint both ( backward compatibility support )
+	CVGuiPaintHelper helper;
+
+	VPANEL fullscreenClientDLLPanel = ClientDLL_GetFullscreenClientDLLVPanel();
+
+	switch( mode )
+	{
+	case PAINT_UIPANELS:
+		{
+			// AddUIPanel excludes the 2 non-fullscreen panels from rendering in this pass
+			int childcount = ipanel()->GetChildCount( staticClientDLLPanel->GetVPanel() );
+			for ( int i = 0; i < childcount; i++ )
+			{
+				// child always returns null, not in the same module!
+				VPANEL child = ipanel()->GetChild( staticClientDLLPanel->GetVPanel(), i );
+
+				if ( child && child != fullscreenClientDLLPanel )
+				{
+					helper.AddUIPanel( child );
+				}
+			}
+		}
+		break;
+
+	case PAINT_INGAMEPANELS:
+		{
+			int childcount = ipanel()->GetChildCount( staticClientDLLPanel->GetVPanel() );
+			for ( int i = 0; i < childcount; i++ )
+			{
+				// child always returns null, not in the same module!
+				VPANEL child = ipanel()->GetChild( staticClientDLLPanel->GetVPanel(), i );
+
+				if ( child && child != fullscreenClientDLLPanel )
+				{
+					int iMessageContext = ipanel()->GetMessageContextId( child );
+
+					if ( iMessageContext == splitscreen->GetActiveSplitScreenPlayerSlot() )
+					{
+						helper.AddUIPanel( child );
+					}			
+				}
+			}
+		}
+		break;
+
+	default:
+		break;
+	}
+
+#if defined( PORTAL2_PUZZLEMAKER )
+	bool bPuzzleMakerEnabled = staticPuzzleMakerPanel && ( mode & PAINT_UIPANELS ) && staticPuzzleMakerPanel->IsVisible();
+	if ( bPuzzleMakerEnabled )
+	{
+		VPANEL vPanelRememberParent = ipanel()->GetParent( staticPuzzleMakerPanel->GetVPanel() );
+		ipanel()->SetParent( staticPuzzleMakerPanel->GetVPanel(), 0 );
+		surface()->PaintTraverseEx( staticPuzzleMakerPanel->GetVPanel(), false );
+		ipanel()->SetParent( staticPuzzleMakerPanel->GetVPanel(), vPanelRememberParent );
+		ipanel()->SetVisible( staticPuzzleMakerPanel->GetVPanel(), false );
+	}
+#endif // PORTAL2_PUZZLEMAKER
+
+#if defined( TOOLFRAMEWORK_VGUI_REFACTOR )
+	helper.AddUIPanel( staticGameUIPanel->GetVPanel() );
+#endif
+	helper.AddUIPanel( staticClientDLLToolsPanel->GetVPanel() );
+
+	// Prevent Steam Overlay from rendering prematurely
+	if ( staticSteamOverlayPanel )
+	{
+		ipanel()->SetVisible( staticSteamOverlayPanel->GetVPanel(), false );
+	}
+
+	if ( staticTransitionPanel )
+	{
+		ipanel()->SetVisible( staticTransitionPanel->GetVPanel(), false );
+	}
 
 	// It's either the full screen, or just the client .dll stuff
-	if ( mode & PAINT_UIPANELS )
+	helper.Paint( pVPanel, mode );
+
+#if defined( PORTAL2_PUZZLEMAKER )
+	if ( bPuzzleMakerEnabled )
 	{
-		// Hide the client .dll, and paint everything else
-		bool saveVisible = staticClientDLLPanel->IsVisible();
-		bool saveToolsVisible = staticClientDLLToolsPanel->IsVisible();
-		staticClientDLLPanel->SetVisible( false );
-		staticClientDLLToolsPanel->SetVisible( false );
-
-		vgui::surface()->PaintTraverseEx(pVPanel, true );
-
-		staticClientDLLPanel->SetVisible( saveVisible );
-		staticClientDLLToolsPanel->SetVisible( saveToolsVisible );
+		ipanel()->SetVisible( staticPuzzleMakerPanel->GetVPanel(), true );
 	}
-	
-	if ( mode & PAINT_INGAMEPANELS )
+#endif // PORTAL2_PUZZLEMAKER
+
+	if ( staticTransitionPanel && ( mode & PAINT_UIPANELS ) && staticTransitionPanel->IsEffectEnabled() )
 	{
-		bool bSaveVisible = vgui::ipanel()->IsVisible( pVPanel );
-		vgui::ipanel()->SetVisible( pVPanel, false );
-
-		// Remove the client .dll from the main hierarchy so that popups will only paint for the client .dll here
-		// NOTE: Disconnect each surface one at a time so that we don't draw popups twice
-
-		// Paint the client .dll only
-		vgui::VPANEL ingameRoot = staticClientDLLPanel->GetVPanel();
-		vgui::VPANEL saveParent = vgui::ipanel()->GetParent( ingameRoot );
-		vgui::ipanel()->SetParent( ingameRoot, 0 );
-		vgui::surface()->PaintTraverseEx( ingameRoot, true );
-		vgui::ipanel()->SetParent( ingameRoot, saveParent );
-
-		// Overlay the client .dll tools next
-		vgui::VPANEL ingameToolsRoot = staticClientDLLToolsPanel->GetVPanel();
-		vgui::VPANEL saveToolParent = vgui::ipanel()->GetParent( ingameToolsRoot );
-		vgui::ipanel()->SetParent( ingameToolsRoot, 0 );
-		vgui::surface()->PaintTraverseEx( ingameToolsRoot, true );
-		vgui::ipanel()->SetParent( ingameToolsRoot, saveToolParent );
-
-		vgui::ipanel()->SetVisible( pVPanel, bSaveVisible );
+		ipanel()->SetVisible( staticTransitionPanel->GetVPanel(), true );
+		VPANEL vPanelRememberParent = ipanel()->GetParent( staticTransitionPanel->GetVPanel() );
+		ipanel()->SetParent( staticTransitionPanel->GetVPanel(), 0 );
+		surface()->PaintTraverseEx( staticTransitionPanel->GetVPanel(), false );
+		ipanel()->SetParent( staticTransitionPanel->GetVPanel(), vPanelRememberParent );
 	}
 
-	if ( mode & PAINT_CURSOR )
+	// Paint Steam Overlay
+	if ( staticSteamOverlayPanel && ( mode & PAINT_UIPANELS ) )
 	{
-		vgui::surface()->PaintSoftwareCursor();
+		ipanel()->SetVisible( staticSteamOverlayPanel->GetVPanel(), true );
+		VPANEL vPanelRememberParent = ipanel()->GetParent( staticSteamOverlayPanel->GetVPanel() );
+		ipanel()->SetParent( staticSteamOverlayPanel->GetVPanel(), 0 );
+		surface()->PaintTraverseEx( staticSteamOverlayPanel->GetVPanel(), false );
+		ipanel()->SetParent( staticSteamOverlayPanel->GetVPanel(), vPanelRememberParent );
 	}
 
 	toolframework->VGui_PostRenderAllTools( mode );
@@ -1820,38 +2357,38 @@ void CEngineVGui::ToggleDebugSystemUI( const CCommand &args )
 
 bool CEngineVGui::IsShiftKeyDown( void )
 {
-	if ( !vgui::input() )
+	if ( !input() )
 		return false;
 
-	return vgui::input()->IsKeyDown( KEY_LSHIFT ) || vgui::input()->IsKeyDown( KEY_RSHIFT );
+	return input()->IsKeyDown( KEY_LSHIFT ) || input()->IsKeyDown( KEY_RSHIFT );
 }
 
 bool CEngineVGui::IsAltKeyDown( void )
 {
-	if ( !vgui::input() )
+	if ( !input() )
 		return false;
 
-	return vgui::input()->IsKeyDown( KEY_LALT ) || vgui::input()->IsKeyDown( KEY_RALT );
+	return input()->IsKeyDown( KEY_LALT ) || input()->IsKeyDown( KEY_RALT );
 }
 
 bool CEngineVGui::IsCtrlKeyDown( void )
 {
-	if ( !vgui::input() )
+	if ( !input() )
 		return false;
 
-	return vgui::input()->IsKeyDown( KEY_LCONTROL ) || vgui::input()->IsKeyDown( KEY_RCONTROL );
+	return input()->IsKeyDown( KEY_LCONTROL ) || input()->IsKeyDown( KEY_RCONTROL );
 }
 
 
 //-----------------------------------------------------------------------------
 // Purpose: notification
 //-----------------------------------------------------------------------------
-void CEngineVGui::NotifyOfServerConnect(const char *pchGame, int IP, int connectionPort, int queryPort)
+void CEngineVGui::NotifyOfServerConnect(const char *game, int IP, int connectionPort, int queryPort)
 {
 	if (!staticGameUIFuncs)
 		return;
 
-	staticGameUIFuncs->OnConnectToServer2( pchGame, IP, connectionPort, queryPort);
+	staticGameUIFuncs->OnConnectToServer2(game, IP, connectionPort, queryPort);
 }
 
 //-----------------------------------------------------------------------------
@@ -1864,38 +2401,6 @@ void CEngineVGui::NotifyOfServerDisconnect()
 
 	staticGameUIFuncs->OnDisconnectFromServer( g_eSteamLoginFailure );
 	g_eSteamLoginFailure = 0;
-}
-
-//-----------------------------------------------------------------------------
-// Xbox 360: Matchmaking sessions send progress notifications to GameUI
-//-----------------------------------------------------------------------------
-void CEngineVGui::SessionNotification( const int notification, const int param )
-{
-	staticGameUIFuncs->SessionNotification( notification, param );
-}
-
-void CEngineVGui::SystemNotification( const int notification )
-{
-	staticGameUIFuncs->SystemNotification( notification );
-}
-
-//-----------------------------------------------------------------------------
-// Xbox 360: Show a message/error dialog
-//-----------------------------------------------------------------------------
-void CEngineVGui::ShowMessageDialog( const uint nType, vgui::Panel *pOwner )
-{
-	ActivateGameUI();
-	staticGameUIFuncs->ShowMessageDialog( nType, pOwner );
-}
-
-void CEngineVGui::UpdatePlayerInfo( uint64 nPlayerId, const char *pName, int nTeam, byte cVoiceState, int nPlayersNeeded, bool bHost )
-{
-	staticGameUIFuncs->UpdatePlayerInfo( nPlayerId, pName, nTeam, cVoiceState, nPlayersNeeded, bHost );
-}
-
-void CEngineVGui::SessionSearchResult( int searchIdx, void *pHostData, XSESSION_SEARCHRESULT *pResult, int ping )
-{
-	staticGameUIFuncs->SessionSearchResult( searchIdx, pHostData, pResult, ping );
 }
 
 //-----------------------------------------------------------------------------
@@ -1912,9 +2417,11 @@ void VGui_PlaySound( const char *pFileName )
 	{
 		S_MarkUISound( pSound );
 
+		ACTIVE_SPLITSCREEN_PLAYER_GUARD( 0 );
+
 		StartSoundParams_t params;
-		params.staticsound = IsX360() ? true : false;
-		params.soundsource = cl.m_nViewEntity;
+		params.staticsound = IsGameConsole() ? true : false;
+		params.soundsource = GetLocalClient().GetViewEntity();
 		params.entchannel = CHAN_AUTO;
 		params.pSfx = pSound;
 		params.origin = vDummyOrigin;
@@ -1955,7 +2462,7 @@ void VGui_ActivateMouse()
 	}
 	*/
 			
-	if ( vgui::surface()->IsCursorLocked() && !g_bTextMode )
+	if ( surface()->IsCursorLocked() && !g_bTextMode )
 	{
 		g_ClientDLL->IN_ActivateMouse ();
 	}
@@ -1967,11 +2474,13 @@ void VGui_ActivateMouse()
 
 static ConVar mat_drawTitleSafe( "mat_drawTitleSafe", "0", 0, "Enable title safe overlay" );
 
-CUtlVector< vgui::VPANEL > g_FocusPanelList;
-
+CUtlVector< VPANEL > g_FocusPanelList;
 ConVar vgui_drawfocus( "vgui_drawfocus", "0", 0, "Report which panel is under the mouse." );
 
-CFocusOverlayPanel::CFocusOverlayPanel( vgui::Panel *pParent, const char *pName ) : vgui::Panel( pParent, pName )
+VPANEL g_KeyFocusPanel = NULL;
+ConVar vgui_drawkeyfocus( "vgui_drawkeyfocus", "0", 0, "Report which panel has keyboard focus." );
+
+CFocusOverlayPanel::CFocusOverlayPanel( Panel *pParent, const char *pName ) : Panel( pParent, pName )
 {
 	SetPaintEnabled( false );
 	SetPaintBorderEnabled( false );
@@ -1992,32 +2501,48 @@ bool CFocusOverlayPanel::DrawTitleSafeOverlay( void )
 	int backBufferWidth, backBufferHeight;
 	materials->GetBackBufferDimensions( backBufferWidth, backBufferHeight );
 
-	int x, y, x1, y1;
+	int x, y, x1, y1, insetX, insetY;
 
-	// Required Title safe is TCR documented at inner 90% (RED)
-	int insetX = 0.05f * backBufferWidth;
-	int insetY = 0.05f * backBufferHeight;
+	if ( IsX360() || !IsPS3() )
+	{
+		// Required Xbox360 Title safe is TCR documented at inner 90% (RED)
+		insetX = 0.05f * backBufferWidth;
+		insetY = 0.05f * backBufferHeight;
 
-	x = insetX;
-	y = insetY;
-	x1 = backBufferWidth - insetX;
-	y1 = backBufferHeight - insetY;
+		x = insetX;
+		y = insetY;
+		x1 = backBufferWidth - insetX;
+		y1 = backBufferHeight - insetY;
 
-	vgui::surface()->DrawSetColor( 255, 0, 0, 255 );
-	vgui::surface()->DrawOutlinedRect( x, y, x1, y1 );
+		vgui::surface()->DrawSetColor( 255, 0, 0, 255 );
+		vgui::surface()->DrawOutlinedRect( x, y, x1, y1 );
 
+		// Suggested Xbox360 Title Safe is TCR documented at inner 85% (YELLOW)
+		insetX = 0.075f * backBufferWidth;
+		insetY = 0.075f * backBufferHeight;
 
-	// Suggested Title Safe is TCR documented at inner 85% (YELLOW)
-	insetX = 0.075f * backBufferWidth;
-	insetY = 0.075f * backBufferHeight;
+		x = insetX;
+		y = insetY;
+		x1 = backBufferWidth - insetX;
+		y1 = backBufferHeight - insetY;
 
-	x = insetX;
-	y = insetY;
-	x1 = backBufferWidth - insetX;
-	y1 = backBufferHeight - insetY;
+		vgui::surface()->DrawSetColor( 255, 255, 0, 255 );
+		vgui::surface()->DrawOutlinedRect( x, y, x1, y1 );
+	}
+	else if ( IsPS3() )
+	{
+		// Required PS3 Title Safe is TCR documented at inner 85% (RED)
+		insetX = 0.075f * backBufferWidth;
+		insetY = 0.075f * backBufferHeight;
 
-	vgui::surface()->DrawSetColor( 255, 255, 0, 255 );
-	vgui::surface()->DrawOutlinedRect( x, y, x1, y1 );	
+		x = insetX;
+		y = insetY;
+		x1 = backBufferWidth - insetX;
+		y1 = backBufferHeight - insetY;
+
+		vgui::surface()->DrawSetColor( 255, 0, 0, 255 );
+		vgui::surface()->DrawOutlinedRect( x, y, x1, y1 );
+	}
 
 	return true;
 }
@@ -2031,9 +2556,9 @@ void CFocusOverlayPanel::PostChildPaint( void )
 	if ( g_DrawTreeSelectedPanel )
 	{
 		int x, y, x1, y1;
-		vgui::ipanel()->GetClipRect( g_DrawTreeSelectedPanel, x, y, x1, y1 );
-		vgui::surface()->DrawSetColor( Color( 255, 0, 0, 255 ) );
-		vgui::surface()->DrawOutlinedRect( x, y, x1, y1 );
+		ipanel()->GetClipRect( g_DrawTreeSelectedPanel, x, y, x1, y1 );
+		surface()->DrawSetColor( Color( 255, 0, 0, 255 ) );
+		surface()->DrawOutlinedRect( x, y, x1, y1 );
 
 		bNeedsMoveToFront = true;
 	}
@@ -2048,6 +2573,11 @@ void CFocusOverlayPanel::PostChildPaint( void )
 		bNeedsMoveToFront = true;
 	}
 
+	if ( DrawKeyFocusPanel() )
+	{
+		bNeedsMoveToFront = true;
+	}
+
 	if ( bNeedsMoveToFront )
 	{
 		// will be valid for the next frame
@@ -2055,12 +2585,47 @@ void CFocusOverlayPanel::PostChildPaint( void )
 	}
 }
 
+bool CFocusOverlayPanel::DrawKeyFocusPanel( void )
+{
+	if( !vgui_drawkeyfocus.GetBool() )
+		return false;
+
+	if ( g_KeyFocusPanel )
+	{
+		int x, y, x1, y1;
+		ipanel()->GetClipRect( g_KeyFocusPanel, x, y, x1, y1 );
+
+		if ( (x1 - x) == videomode->GetModeWidth() && 
+			 (y1 - y) == videomode->GetModeHeight() )
+		{
+			x++;
+			y++;
+			x1--;
+			y1--;
+		}
+
+		const int FOCUS_BLINK_PERIOD = 500;
+		if ( system()->GetTimeMillis() % FOCUS_BLINK_PERIOD > FOCUS_BLINK_PERIOD/2 )
+		{
+			surface()->DrawSetColor( Color( 0, 0, 0, 255 ) );
+		}
+		else
+		{
+			surface()->DrawSetColor( Color( 255, 255, 255, 255 ) );
+		}
+
+		surface()->DrawOutlinedRect( x, y, x1, y1 );
+	}
+
+	return true;
+}
+
 bool CFocusOverlayPanel::DrawFocusPanelList( void )
 {
 	if( !vgui_drawfocus.GetBool() )
 		return false;
 
-	int c = g_FocusPanelList.Size();
+	int c = g_FocusPanelList.Count();
 	if ( c <= 0 )
 		return false;
 
@@ -2072,11 +2637,11 @@ bool CFocusOverlayPanel::DrawFocusPanelList( void )
 		if ( slot > 31 )
 			break;
 
-		vgui::VPANEL vpanel = g_FocusPanelList[ i ];
+		VPANEL vpanel = g_FocusPanelList[ i ];
 		if ( !vpanel )
 			continue;
 
-		if ( !vgui::ipanel()->IsVisible( vpanel ) )
+		if ( !ipanel()->IsFullyVisible( vpanel ) )
 			return false;
 
 		// Convert panel bounds to screen space
@@ -2084,10 +2649,10 @@ bool CFocusOverlayPanel::DrawFocusPanelList( void )
 		GetColorForSlot( slot, r, g, b );
 
 		int x, y, x1, y1;
-		vgui::ipanel()->GetClipRect( vpanel, x, y, x1, y1 );
+		ipanel()->GetClipRect( vpanel, x, y, x1, y1 );
 
-		if ( (x1 - x) == videomode->GetModeUIWidth() && 
-			 (y1 - y) == videomode->GetModeUIHeight() )
+		if ( (x1 - x) == videomode->GetModeWidth() && 
+			 (y1 - y) == videomode->GetModeHeight() )
 		{
 			x += fullscreeninset;
 			y += fullscreeninset;
@@ -2095,8 +2660,8 @@ bool CFocusOverlayPanel::DrawFocusPanelList( void )
 			y1 -= fullscreeninset;
 			fullscreeninset++;
 		}
-		vgui::surface()->DrawSetColor( Color( r, g, b, 255 ) );
-		vgui::surface()->DrawOutlinedRect( x, y, x1, y1 );
+		surface()->DrawSetColor( Color( r, g, b, 255 ) );
+		surface()->DrawOutlinedRect( x, y, x1, y1 );
 
 		slot++;
 	}
@@ -2105,9 +2670,9 @@ bool CFocusOverlayPanel::DrawFocusPanelList( void )
 }
 
 
-static void VGui_RecursiveFindPanels( CUtlVector< vgui::VPANEL  >& panelList, vgui::VPANEL check, char const *panelname )
+static void VGui_RecursiveFindPanels( CUtlVector< VPANEL  >& panelList, VPANEL check, char const *panelname )
 {
-	vgui::Panel *panel = vgui::ipanel()->GetPanel( check, "ENGINE" );
+	Panel *panel = ipanel()->GetPanel( check, "ENGINE" );
 	if ( !panel )
 		return;
 
@@ -2119,25 +2684,25 @@ static void VGui_RecursiveFindPanels( CUtlVector< vgui::VPANEL  >& panelList, vg
 	int childcount = panel->GetChildCount();
 	for ( int i = 0; i < childcount; i++ )
 	{
-		vgui::Panel *child = panel->GetChild( i );
+		Panel *child = panel->GetChild( i );
 		VGui_RecursiveFindPanels( panelList, child->GetVPanel(), panelname );
 	}
 }
 
-void VGui_FindNamedPanels( CUtlVector< vgui::VPANEL >& panelList, char const *panelname )
+void VGui_FindNamedPanels( CUtlVector< VPANEL >& panelList, char const *panelname )
 {
-	vgui::VPANEL embedded = vgui::surface()->GetEmbeddedPanel();
+	VPANEL embedded = surface()->GetEmbeddedPanel();
 
 	// faster version of code below
 	// checks through each popup in order, top to bottom windows
-	int c = vgui::surface()->GetPopupCount();
+	int c = surface()->GetPopupCount();
 	for (int i = c - 1; i >= 0; i--)
 	{
-		vgui::VPANEL popup = vgui::surface()->GetPopup(i);
+		VPANEL popup = surface()->GetPopup(i);
 		if ( !popup )
 			continue;
 
-		if ( embedded == popup )
+		if ( embedded == embedded )
 			continue;
 
 		VGui_RecursiveFindPanels( panelList, popup, panelname );
@@ -2169,22 +2734,22 @@ CON_COMMAND( vgui_togglepanel, "show/hide vgui panel by name." )
 	if ( !panelname || !panelname[ 0 ] )
 		return;
 
-	CUtlVector< vgui::VPANEL > panelList;
+	CUtlVector< VPANEL > panelList;
 
 	VGui_FindNamedPanels( panelList, panelname );
-	if ( !panelList.Size() )
+	if ( !panelList.Count() )
 	{
 		ConMsg( "No panels starting with %s\n", panelname );
 		return;
 	}
 
-	for ( int i = 0; i < panelList.Size(); i++ )
+	for ( int i = 0; i < panelList.Count(); i++ )
 	{
-		vgui::VPANEL p = panelList[ i ];
+		VPANEL p = panelList[ i ];
 		if ( !p )
 			continue;
 
-		vgui::Panel *panel = vgui::ipanel()->GetPanel( p, "ENGINE");
+		Panel *panel = ipanel()->GetPanel( p, "ENGINE");
 		if ( !panel )
 			continue;
 
@@ -2201,24 +2766,36 @@ CON_COMMAND( vgui_togglepanel, "show/hide vgui panel by name." )
 	}
 }
 
-static void VGui_RecursePanel( CUtlVector< vgui::VPANEL >& panelList, int x, int y, vgui::VPANEL check, bool include_hidden )
+static void VGui_RecursePanel( CUtlVector< VPANEL >& panelList, int x, int y, VPANEL check, bool include_hidden )
 {
-	if( !include_hidden && !vgui::ipanel()->IsVisible( check ) )
+	if( !include_hidden && !ipanel()->IsVisible( check ) )
 	{
 		return;
 	}
 
-	if ( vgui::ipanel()->IsWithinTraverse( check, x, y, false ) )
+	if ( ipanel()->IsWithinTraverse( check, x, y, false ) )
 	{
-		panelList.AddToTail( check );
+		if ( panelList.Find( check ) == panelList.InvalidIndex() )
+			panelList.AddToTail( check );
 	}
 
-	int childcount = vgui::ipanel()->GetChildCount( check );
+	int childcount = ipanel()->GetChildCount( check );
 	for ( int i = 0; i < childcount; i++ )
 	{
-		vgui::VPANEL child = vgui::ipanel()->GetChild( check, i );
+		VPANEL child = ipanel()->GetChild( check, i );
 		VGui_RecursePanel( panelList, x, y, child, include_hidden );
 	}
+}
+
+void CEngineVGui::DrawKeyFocus( void )
+{
+	VPROF( "CEngineVGui::DrawKeyFocus" );
+
+	if ( !vgui_drawkeyfocus.GetBool() )
+		return;
+
+	staticFocusOverlayPanel->MoveToFront();
+	g_KeyFocusPanel = input()->GetFocus();
 }
 
 void CEngineVGui::DrawMouseFocus( void )
@@ -2235,24 +2812,24 @@ void CEngineVGui::DrawMouseFocus( void )
 	bool include_hidden = vgui_drawfocus.GetInt() == 2;
 
 	int x, y;
-	vgui::input()->GetCursorPos( x, y );
+	input()->GetCursorPos( x, y );
 
-	vgui::VPANEL embedded = vgui::surface()->GetEmbeddedPanel();
+	VPANEL embedded = surface()->GetEmbeddedPanel();
 
-	if ( vgui::surface()->IsCursorVisible() && vgui::surface()->IsWithin(x, y) )
+	if ( surface()->IsCursorVisible() && surface()->IsWithin(x, y) )
 	{
 		// faster version of code below
 		// checks through each popup in order, top to bottom windows
-		int c = vgui::surface()->GetPopupCount();
+		int c = surface()->GetPopupCount();
 		for (int i = c - 1; i >= 0; i--)
 		{
-			vgui::VPANEL popup = vgui::surface()->GetPopup(i);
+			VPANEL popup = surface()->GetPopup(i);
 			if ( !popup )
 				continue;
 
 			if ( popup == embedded )
 				continue;
-			if ( !vgui::ipanel()->IsVisible( popup ) )
+			if ( !ipanel()->IsVisible( popup ) )
 				continue;
 
 			VGui_RecursePanel( g_FocusPanelList, x, y, popup, include_hidden );
@@ -2265,7 +2842,7 @@ void CEngineVGui::DrawMouseFocus( void )
 	con_nprint_t np;
 	np.time_to_live = 1.0f;
 	
-	int c = g_FocusPanelList.Size();
+	int c = g_FocusPanelList.Count();
 
 	int slot = 0;
 	for ( int i = 0; i < c; i++ )
@@ -2273,7 +2850,7 @@ void CEngineVGui::DrawMouseFocus( void )
 		if ( slot > 31 )
 			break;
 
-		vgui::VPANEL vpanel = g_FocusPanelList[ i ];
+		VPANEL vpanel = g_FocusPanelList[ i ];
 		if ( !vpanel )
 			continue;
 
@@ -2286,7 +2863,13 @@ void CEngineVGui::DrawMouseFocus( void )
 		np.color[ 1 ] = g / 255.0f;
 		np.color[ 2 ] = b / 255.0f;
 
-		Con_NXPrintf( &np, "%3i:  %s\n", slot + 1, vgui::ipanel()->GetName(vpanel) );
+		bool bThisOne = false;
+		if ( input()->GetMouseFocus()  == vpanel )
+		{
+			bThisOne = true;
+		}
+
+		Con_NXPrintf( &np, "%s %3i:  %s(vpanel%d)(ctx%d)\n", bThisOne ? "-->" : "   ", slot + 1, ipanel()->GetName(vpanel), vpanel, ipanel()->GetMessageContextId( vpanel ) );
 
 		slot++;
 	}
@@ -2303,73 +2886,91 @@ void VGui_SetGameDLLPanelsVisible( bool show )
 	EngineVGui()->SetGameDLLPanelsVisible( show );
 }
 
-void CEngineVGui::ShowNewGameDialog( int chapter )
+void CEngineVGui::SetProgressLevelName( const char *levelName )
 {
-	staticGameUIFuncs->ShowNewGameDialog( chapter );
+//	staticGameUIFuncs->SetProgressLevelName( levelName );
 }
 
-void CEngineVGui::OnCreditsFinished( void ) 
+void CEngineVGui::OnToolModeChanged( bool bGameMode )
 {
-	staticGameUIFuncs->OnCreditsFinished();
+//#if defined( TOOLFRAMEWORK_VGUI_REFACTOR )
+	staticEngineToolsPanel->SetParent( bGameMode ? staticPanel->GetVPanel() : staticGameDLLPanel->GetVPanel() );
+	staticEngineToolsPanel->SetMouseInputEnabled( false );
+	staticEngineToolsPanel->SetKeyBoardInputEnabled( false );
+//#endif
 }
 
-bool CEngineVGui::ValidateStorageDevice(int *pStorageDeviceValidated)
+void CEngineVGui::NeedConnectionProblemWaitScreen()
 {
-	return staticGameUIFuncs->ValidateStorageDevice( pStorageDeviceValidated );
+	return staticGameUIFuncs->NeedConnectionProblemWaitScreen();
 }
+
+void CEngineVGui::ShowPasswordUI( char const *pchCurrentPW )
+{
+//	staticGameUIFuncs->ShowPasswordUI( pchCurrentPW );
+}
+
+bool CEngineVGui::IsPlayingFullScreenVideo()
+{
+	return staticGameUIFuncs->IsPlayingFullScreenVideo();
+}
+
+#if defined( PORTAL2_PUZZLEMAKER )
+
+void CEngineVGui::ShowPuzzleMaker( bool bShow )
+{
+	if ( staticPuzzleMakerPanel )
+	{
+		staticPuzzleMakerPanel->ShowPuzzleMaker( bShow );
+	}
+}
+
+void puzzlemaker_show_ChangeCallback( IConVar *var, const char *pOldValue, float flOldValue )
+{
+	EngineVGui()->ShowPuzzleMaker( ((ConVar *)var)->GetBool() );
+}
+ConVar puzzlemaker_show( "puzzlemaker_show", "0", 0, "1 shows the puzzle maker,  0 hides it", puzzlemaker_show_ChangeCallback );
+
+#endif // PORTAL2_PUZZLEMAKER
+
 
 //-----------------------------------------------------------------------------
 // Dump the panel hierarchy
 //-----------------------------------------------------------------------------
-void DumpPanels_r( vgui::VPANEL panel, int level )
+void DumpPanels_r( VPANEL panel, int level, bool bVisibleOnly )
 {
 	int i;
 
-	vgui::IPanel *ipanel = vgui::ipanel();
+	const char *pName = ipanel()->GetName( panel );
 
-	const char *pName = ipanel->GetName( panel );
+	bool bVisible = ipanel()->IsVisible( panel );
+	if ( bVisibleOnly && !bVisible )
+	{
+		// cull
+		return;
+	}
 
 	char indentBuff[32];
-	for (i=0; i<level; i++)
+	for ( i = 0; i < level; i++ )
 	{
 		indentBuff[i] = '.';
 	}
 	indentBuff[i] = '\0';
+	
+	ConMsg( "%s%s%s\n", indentBuff, pName[0] ? pName : "???", bVisible ? " (Visible)" : " (Not Visible)" );
 
-	ConMsg( "%s%s\n", indentBuff, pName[0] ? pName : "???" );
-
-	int childcount = ipanel->GetChildCount( panel );
+	int childcount = ipanel()->GetChildCount( panel );
 	for ( i = 0; i < childcount; i++ )
 	{
-		vgui::VPANEL child = ipanel->GetChild( panel, i );
-		DumpPanels_r( child, level+1 );
+		VPANEL child = ipanel()->GetChild( panel, i );
+		DumpPanels_r( child, level+1, bVisibleOnly );
 	}
 }
-
-void DumpPanels_f()
+CON_COMMAND( vgui_dump_panels, "vgui_dump_panels [visible]" )
 {
-	vgui::VPANEL embedded = vgui::surface()->GetEmbeddedPanel();
-	DumpPanels_r( embedded, 0 );
-}
-ConCommand DumpPanels("dump_panels", DumpPanels_f, "Dump Panel Tree" );
+	bool bVisibleOnly = ( args.ArgC() == 2 ) && ( !V_stricmp( args[1], "visible" ) );
 
-#if defined( _X360 )
-//-----------------------------------------------------------------------------
-// Purpose: For testing message dialogs 
-//-----------------------------------------------------------------------------
-#include "vgui_controls/MessageDialog.h"
-CON_COMMAND( dlg_normal, "Display a sample message dialog" )
-{
-	EngineVGui()->ShowMessageDialog( MD_STANDARD_SAMPLE );
+	VPANEL embedded = surface()->GetEmbeddedPanel();
+	DumpPanels_r( embedded, 0, bVisibleOnly );
 }
 
-CON_COMMAND( dlg_warning, "Display a sample warning message dialog" )
-{
-	EngineVGui()->ShowMessageDialog( MD_WARNING_SAMPLE );
-}
-
-CON_COMMAND( dlg_error, "Display a sample error message dialog" )
-{
-	EngineVGui()->ShowMessageDialog( MD_ERROR_SAMPLE );
-}
-#endif

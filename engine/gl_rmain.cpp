@@ -7,6 +7,7 @@
 //===========================================================================//
 
 
+#include "materialsystem/imaterialsystem.h"
 #include "render_pch.h"
 #include "client.h"
 #include "sound.h"
@@ -27,6 +28,7 @@
 #include "IOcclusionSystem.h"
 #include "con_nprint.h"
 #include "debugoverlay.h"
+#include "paint.h"
 #include "demo.h"
 #include "ivideomode.h"
 #include "sys_dll.h"
@@ -136,6 +138,22 @@ float GetScreenAspect( )
 	pRenderContext->GetRenderTargetDimensions( width, height );
 	return (height != 0) ? ( (float)width / (float)height ) : 1.0f;
 }
+
+//-----------------------------------------------------------------------------
+// Returns the PHYSICAL aspect ratio of the screen (not the pixel aspect ratio)
+//-----------------------------------------------------------------------------
+float GetScreenAspect( int viewportWidth, int viewportHeight )
+{
+	// use the override if set
+	if ( r_aspectratio.GetFloat() > 0.0f )
+		return r_aspectratio.GetFloat();
+
+	AspectRatioInfo_t aspectRatioInfo = materials->GetAspectRatioInfo();
+
+	// just use the viewport size, but we have to convert from pixels to real-world "size".
+	return ( viewportHeight != 0 ) ? ( aspectRatioInfo.m_flFrameBuffertoPhysicalScalar  * ( ( float )viewportWidth / ( float )viewportHeight ) ) : 1.0f;
+}
+
 
 
 /*
@@ -286,10 +304,10 @@ public:
 	virtual bool	ClipTransform( const Vector& point, Vector* pClip );
 	virtual bool	ScreenTransform( const Vector& point, Vector* pScreen );
 
-	virtual void Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes );
-	virtual void Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes, ITexture* pDepthTexture );
-	virtual void Push2DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes );
-	virtual void PopView( Frustum frustumPlanes );
+	virtual void Push3DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes );
+	virtual void Push3DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes, ITexture* pDepthTexture );
+	virtual void Push2DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes );
+	virtual void PopView( IMatRenderContext *pRenderContext, Frustum frustumPlanes );
 	virtual void SetMainView( const Vector &vecOrigin, const QAngle &angles );
 
 	virtual void UpdateBrushModelLightmap( model_t *model, IClientRenderable *Renderable );
@@ -399,7 +417,7 @@ void CRender::FrameEnd( void )
 	// where all the other debug overlays are being done in the client DLL?
 	EngineTraceRenderRayCasts();
 
-	m_framerate = cl.GetFrameTime();
+	m_framerate = GetBaseLocalClient().GetFrameTime();
 	if ( m_framerate > 0 )
 	{
 		m_framerate = 1 / m_framerate;
@@ -537,9 +555,9 @@ void CRender::ClearView( CViewSetup &view, int nFlags, ITexture* pRenderTarget, 
 //-----------------------------------------------------------------------------
 // Push, pop views
 //-----------------------------------------------------------------------------
-void CRender::Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes )
+void CRender::Push3DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes )
 {
-	Push3DView( view, nFlags, pRenderTarget, frustumPlanes, NULL );
+	Push3DView( pRenderContext, view, nFlags, pRenderTarget, frustumPlanes, NULL );
 }
 
 
@@ -611,7 +629,7 @@ void ComputeWorldToScreenMatrix( VMatrix *pWorldToScreen, const VMatrix &worldTo
 //-----------------------------------------------------------------------------
 // Push, pop views
 //-----------------------------------------------------------------------------
-void CRender::Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes, ITexture* pDepthTexture )
+void CRender::Push3DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes, ITexture* pDepthTexture )
 {
 	Assert( !IsX360() || (pDepthTexture == NULL) ); //Don't render to a depth texture on the 360. Instead, render using a normal depth buffer and use IDirect3DDevice9::Resolve()
 
@@ -639,7 +657,6 @@ void CRender::Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderT
 
 	if ( !m_ViewStack[i].m_bNoDraw )
 	{
-		CMatRenderContextPtr pRenderContext( materials );
 
 		if ( !pRenderTarget )
 		{
@@ -669,7 +686,7 @@ void CRender::Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderT
 	}
 }
 
-void CRender::Push2DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes )
+void CRender::Push2DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes )
 {
 	int i = m_ViewStack.Push( );
 	m_ViewStack[i].m_View = view;
@@ -682,7 +699,6 @@ void CRender::Push2DView( const CViewSetup &view, int nFlags, ITexture* pRenderT
 	CViewSetup &topView = m_ViewStack[i].m_View;
 	g_bCanAccessCurrentView = false;
 
-	CMatRenderContextPtr pRenderContext( materials );
 
 	if ( !pRenderContext )
 	{
@@ -710,11 +726,10 @@ void CRender::Push2DView( const CViewSetup &view, int nFlags, ITexture* pRenderT
 	pRenderContext->LoadIdentity();
 }
 
-void CRender::PopView( Frustum frustumPlanes )
+void CRender::PopView( IMatRenderContext *pRenderContext, Frustum frustumPlanes )
 {
 	if ( !m_ViewStack.Top().m_bNoDraw )
 	{
-		CMatRenderContextPtr pRenderContext( materials );
 
 		pRenderContext->MatrixMode( MATERIAL_PROJECTION );
 		pRenderContext->PopMatrix();
@@ -739,6 +754,10 @@ void CRender::PopView( Frustum frustumPlanes )
 		if ( !m_ViewStack.Top().m_bIs2DView )
 		{
 			ExtractMatrices();
+			
+			m_zNear = m_ViewStack.Top().m_View.zNear;
+			m_zFar = m_ViewStack.Top().m_View.zFar;
+
 			OnViewActive( frustumPlanes );
 		}
 	}
@@ -1208,6 +1227,28 @@ void R_CheckForLightingConfigChanges()
 		StaticPropMgr()->RecomputeStaticLighting();
 	}
 }
+
+ConVar r_redownloadallpaintmaps("r_redownloadallpaintmaps", "0", FCVAR_DEVELOPMENTONLY);
+void R_CheckForPaintmapChanges()
+{
+	VPROF_BUDGET( "R_CheckForPaintmapChanges", "paint" );
+
+	if ( !g_PaintManager.m_bShouldRegister )
+		return;
+
+	if ( !materials->CanDownloadTextures() )
+		return;
+
+	if ( r_redownloadallpaintmaps.GetBool() )
+	{
+		R_RedownloadAllPaintmaps();
+		r_redownloadallpaintmaps.SetValue(0);
+		return;
+	}
+
+	g_PaintManager.UpdatePaintmapTextures();
+}
+
 
 void CRender::DrawSceneBegin( void )
 {

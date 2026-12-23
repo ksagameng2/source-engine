@@ -35,13 +35,13 @@ public:
 	// Get data by the string's symbol table ID - only used to retrieve a pre-existing symbol, not create a new one!
 	T& operator[]( UtlSymId_t n )
 	{
-		Assert( n >=0 && n <= m_Vector.Count() );
+		Assert( n <= m_Vector.Count() );
 		return m_Vector[n];
 	}
 
 	const T& operator[]( UtlSymId_t n ) const
 	{
-		Assert( n >=0 && n <= m_Vector.Count() );
+		Assert( n <= m_Vector.Count() );
 		return m_Vector[n];
 	}
 
@@ -55,10 +55,34 @@ public:
 		return m_SymbolTable.Find( pString );
 	}
 
+	UtlSymId_t AddString( const char *pString )
+	{
+		CUtlSymbol symbol = m_SymbolTable.AddString( pString );
+		int index = ( int )( UtlSymId_t )symbol;
+		if( m_Vector.Count() <= index )
+		{
+			m_Vector.EnsureCount( index + 1 );
+		}
+		return symbol;
+	}
+
 	static UtlSymId_t InvalidIndex()
 	{
 		return UTL_INVAL_SYMBOL;
 	}
+
+	// iterators (for uniformity with other map types)
+	inline UtlSymId_t Head() const
+	{
+		return m_SymbolTable.GetNumStrings() > 0 ? 0 : InvalidIndex();
+	}
+
+	inline UtlSymId_t Next( const UtlSymId_t &i ) const
+	{
+		UtlSymId_t n = i+1;
+		return n < m_SymbolTable.GetNumStrings() ? n : InvalidIndex();
+	}
+
 
 	int GetNumStrings( void ) const
 	{

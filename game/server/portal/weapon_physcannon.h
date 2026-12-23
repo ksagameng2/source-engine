@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -10,7 +10,7 @@
 #pragma once
 #endif
 
-class CGrabController;
+#include "portal_grabcontroller_shared.h"
 
 //-----------------------------------------------------------------------------
 // Do we have the super-phys gun?
@@ -21,21 +21,5 @@ bool PlayerHasMegaPhysCannon();
 void PhysCannonForceDrop( CBaseCombatWeapon *pActiveWeapon, CBaseEntity *pOnlyIfHoldingThis );
 void PhysCannonBeginUpgrade( CBaseAnimating *pAnim );
 
-bool PlayerPickupControllerIsHoldingEntity( CBaseEntity *pPickupController, CBaseEntity *pHeldEntity );
-void ShutdownPickupController( CBaseEntity *pPickupControllerEntity );
-float PlayerPickupGetHeldObjectMass( CBaseEntity *pPickupControllerEntity, IPhysicsObject *pHeldObject );
-float PhysCannonGetHeldObjectMass( CBaseCombatWeapon *pActiveWeapon, IPhysicsObject *pHeldObject );
-
-CBaseEntity *PhysCannonGetHeldEntity( CBaseCombatWeapon *pActiveWeapon );
-CBaseEntity *GetPlayerHeldEntity( CBasePlayer *pPlayer );
-CBasePlayer *GetPlayerHoldingEntity( CBaseEntity *pEntity );
-
-CGrabController *GetGrabControllerForPlayer( CBasePlayer *pPlayer );
-CGrabController *GetGrabControllerForPhysCannon( CBaseCombatWeapon *pActiveWeapon );
-void GetSavedParamsForCarriedPhysObject( CGrabController *pGrabController, IPhysicsObject *pObject, float *pSavedMassOut, float *pSavedRotationalDampingOut );
-void UpdateGrabControllerTargetPosition( CBasePlayer *pPlayer, Vector *vPosition, QAngle *qAngles );
-bool PhysCannonAccountableForObject( CBaseCombatWeapon *pPhysCannon, CBaseEntity *pObject );
-
-void GrabController_SetPortalPenetratingEntity( CGrabController *pController, CBaseEntity *pPenetrated );
 
 #endif // WEAPON_PHYSCANNON_H

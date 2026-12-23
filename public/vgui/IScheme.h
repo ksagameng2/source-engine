@@ -14,9 +14,11 @@
 
 #include <vgui/VGUI.h>
 #include "tier1/interface.h"
+#include "tier1/utlsymbol.h"
 
 class Color;
 class KeyValues;
+class ISchemeSurface;
 
 namespace vgui
 {
@@ -34,6 +36,23 @@ class IImage;
 class IScheme : public IBaseInterface
 {
 public:
+#pragma pack(1)
+	struct fontalias_t
+	{
+		CUtlSymbol _fontName;
+		CUtlSymbol _trueFontName;
+		unsigned short _font : 15;
+		unsigned short m_bProportional : 1;
+	};
+#pragma pack()
+
+	struct fontrange_t
+	{
+		CUtlSymbol _fontName;
+		int _min;
+		int _max;
+	};
+
 	// gets a string from the default settings section
 	virtual const char *GetResourceString(const char *stringName) = 0;
 
@@ -82,6 +101,7 @@ public:
 
 	// returns a handle to the default (first loaded) scheme
 	virtual HScheme GetDefaultScheme() = 0;
+	const char *GetLanguage() { return "english"; }
 
 	// returns a handle to the scheme identified by "tag"
 	virtual HScheme GetScheme(const char *tag) = 0;

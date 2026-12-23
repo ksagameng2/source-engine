@@ -26,7 +26,6 @@
 #include "vgui_controls/PropertySheet.h"
 #include "materialsystem/materialsystem_config.h"
 #include "materialsystem/imaterialsystem.h"
-#include "sourcevr/isourcevirtualreality.h"
 #include "VGuiMatSurface/IMatSystemSurface.h"
 
 using namespace vgui;
@@ -608,7 +607,7 @@ public:
 		}
 	}
 
-	void UpdateMenuItemState( bool isInGame, bool isMultiplayer, bool isInReplay, bool isVREnabled, bool isVRActive )
+	void UpdateMenuItemState( bool isInGame, bool isMultiplayer, bool isInReplay)
 	{
 		bool isSteam = IsPC() && ( CommandLine()->FindParm("-steam") != 0 );
 		bool bIsConsoleUI = GameUI().IsConsoleUI();
@@ -631,18 +630,6 @@ public:
 					shouldBeVisible = false;
 				}
 				if (!isInReplay && kv->GetInt("OnlyInReplay") )
-				{
-					shouldBeVisible = false;
-				}
-				else if (!isVREnabled && kv->GetInt("OnlyWhenVREnabled") )
-				{
-					shouldBeVisible = false;
-				}
-				else if ( ( !isVRActive || ShouldForceVRActive() ) && kv->GetInt( "OnlyWhenVRActive" ) )
-				{
-					shouldBeVisible = false;
-				}
-				else if (isVRActive && kv->GetInt("OnlyWhenVRInactive") )
 				{
 					shouldBeVisible = false;
 				}
@@ -1576,11 +1563,10 @@ void CBasePanel::UpdateGameMenus()
 	bool isInGame = GameUI().IsInLevel();
 	bool isMulti = isInGame && (engine->GetMaxClients() > 1);
 	bool isInReplay = GameUI().IsInReplay();
-	bool isVREnabled = materials->GetCurrentConfigForVideoCard().m_nVRModeAdapter == materials->GetCurrentAdapter();
-	bool isVRActive = UseVR();
+
 
 	// iterate all the menu items
-	m_pGameMenu->UpdateMenuItemState( isInGame, isMulti, isInReplay, isVREnabled, isVRActive );
+	m_pGameMenu->UpdateMenuItemState( isInGame, isMulti, isInReplay );
 
 	if ( m_hMainMenuOverridePanel )
 	{
@@ -2607,7 +2593,7 @@ void CBasePanel::OnCompletedAsyncDeviceAttached( CAsyncCtxOnDeviceAttached *job 
 
 	// First part of the device checking completed asynchronously,
 	// perform the rest of duties that require to run on main thread.
-	engine->ReadConfiguration();
+	engine->ReadConfiguration( -1, false );
 	engine->ExecuteClientCmd( "refreshplayerstats" );
 
 	BonusMapsDatabase()->ReadBonusMapSaveData();

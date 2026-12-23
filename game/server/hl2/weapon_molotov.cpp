@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: This is the molotov weapon
 //
@@ -275,7 +275,7 @@ int CWeaponMolotov::WeaponRangeAttack1Condition( float flDot, float flDist )
 		Vector			vecToss;
 		CBaseEntity*	pBlocker	= NULL;
 		float			throwDist	= (throwStart - vecTarget).Length();
-		float			fGravity	= GetCurrentGravity();
+		float			fGravity	= sv_gravity.GetFloat();
 		float			throwLimit	= pNPC->ThrowLimit(throwStart, vecTarget, fGravity, 35, WorldAlignMins(), WorldAlignMaxs(), pEnemy, &vecToss, &pBlocker);
 
 		// If I can make the throw (or most of the throw)

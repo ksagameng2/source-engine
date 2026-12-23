@@ -16,7 +16,7 @@ ConVar default_fov( "default_fov", "90", FCVAR_CHEAT );
 ConVar fov_desired( "fov_desired", "90", FCVAR_ARCHIVE | FCVAR_USERINFO, "Sets the base field-of-view.", true, 75.0, true, 110.0 );
 
 // The current client mode. Always ClientModeNormal in HL.
-IClientMode *g_pClientMode = NULL;
+IClientMode *GetClientMode() = NULL;
 
 class CHLModeManager : public IVModeManager
 {
@@ -42,7 +42,7 @@ CHLModeManager::~CHLModeManager( void )
 
 void CHLModeManager::Init( void )
 {
-	g_pClientMode = GetClientModeNormal();
+	GetClientMode() = GetClientModeNormal();
 }
 
 void CHLModeManager::SwitchMode( bool commander, bool force )
@@ -59,12 +59,12 @@ void CHLModeManager::CreateMove( float flInputSampleTime, CUserCmd *cmd )
 
 void CHLModeManager::LevelInit( const char *newmap )
 {
-	g_pClientMode->LevelInit( newmap );
+	GetClientMode()->LevelInit( newmap );
 }
 
 void CHLModeManager::LevelShutdown( void )
 {
-	g_pClientMode->LevelShutdown();
+	GetClientMode()->LevelShutdown();
 }
 
 static CHLModeManager g_HLModeManager;

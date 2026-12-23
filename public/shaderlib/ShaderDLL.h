@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -14,12 +14,14 @@
 #endif
 
 #include <materialsystem/IShader.h>
+#include "shaderlib/shadercombosemantics.h"
 
 //-----------------------------------------------------------------------------
 // forward declarations
 //-----------------------------------------------------------------------------
 class IShader;
 class ICvar;
+struct ShaderComboInformation_t;
 
 //-----------------------------------------------------------------------------
 // The standard implementation of CShaderDLL
@@ -29,6 +31,8 @@ class IShaderDLL
 public:
 	// Adds a shader to the list of shaders
 	virtual void InsertShader( IShader *pShader ) = 0;
+
+	virtual void AddShaderComboInformation( const ShaderComboSemantics_t *pSemantics ) = 0;
 };
 
 

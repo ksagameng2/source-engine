@@ -14,7 +14,6 @@
 #include "tier0/memdbgon.h"
 
 extern void DataTable_Warning( const char *pInMessage, ... );
-extern bool ShouldWatchThisProp( const SendTable *pTable, int objectID, const char *pPropName );
 
 // The engine implements this.
 extern const char* GetObjectClassName( int objectID );
@@ -42,6 +41,21 @@ static inline bool EncodeSpecialFloat( const SendProp *pProp, float fVal, bf_wri
 	else if ( flags & SPROP_COORD_MP_INTEGRAL )
 	{
 		pOut->WriteBitCoordMP( fVal, true, false );
+		return true;
+	}
+	else if ( flags & SPROP_CELL_COORD )
+	{
+		pOut->WriteBitCellCoord( fVal, pProp->m_nBits, kCW_None );
+		return true;
+	}
+	else if ( flags & SPROP_CELL_COORD_LOWPRECISION )
+	{
+		pOut->WriteBitCellCoord( fVal, pProp->m_nBits, kCW_LowPrecision );
+		return true;
+	}
+	else if ( flags & SPROP_CELL_COORD_INTEGRAL )
+	{
+		pOut->WriteBitCellCoord( fVal, pProp->m_nBits, kCW_Integral );
 		return true;
 	}
 	else if ( flags & SPROP_NOSCALE )
@@ -121,6 +135,21 @@ static inline bool DecodeSpecialFloat( SendProp const *pProp, bf_read *pIn, floa
 	else if ( flags & SPROP_COORD_MP_INTEGRAL )
 	{
 		fVal = pIn->ReadBitCoordMP( true, false );
+		return true;
+	}
+	else if ( flags & SPROP_CELL_COORD )
+	{
+		fVal = pIn->ReadBitCellCoord( pProp->m_nBits, kCW_None );
+		return true;
+	}
+	else if ( flags & SPROP_CELL_COORD_LOWPRECISION )
+	{
+		fVal = pIn->ReadBitCellCoord( pProp->m_nBits, kCW_LowPrecision );
+		return true;
+	}
+	else if ( flags & SPROP_CELL_COORD_INTEGRAL )
+	{
+		fVal = pIn->ReadBitCellCoord( pProp->m_nBits, kCW_Integral );
 		return true;
 	}
 	else if ( flags & SPROP_NOSCALE )
@@ -455,6 +484,18 @@ int	Float_CompareDeltas( const SendProp *pProp, bf_read *p1, bf_read *p2 )
 	{
 		return p1->ReadBitCoordMP( true, false ) != p2->ReadBitCoordMP( true, false );
 	}
+	else if ( pProp->GetFlags() & SPROP_CELL_COORD )
+	{
+		return p1->ReadBitCellCoord( pProp->m_nBits, kCW_None ) != p2->ReadBitCellCoord( pProp->m_nBits, kCW_None );
+	}
+	else if ( pProp->GetFlags() & SPROP_CELL_COORD_LOWPRECISION )
+	{
+		return p1->ReadBitCellCoord( pProp->m_nBits, kCW_LowPrecision ) != p2->ReadBitCellCoord( pProp->m_nBits, kCW_LowPrecision );
+	}
+	else if ( pProp->GetFlags() & SPROP_CELL_COORD_INTEGRAL )
+	{
+		return p1->ReadBitCellCoord( pProp->m_nBits, kCW_Integral ) != p2->ReadBitCellCoord( pProp->m_nBits, kCW_Integral );
+	}
 	else if ( pProp->GetFlags() & SPROP_NOSCALE )
 	{
 		return p1->ReadUBitLong( 32 ) != p2->ReadUBitLong( 32 );
@@ -530,6 +571,18 @@ void Float_SkipProp( const SendProp *pProp, bf_read *pIn )
 	else if ( pProp->GetFlags() & SPROP_COORD_MP_INTEGRAL )
 	{
 		pIn->ReadBitCoordMP( true, false );
+	}
+	else if ( pProp->GetFlags() & SPROP_CELL_COORD )
+	{
+		pIn->ReadBitCellCoord( pProp->m_nBits, kCW_None );
+	}
+	else if ( pProp->GetFlags() & SPROP_CELL_COORD_LOWPRECISION )
+	{
+		pIn->ReadBitCellCoord( pProp->m_nBits, kCW_LowPrecision );
+	}
+	else if ( pProp->GetFlags() & SPROP_CELL_COORD_INTEGRAL )
+	{
+		pIn->ReadBitCellCoord( pProp->m_nBits, kCW_Integral );
 	}
 	else if(pProp->GetFlags() & SPROP_NOSCALE)
 	{

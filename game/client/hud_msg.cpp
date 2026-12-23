@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -11,9 +11,9 @@
 #include "cbase.h"
 #include "clientmode.h"
 #include "hudelement.h"
-#include "KeyValues.h"
-#include "vgui_controls/AnimationController.h"
-#include "engine/IEngineSound.h"
+#include "keyvalues.h"
+#include "vgui_controls/animationcontroller.h"
+#include "engine/ienginesound.h"
 #include <bitbuf.h>
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -29,19 +29,24 @@ void CHud::MsgFunc_ResetHUD( bf_read &msg )
 void CHud::ResetHUD()
 {
 	// clear all hud data
-	g_pClientMode->GetViewportAnimationController()->CancelAllAnimations();
+	GetClientMode()->GetViewportAnimationController()->CancelAllAnimations();
 
-	for ( int i = 0; i < m_HudList.Size(); i++ )
+	for ( int i = 0; i < GetHudList().Count(); i++ )
 	{
-		m_HudList[i]->Reset();
+#if defined ( PORTAL2 )
+		// 78342: We don't want to clear hud chat every spawn as our 
+		// MP re-spawns players every death... losing chat is a big deal in p2 coop.
+		if ( V_strcmp( GetHudList()[i]->GetName(), "CHudChat" ) == 0 )
+			continue;
+#endif
+		GetHudList()[i]->Reset();
 	}
 
-	g_pClientMode->GetViewportAnimationController()->RunAllAnimationsToCompletion();
-#ifndef _XBOX
+	GetClientMode()->GetViewportAnimationController()->RunAllAnimationsToCompletion();
+
 	// reset sensitivity
 	m_flMouseSensitivity = 0;
 	m_flMouseSensitivityFactor = 0;
-#endif
 }
 
 //-----------------------------------------------------------------------------

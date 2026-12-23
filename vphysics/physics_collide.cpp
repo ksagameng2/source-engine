@@ -75,6 +75,7 @@ public:
 	int	CollideWrite( char *pDest, CPhysCollide *pCollide, bool bSwap = false );
 	// Get the AABB of an oriented collide
 	virtual void CollideGetAABB( Vector *pMins, Vector *pMaxs, const CPhysCollide *pCollide, const Vector &collideOrigin, const QAngle &collideAngles );
+	virtual float CollideGetRadius( const CPhysCollide *pCollide );
 	virtual Vector CollideGetExtent( const CPhysCollide *pCollide, const Vector &collideOrigin, const QAngle &collideAngles, const Vector &direction );
 	// compute the volume of a collide
 	virtual float			CollideVolume( CPhysCollide *pCollide );
@@ -96,6 +97,7 @@ public:
 	void TraceBox( const Vector &start, const Vector &end, const Vector &mins, const Vector &maxs, const CPhysCollide *pCollide, const Vector &collideOrigin, const QAngle &collideAngles, trace_t *ptr );
 	void TraceBox( const Ray_t &ray, const CPhysCollide *pCollide, const Vector &collideOrigin, const QAngle &collideAngles, trace_t *ptr );
 	void TraceBox( const Ray_t &ray, unsigned int contentsMask, IConvexInfo *pConvexInfo, const CPhysCollide *pCollide, const Vector &collideOrigin, const QAngle &collideAngles, trace_t *ptr );
+	virtual bool TraceBoxAA( const Ray_t &ray, const CPhysCollide *pCollide, trace_t *ptr );
 	// Trace one collide against another
 	void TraceCollide( const Vector &start, const Vector &end, const CPhysCollide *pSweepCollide, const QAngle &sweepAngles, const CPhysCollide *pCollide, const Vector &collideOrigin, const QAngle &collideAngles, trace_t *ptr );
 	bool IsBoxIntersectingCone( const Vector &boxAbsMins, const Vector &boxAbsMaxs, const truncatedcone_t &cone );
@@ -103,6 +105,10 @@ public:
 	// begins parsing a vcollide.  NOTE: This keeps pointers to the text
 	// If you delete the text and call members of IVPhysicsKeyParser, it will crash
 	virtual IVPhysicsKeyParser	*VPhysicsKeyParserCreate( const char *pKeyData );
+	virtual IVPhysicsKeyParser	*VPhysicsKeyParserCreate( vcollide_t *pVCollide );
+	virtual void			*VCollideAllocUserData( vcollide_t *pVCollide, size_t userDataSize );
+	virtual void			VCollideFreeUserData( vcollide_t *pVCollide );
+	virtual void			VCollideCheck( vcollide_t *pVCollide, const char *pName );
 	// Free the parser created by VPhysicsKeyParserCreate
 	virtual void			VPhysicsKeyParserDestroy( IVPhysicsKeyParser *pParser );
 
@@ -1559,6 +1565,14 @@ void CPhysicsCollision::TraceBox( const Ray_t &ray, unsigned int contentsMask, I
 	m_traceapi.SweepBoxIVP( ray, contentsMask, pConvexInfo, pCollide, collideOrigin, collideAngles, ptr );
 }
 
+bool CPhysicsCollision::TraceBoxAA( const Ray_t &ray, const CPhysCollide *pCollide, trace_t *ptr )
+{
+	// Retail checks pCollide->GetAABBTree() and calls SweepBoxAxisAlignedIVP when present,
+	// falling back to SweepBoxIVP with MASK_ALL at origin/zero angles.
+	m_traceapi.SweepBoxIVP( ray, MASK_ALL, NULL, pCollide, vec3_origin, vec3_angle, ptr );
+	return true;
+}
+
 // Trace one collide against another
 void CPhysicsCollision::TraceCollide( const Vector &start, const Vector &end, const CPhysCollide *pSweepCollide, const QAngle &sweepAngles, const CPhysCollide *pCollide, const Vector &collideOrigin, const QAngle &collideAngles, trace_t *ptr )
 {
@@ -1568,6 +1582,16 @@ void CPhysicsCollision::TraceCollide( const Vector &start, const Vector &end, co
 void CPhysicsCollision::CollideGetAABB( Vector *pMins, Vector *pMaxs, const CPhysCollide *pCollide, const Vector &collideOrigin, const QAngle &collideAngles )
 {
 	m_traceapi.GetAABB( pMins, pMaxs, pCollide, collideOrigin, collideAngles );
+}
+
+float CPhysicsCollision::CollideGetRadius( const CPhysCollide *pCollide )
+{
+	if ( !pCollide )
+		return 0.0f;
+
+	Vector mins, maxs;
+	CollideGetAABB( &mins, &maxs, pCollide, vec3_origin, vec3_angle );
+	return MAX( mins.Length(), maxs.Length() );
 }
 
 
@@ -1692,6 +1716,41 @@ void CPhysicsCollision::VCollideUnload( vcollide_t *pVCollide )
 IVPhysicsKeyParser *CPhysicsCollision::VPhysicsKeyParserCreate( const char *pKeyData )
 {
 	return CreateVPhysicsKeyParser( pKeyData );
+}
+
+IVPhysicsKeyParser *CPhysicsCollision::VPhysicsKeyParserCreate( vcollide_t *pVCollide )
+{
+	return CreateVPhysicsKeyParser( pVCollide ? pVCollide->pKeyValues : NULL );
+}
+
+void *CPhysicsCollision::VCollideAllocUserData( vcollide_t *pVCollide, size_t userDataSize )
+{
+	if ( !pVCollide )
+		return NULL;
+	if ( pVCollide->pUserData )
+	{
+		g_pMemAlloc->Free( pVCollide->pUserData );
+		pVCollide->pUserData = NULL;
+	}
+	if ( userDataSize > 0 )
+	{
+		pVCollide->pUserData = g_pMemAlloc->Alloc( userDataSize );
+		return pVCollide->pUserData;
+	}
+	return NULL;
+}
+
+void CPhysicsCollision::VCollideFreeUserData( vcollide_t *pVCollide )
+{
+	if ( pVCollide && pVCollide->pUserData )
+	{
+		g_pMemAlloc->Free( pVCollide->pUserData );
+		pVCollide->pUserData = NULL;
+	}
+}
+
+void CPhysicsCollision::VCollideCheck( vcollide_t *pVCollide, const char *pName )
+{
 }
 
 // Free the parser created by VPhysicsKeyParserCreate

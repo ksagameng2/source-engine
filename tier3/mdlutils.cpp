@@ -6,11 +6,14 @@
 
 #include "tier3/mdlutils.h"
 #include "tier0/dbg.h"
-#include "tier1/callqueue.h"
 #include "tier3/tier3.h"
 #include "studio.h"
 #include "istudiorender.h"
 #include "bone_setup.h"
+#include "bone_accessor.h"
+
+// NOTE: This has to be the last file included!
+#include "tier0/memdbgon.h"
 
 
 //-----------------------------------------------------------------------------
@@ -80,6 +83,52 @@ void GetMDLBoundingSphere( Vector *pVecCenter, float *pRadius, MDLHandle_t h, in
 
 
 //-----------------------------------------------------------------------------
+// Determines which pose parameters are used by the specified sequence
+//-----------------------------------------------------------------------------
+void FindSequencePoseParameters( CStudioHdr &hdr, int nSequence, bool *pPoseParameters, int nCount )
+{
+	if ( ( nSequence < 0 ) && ( nSequence >= hdr.GetNumSeq() ) )
+		return;
+
+	const mstudioseqdesc_t &seqdesc = hdr.pSeqdesc( nSequence );
+
+	// Add the pose parameters that are directly referenced by this sequence
+	int nParamIndex;
+	nParamIndex = hdr.GetSharedPoseParameter( nSequence, seqdesc.paramindex[ 0 ] );
+	if ( ( nParamIndex >= 0 ) && ( nParamIndex < nCount ) )
+	{	
+		pPoseParameters[ nParamIndex ] = true;
+	}
+
+	nParamIndex = hdr.GetSharedPoseParameter( nSequence, seqdesc.paramindex[ 1 ] );
+	if ( ( nParamIndex >= 0 ) && ( nParamIndex < nCount ) )
+	{
+		pPoseParameters[ nParamIndex ] = true;
+	}
+
+	if ( seqdesc.flags & STUDIO_CYCLEPOSE )
+	{
+		nParamIndex = hdr.GetSharedPoseParameter( nSequence, seqdesc.cycleposeindex );
+		if ( ( nParamIndex >= 0 ) && ( nParamIndex < nCount ) )
+		{
+			pPoseParameters[ nParamIndex ] = true;
+		}
+	}
+
+	// Now recursively add the parameters for the auto layers
+	for ( int i = 0; i < seqdesc.numautolayers; ++i )
+	{
+		const mstudioautolayer_t *pLayer = seqdesc.pAutolayer( i );
+		int nLayerSequence = hdr.iRelativeSeq( nSequence, pLayer->iSequence );
+		if ( nLayerSequence != nSequence )
+		{
+			FindSequencePoseParameters( hdr, nLayerSequence, pPoseParameters, nCount );
+		}
+	}
+}
+
+
+//-----------------------------------------------------------------------------
 // Constructor
 //-----------------------------------------------------------------------------
 CMDL::CMDL()
@@ -110,8 +159,8 @@ void CMDL::SetMDL( MDLHandle_t h )
 	if ( m_MDLHandle != MDLHANDLE_INVALID )
 	{
 		g_pMDLCache->AddRef( m_MDLHandle );
-		
-		studiohdr_t *pHdr = g_pMDLCache->LockStudioHdr( m_MDLHandle );
+
+		studiohdr_t *pHdr = g_pMDLCache->GetStudioHdr( m_MDLHandle );
 
 		if ( pHdr )
 		{
@@ -121,6 +170,21 @@ void CMDL::SetMDL( MDLHandle_t h )
 				{
 					pHdr->pFlexcontroller( i )->localToGlobal = i;
 				}
+			}
+
+			if ( m_Attachments.Count() != pHdr->GetNumAttachments() )
+			{
+				m_Attachments.SetSize( pHdr->GetNumAttachments() );
+
+				// This is to make sure we don't use the attachment before its been set up
+				for ( int i=0; i < m_Attachments.Count(); i++ )
+				{
+					m_Attachments[i].m_bValid = false;
+#ifdef _DEBUG
+					m_Attachments[i].m_AttachmentToWorld.Invalidate();
+#endif
+				}
+
 			}
 		}
 	}
@@ -142,21 +206,7 @@ void CMDL::UnreferenceMDL()
 
 	if ( m_MDLHandle != MDLHANDLE_INVALID )
 	{
-		// XXX need to figure out where it is safe to flush the queue during map change to not crash
-#if 0
-		if ( ICallQueue *pCallQueue = materials->GetRenderContext()->GetCallQueue() )
-		{
-			// Parallel rendering: don't unlock model data until end of rendering
-			pCallQueue->QueueCall( g_pMDLCache, &IMDLCache::UnlockStudioHdr, m_MDLHandle );
-			pCallQueue->QueueCall( g_pMDLCache, &IMDLCache::Release, m_MDLHandle );
-		}
-		else
-#endif
-		{
-			// Immediate-mode rendering, can unlock immediately
-			g_pMDLCache->UnlockStudioHdr( m_MDLHandle );
-			g_pMDLCache->Release( m_MDLHandle );
-		}
+		g_pMDLCache->Release( m_MDLHandle );
 		m_MDLHandle = MDLHANDLE_INVALID;
 	}
 }
@@ -176,7 +226,7 @@ studiohdr_t *CMDL::GetStudioHdr()
 //-----------------------------------------------------------------------------
 // Draws the mesh
 //-----------------------------------------------------------------------------
-void CMDL::Draw( const matrix3x4_t& rootToWorld, const matrix3x4_t *pBoneToWorld )
+void CMDL::Draw( const matrix3x4_t& rootToWorld, const matrix3x4_t *pBoneToWorld, int flags )
 {
 	if ( !g_pMaterialSystem || !g_pMDLCache || !g_pStudioRender )
 		return;
@@ -212,8 +262,8 @@ void CMDL::Draw( const matrix3x4_t& rootToWorld, const matrix3x4_t *pBoneToWorld
 	}
 	g_pStudioRender->SetEyeViewTarget( info.m_pStudioHdr, info.m_Body, vecWorldViewTarget );
 
-	// FIXME: Why is this necessary!?!?!?
 	CMatRenderContextPtr pRenderContext( g_pMaterialSystem );
+	CMatRenderData< float > rdFlexWeights( pRenderContext );
 
 	// Set default flex values
 	float *pFlexWeights = NULL;
@@ -221,16 +271,14 @@ void CMDL::Draw( const matrix3x4_t& rootToWorld, const matrix3x4_t *pBoneToWorld
 	if ( nFlexDescCount )
 	{
 		CStudioHdr cStudioHdr( info.m_pStudioHdr, g_pMDLCache );
-
-		g_pStudioRender->LockFlexWeights( info.m_pStudioHdr->numflexdesc, &pFlexWeights );
+		pFlexWeights = rdFlexWeights.Lock( info.m_pStudioHdr->numflexdesc );
 		cStudioHdr.RunFlexRules( m_pFlexControls, pFlexWeights );
-		g_pStudioRender->UnlockFlexWeights();
 	}
 
 	Vector vecModelOrigin;
 	MatrixGetColumn( rootToWorld, 3, vecModelOrigin );
 	g_pStudioRender->DrawModel( NULL, info, const_cast<matrix3x4_t*>( pBoneToWorld ), 
-		pFlexWeights, NULL, vecModelOrigin, STUDIORENDER_DRAW_ENTIRE_MODEL );
+		pFlexWeights, NULL, vecModelOrigin, STUDIORENDER_DRAW_ENTIRE_MODEL | flags );
 }
 
 void CMDL::Draw( const matrix3x4_t &rootToWorld )
@@ -243,11 +291,10 @@ void CMDL::Draw( const matrix3x4_t &rootToWorld )
 
 	studiohdr_t *pStudioHdr = g_pMDLCache->GetStudioHdr( m_MDLHandle );
 
-	matrix3x4_t *pBoneToWorld = g_pStudioRender->LockBoneMatrices( pStudioHdr->numbones );
-	SetUpBones( rootToWorld, pStudioHdr->numbones, pBoneToWorld );
-	g_pStudioRender->UnlockBoneMatrices();
-
-	Draw( rootToWorld, pBoneToWorld );
+	CMatRenderContextPtr pRenderContext( g_pMaterialSystem );
+	CMatRenderData< matrix3x4_t > rdBoneToWorld( pRenderContext, pStudioHdr->numbones );
+	SetUpBones( rootToWorld, pStudioHdr->numbones, rdBoneToWorld.Base() );
+	Draw( rootToWorld, rdBoneToWorld.Base() );
 }
 
 
@@ -255,33 +302,15 @@ void CMDL::SetUpBones( const matrix3x4_t& rootToWorld, int nMaxBoneCount, matrix
 {
 	CStudioHdr studioHdr( g_pMDLCache->GetStudioHdr( m_MDLHandle ), g_pMDLCache );
 
-	float pPoseParameter[MAXSTUDIOPOSEPARAM];
-	if ( pPoseParameters )
+	// Default to middle of the pose parameter range
+	float defaultPoseParameters[MAXSTUDIOPOSEPARAM];
+	if ( pPoseParameters == NULL )
 	{
-		V_memcpy( pPoseParameter, pPoseParameters, sizeof(pPoseParameter) );
-	}
-	else
-	{
-		// Default to middle of the pose parameter range
-		int nPoseCount = studioHdr.GetNumPoseParameters();
-		for ( int i = 0; i < MAXSTUDIOPOSEPARAM; ++i )
-		{
-			pPoseParameter[i] = 0.5f;
-			if ( i < nPoseCount )
-			{
-				const mstudioposeparamdesc_t &Pose = studioHdr.pPoseParameter( i );
-
-				// Want to try for a zero state.  If one doesn't exist set it to .5 by default.
-				if ( Pose.start < 0.0f && Pose.end > 0.0f )
-				{
-					float flPoseDelta = Pose.end - Pose.start;
-					pPoseParameter[i] = -Pose.start / flPoseDelta;
-				}
-			}
-		}
+		Studio_CalcDefaultPoseParameters( &studioHdr, defaultPoseParameters, MAXSTUDIOPOSEPARAM );
+		pPoseParameters = defaultPoseParameters;
 	}
 
-	int nFrameCount = Studio_MaxFrame( &studioHdr, m_nSequence, pPoseParameter );
+	int nFrameCount = Studio_MaxFrame( &studioHdr, m_nSequence, pPoseParameters );
 	if ( nFrameCount == 0 )
 	{
 		nFrameCount = 1;
@@ -289,12 +318,12 @@ void CMDL::SetUpBones( const matrix3x4_t& rootToWorld, int nMaxBoneCount, matrix
 	float flCycle = ( m_flTime * m_flPlaybackRate ) / nFrameCount;
 
 	// FIXME: We're always wrapping; may want to determing if we should clamp
-	flCycle -= (int)(flCycle);
+	flCycle = SubtractIntegerPart(flCycle);
 
 	Vector		pos[MAXSTUDIOBONES];
-	Quaternion	q[MAXSTUDIOBONES];
+	QuaternionAligned	q[MAXSTUDIOBONES];
 
-	IBoneSetup boneSetup( &studioHdr, BONE_USED_BY_ANYTHING_AT_LOD( m_nLOD ), pPoseParameter, NULL );
+	IBoneSetup boneSetup( &studioHdr, BONE_USED_BY_ANYTHING_AT_LOD( m_nLOD ), pPoseParameters, NULL );
 	boneSetup.InitPose( pos, q );
 	boneSetup.AccumulatePose( pos, q, m_nSequence, flCycle, 1.0f, m_flTime, NULL );
 
@@ -309,30 +338,11 @@ void CMDL::SetUpBones( const matrix3x4_t& rootToWorld, int nMaxBoneCount, matrix
 			{				
 				float flWeight = pSequenceLayers[ i ].m_flWeight;
 
-				float flLayerCycle;
-				int nLayerFrameCount = MAX( 1, Studio_MaxFrame( &studioHdr, nSeqIndex, pPoseParameter ) );
+				int nFrameCount = MAX( 1, Studio_MaxFrame( &studioHdr, nSeqIndex, pPoseParameters ) );
+				float flLayerCycle = ( m_flTime * m_flPlaybackRate ) / nFrameCount;
 
-				if ( pSequenceLayers[i].m_bNoLoop )
-				{
-					if ( pSequenceLayers[i].m_flCycleBeganAt == 0 )
-					{
-						pSequenceLayers[i].m_flCycleBeganAt = m_flTime;
-					}
-
-					float flElapsedTime = m_flTime - pSequenceLayers[i].m_flCycleBeganAt;
-					flLayerCycle = ( flElapsedTime * m_flPlaybackRate ) / nLayerFrameCount;
-
-					// Should we keep playing layers that have ended?
-					//if ( flLayerCycle >= 1.0 )
-						//continue;
-				}
-				else
-				{
-					flLayerCycle = ( m_flTime * m_flPlaybackRate ) / nLayerFrameCount;
-
-					// FIXME: We're always wrapping; may want to determing if we should clamp
-					flLayerCycle -= (int)(flLayerCycle);
-				}
+				// FIXME: We're always wrapping; may want to determing if we should clamp
+				flLayerCycle = SubtractIntegerPart(flLayerCycle);
 
 				boneSetup.AccumulatePose( pos, q, nSeqIndex, flLayerCycle, flWeight, m_flTime, NULL );
 			}
@@ -371,7 +381,14 @@ void CMDL::SetUpBones( const matrix3x4_t& rootToWorld, int nMaxBoneCount, matrix
 		QuaternionMatrix( q[i], boneMatrix );
 		MatrixSetColumn( pos[i], 3, boneMatrix );
 
-		if ( studioHdr.pBone(i)->parent == -1 ) 
+		// WARNING: converting from matrix3x4_t to matrix3x4a_t is going to asplode on a console.
+		// Calculate helper bones!
+		AssertAligned( pBoneToWorld );
+		CBoneAccessor tempCBoneAccessor( ( matrix3x4a_t * )pBoneToWorld );
+		if ( CalcProceduralBone( &studioHdr, i,  tempCBoneAccessor ) )
+		{
+		}
+		else if ( studioHdr.pBone(i)->parent == -1 ) 
 		{
 			ConcatTransforms( rootToWorld, boneMatrix, pBoneToWorld[i] );
 		} 
@@ -380,7 +397,10 @@ void CMDL::SetUpBones( const matrix3x4_t& rootToWorld, int nMaxBoneCount, matrix
 			ConcatTransforms( pBoneToWorld[ studioHdr.pBone(i)->parent ], boneMatrix, pBoneToWorld[i] );
 		}
 	}
+
 	Studio_RunBoneFlexDrivers( m_pFlexControls, &studioHdr, pos, pBoneToWorld, rootToWorld );
+
+	SetupBones_AttachmentHelper( &studioHdr, pos, q );
 }
 
 //-----------------------------------------------------------------------------
@@ -390,26 +410,12 @@ void CMDL::SetupBonesWithBoneMerge( const CStudioHdr *pMergeHdr, matrix3x4_t *pM
 								    const CStudioHdr *pFollow, const matrix3x4_t *pFollowBoneToWorld,
 									const matrix3x4_t &matModelToWorld )
 {
+
 	// Default to middle of the pose parameter range
-	int nPoseCount = pMergeHdr->GetNumPoseParameters();
-	float pPoseParameter[MAXSTUDIOPOSEPARAM];
-	for ( int i = 0; i < MAXSTUDIOPOSEPARAM; ++i )
-	{
-		pPoseParameter[i] = 0.5f;
-		if ( i < nPoseCount )
-		{
-			const mstudioposeparamdesc_t &Pose = ((CStudioHdr *)pMergeHdr)->pPoseParameter( i );
+	float flPoseParameter[MAXSTUDIOPOSEPARAM];
+	Studio_CalcDefaultPoseParameters( pMergeHdr, flPoseParameter, MAXSTUDIOPOSEPARAM );
 
-			// Want to try for a zero state.  If one doesn't exist set it to .5 by default.
-			if ( Pose.start < 0.0f && Pose.end > 0.0f )
-			{
-				float flPoseDelta = Pose.end - Pose.start;
-				pPoseParameter[i] = -Pose.start / flPoseDelta;
-			}
-		}
-	}
-
-	int nFrameCount = Studio_MaxFrame( pMergeHdr, m_nSequence, pPoseParameter );
+	int nFrameCount = Studio_MaxFrame( pMergeHdr, m_nSequence, flPoseParameter );
 	if ( nFrameCount == 0 )
 	{
 		nFrameCount = 1;
@@ -417,12 +423,12 @@ void CMDL::SetupBonesWithBoneMerge( const CStudioHdr *pMergeHdr, matrix3x4_t *pM
 	float flCycle = ( m_flTime * m_flPlaybackRate ) / nFrameCount;
 
 	// FIXME: We're always wrapping; may want to determing if we should clamp
-	flCycle -= (int)(flCycle);
+	flCycle = SubtractIntegerPart(flCycle);
 
 	Vector pos[MAXSTUDIOBONES];
-	Quaternion q[MAXSTUDIOBONES];
+	QuaternionAligned q[MAXSTUDIOBONES];
 
-	IBoneSetup boneSetup( pMergeHdr,  BONE_USED_BY_ANYTHING_AT_LOD( m_nLOD ), pPoseParameter );
+	IBoneSetup boneSetup( pMergeHdr,  BONE_USED_BY_ANYTHING_AT_LOD( m_nLOD ), flPoseParameter );
 	boneSetup.InitPose( pos, q );
 	boneSetup.AccumulatePose( pos, q, m_nSequence, flCycle, 1.0f, m_flTime, NULL );
 
@@ -457,3 +463,62 @@ void CMDL::SetupBonesWithBoneMerge( const CStudioHdr *pMergeHdr, matrix3x4_t *pM
 	}
 }
 
+void CMDL::SetupBones_AttachmentHelper( CStudioHdr *hdr, Vector pos[], Quaternion q[] )
+{
+	if ( !hdr || !hdr->GetNumAttachments() )
+		return;
+
+	// calculate attachment points
+	matrix3x4_t world;
+	for (int i = 0; i < hdr->GetNumAttachments(); i++)
+	{
+		const mstudioattachment_t &pattachment = hdr->pAttachment( i );
+		int iBone = hdr->GetAttachmentBone( i );
+		matrix3x4_t matBone;
+		QuaternionMatrix( q[iBone], pos[iBone], matBone );
+		if ( (pattachment.flags & ATTACHMENT_FLAG_WORLD_ALIGN) == 0 )
+		{
+			ConcatTransforms( matBone, pattachment.local, world ); 
+		}
+		else
+		{
+			Vector vecLocalBonePos, vecWorldBonePos;
+			MatrixGetColumn( pattachment.local, 3, vecLocalBonePos );
+			VectorTransform( vecLocalBonePos, matBone, vecWorldBonePos );
+
+			SetIdentityMatrix( world );
+			MatrixSetColumn( vecWorldBonePos, 3, world );
+		}
+
+		PutAttachment( i + 1, world );
+	}
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Put a value into an attachment point by index
+// Input  : number - which point
+// Output : float * - the attachment point
+//-----------------------------------------------------------------------------
+bool CMDL::PutAttachment( int number, const matrix3x4_t &attachmentToWorld )
+{
+	if ( number < 1 || number > m_Attachments.Count() )
+		return false;
+
+	CMDLAttachmentData *pAtt = &m_Attachments[number-1];
+	pAtt->m_AttachmentToWorld = attachmentToWorld;
+	pAtt->m_bValid = true;
+
+	return true;
+}
+
+bool CMDL::GetAttachment( int number, matrix3x4_t& matrix )
+{
+	if ( number < 1 || number > m_Attachments.Count() )
+		return false;
+
+	if ( !m_Attachments[number-1].m_bValid )
+		return false;
+
+	matrix = m_Attachments[number-1].m_AttachmentToWorld;
+	return true;
+}

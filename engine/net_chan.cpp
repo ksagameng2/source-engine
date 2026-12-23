@@ -72,6 +72,13 @@ bool CNetChan::IsLoopback() const
 	return remote_address.IsLoopback();		
 }
 
+bool CNetChan::SetActiveChannel( INetChannel *pNewChannel )
+{
+	m_pActiveChannel = static_cast< CNetChan * >( pNewChannel );
+	Assert( m_pActiveChannel );
+	return m_pActiveChannel ? true : false;
+}
+
 bool CNetChan::IsNull() const
 {
 	return remote_address.GetType() == NA_NULL ? true : false;
@@ -412,8 +419,9 @@ void CNetChan::Shutdown(const char *pReason)
 	}
 }
 
-CNetChan::CNetChan()
+CNetChan::CNetChan() : m_SplitPlayers( 0, 0, SplitPlayer_t::Less )
 {
+	m_pActiveChannel = this;
 	m_nSplitPacketSequence = 1;
 	m_nMaxRoutablePayloadSize = MAX_ROUTABLE_PAYLOAD;
 	m_bProcessingMessages = false;
@@ -881,12 +889,10 @@ void CNetChan::FlowUpdate(int flow, int addbytes)
 	float   starttime = FLT_MAX;
 	float	endtime = 0.0f;
 
-	netframe_t *pprev = &pflow->frames[ NET_FRAMES_BACKUP-1 ];
-
-	for ( int i = 0; i < NET_FRAMES_BACKUP; i++ )
+	// Sequences start at one. Unused slots in a new channel aren't lost packets.
+	for ( int i = 0; i < NET_FRAMES_BACKUP && i < pflow->currentindex; ++i )
 	{
-		// Most recent message then backward from there
-		netframe_t * pcurr = &pflow->frames[ i ];
+		const netframe_t *pcurr = &pflow->frames[ ( pflow->currentindex - i ) & NET_FRAMES_MASK ];
 
 		if ( pcurr->valid )
 		{
@@ -910,8 +916,6 @@ void CNetChan::FlowUpdate(int flow, int addbytes)
 		{
 			totalinvalid++;
 		}
-		
-		pprev = pcurr;
 	}
 
 	float totaltime = endtime - starttime;
@@ -1603,6 +1607,9 @@ int CNetChan::SendDatagram(bf_write *datagram)
 		m_nOutSequenceNr++;
 		return m_nOutSequenceNr-1;
 	}
+
+	// If we have "split" users hanging off of us, we need to merge their data in now
+	SplitUserCombineForSending();
 
 	// process all new and pending reliable data, return true if reliable data should
 	// been send with this packet
@@ -3227,3 +3234,115 @@ bool CNetChan::IsValidFileForTransfer( const char *pszFilename )
 	return true;
 }
 
+void CNetChan::AttachSplitPlayer( int nSplitPlayerSlot, INetChannel *pChannel )
+{
+	SplitPlayer_t search;
+	search.m_nSlot = nSplitPlayerSlot;
+	search.m_pChannel = pChannel;
+	int idx = m_SplitPlayers.Find( search );
+	if ( idx == m_SplitPlayers.InvalidIndex() )
+	{
+		m_SplitPlayers.Insert( search );
+	}
+}
+
+void CNetChan::DetachSplitPlayer( int nSplitPlayerSlot )
+{
+	SplitPlayer_t search;
+	search.m_nSlot = nSplitPlayerSlot;
+	int idx = m_SplitPlayers.Find( search );
+	if ( idx != m_SplitPlayers.InvalidIndex() )
+	{
+		m_SplitPlayers.RemoveAt( idx );
+	}
+}
+
+void CNetChan::ChangeSplitUser( bf_write &out, int slot )
+{
+	NET_SplitScreenUser msg( slot );
+	msg.WriteToBuffer( out );
+}
+
+void CNetChan::MaybeAppendBuffer( EBufType eBufType, bf_write &out, SplitPlayer_t &sp, bf_write &src, int *pnCurrentSlot )
+{
+	if ( src.GetNumBitsWritten() <= 0 )
+		return;
+
+	if ( sp.m_nSlot != *pnCurrentSlot )
+	{
+		*pnCurrentSlot = sp.m_nSlot;
+		ChangeSplitUser( out, sp.m_nSlot );
+	}
+
+	out.WriteBits( src.GetData(), src.GetNumBitsWritten() );
+	src.Reset();
+}
+
+bf_write &CNetChan::GetBuffer( EBufType eBufType )
+{
+	switch ( eBufType )
+	{
+	default:
+		break;
+	case BUF_RELIABLE:
+		return m_StreamReliable;
+	case BUF_UNRELIABLE:
+		return m_StreamUnreliable;
+	case BUF_VOICE:
+		return m_StreamVoice;
+	}
+
+	Assert( 0 );
+	return m_StreamReliable;
+}
+
+char const *CNetChan::GetBufferDebugName( EBufType eBufType )
+{
+	switch ( eBufType )
+	{
+	default:
+		break;
+	case BUF_RELIABLE:
+		return "m_StreamReliable";
+	case BUF_UNRELIABLE:
+		return "m_StreamUnreliable";
+	case BUF_VOICE:
+		return "m_StreamVoice";
+	}
+
+	Assert( 0 );
+	return "???";
+}
+
+void CNetChan::MergeSplitUserBuffers( EBufType eBufType, bf_write &outbuf )
+{
+	int nCurrentSlot = 0;
+
+	for ( int user = m_SplitPlayers.FirstInorder(); user != m_SplitPlayers.InvalidIndex(); user = m_SplitPlayers.NextInorder( user ) )
+	{
+		SplitPlayer_t &sp = m_SplitPlayers[ user ];
+		CNetChan *chan = static_cast< CNetChan * >( sp.m_pChannel );
+		if ( !chan )
+			continue;
+
+		bf_write &src = chan->GetBuffer( eBufType );
+		// This might change the user
+		MaybeAppendBuffer( eBufType, outbuf, sp, src, &nCurrentSlot );
+	}
+
+	if ( nCurrentSlot != 0 )
+	{
+		ChangeSplitUser( outbuf, 0 );
+	}
+}
+
+void CNetChan::SplitUserCombineForSending()
+{
+	// Nothing to do?
+	if ( m_SplitPlayers.Count() == 0 )
+		return;
+
+	MergeSplitUserBuffers( BUF_RELIABLE, m_StreamReliable );
+	MergeSplitUserBuffers( BUF_UNRELIABLE, m_StreamUnreliable );
+	MergeSplitUserBuffers( BUF_VOICE, m_StreamVoice );
+}

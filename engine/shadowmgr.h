@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -56,6 +56,7 @@ struct ShadowDecalRenderInfo_t
 	float m_flOOZFalloffDist;
 	float m_flFalloffAmount;
 	float m_flFalloffBias;
+	Vector m_vShadowFalloffParams;	// params munged for use in the shader
 };
 
 
@@ -76,13 +77,13 @@ public:
 	// AddShadowsOnSurfaceToRenderList. If there's a model to world transform
 	// for the shadow receiver, then send it in!
 	// NOTE: This draws both shadows and projected textures.
-	virtual void RenderProjectedTextures( VMatrix const* pModelToWorld = 0 ) = 0;
+	virtual void RenderProjectedTextures( IMatRenderContext *pRenderContext, VMatrix const* pModelToWorld = 0 ) = 0;
 
 	// NOTE: This draws shadows
-	virtual void RenderShadows( VMatrix const* pModelToWorld = 0 ) = 0;
+	virtual void RenderShadows( IMatRenderContext *pRenderContext, VMatrix const* pModelToWorld = 0 ) = 0;
 
 	// NOTE: This draws flashlights
-	virtual void RenderFlashlights( bool bDoMasking, VMatrix const* pModelToWorld = 0 ) = 0;
+	virtual void RenderFlashlights( bool bDoMasking, bool bDoSimpleProjections, VMatrix const* pModelToWorld = 0 ) = 0;
 
 	// Clears the list of shadows to render 
 	virtual void ClearShadowRenderList() = 0;
@@ -104,7 +105,7 @@ public:
 
 	virtual void SetNumWorldMaterialBuckets( int numMaterialSortBins ) = 0;
 
-	virtual void DrawFlashlightDecals( int sortGroup, bool bDoMasking ) = 0;
+	virtual void DrawFlashlightDecals( IMatRenderContext *pRenderContext, int sortGroup, bool bDoMasking, float flFade = 1.0f ) = 0;
 
 	virtual void DrawFlashlightDecalsOnSingleSurface( SurfaceHandle_t surfID, bool bDoMasking ) = 0;
 
@@ -116,24 +117,7 @@ public:
 
 	virtual void SetFlashlightStencilMasks( bool bDoMasking ) = 0;
 	virtual bool ModelHasShadows( ModelInstanceHandle_t instance ) = 0;
-
-	// Converts z value to darkness
-	inline unsigned char ComputeDarkness( float z, const ShadowDecalRenderInfo_t& info ) const;
 };
-
-
-//-----------------------------------------------------------------------------
-// inline methods
-//-----------------------------------------------------------------------------
-inline unsigned char IShadowMgrInternal::ComputeDarkness( float z, const ShadowDecalRenderInfo_t& info ) const
-{
-	// NOTE: 0 means black, non-zero adds towards white...
-	z = ( z - info.m_flFalloffOffset ) * info.m_flOOZFalloffDist;
-	z = fsel( z, z, 0.0f );
-	z = info.m_flFalloffBias + z * info.m_flFalloffAmount;
-	z = fsel( z - 255.0f, 255.0f, z );
-	return z;
-}
 
 
 //-----------------------------------------------------------------------------

@@ -20,7 +20,7 @@ CLocalNetworkBackdoor *g_pLocalNetworkBackdoor = NULL;
 // This is called 
 void CLocalNetworkBackdoor::InitFastCopy()
 {
-	if ( !cl.m_NetChannel->IsLoopback() )
+	if ( !GetBaseLocalClient().m_NetChannel->IsLoopback() )
 		return;
 
 
@@ -49,11 +49,11 @@ void CLocalNetworkBackdoor::InitFastCopy()
 	int nFastCopyProps = 0;
 	int nSlowCopyProps = 0;
 
-	for ( int iClass=0; iClass < cl.m_nServerClasses; iClass++ )
+	for ( int iClass=0; iClass < GetBaseLocalClient().m_nServerClasses; iClass++ )
 	{
-		ClientClass *pClientClass = cl.GetClientClass(iClass);
+		ClientClass *pClientClass = GetBaseLocalClient().GetClientClass(iClass);
 		if ( !pClientClass ) 
-			Error( "InitFastCopy - missing client class %d (Should be equivelent of server class: %s)", iClass, cl.m_pServerClasses[iClass].m_ClassName );
+			Error( "InitFastCopy - missing client class %d (Should be equivelent of server class: %s)", iClass, GetBaseLocalClient().m_pServerClasses[iClass].m_ClassName );
 
 		ServerClass *pServerClass = SV_FindServerClass( pClientClass->GetName() );
 		if ( !pServerClass )
@@ -70,7 +70,7 @@ void CLocalNetworkBackdoor::InitFastCopy()
 	}
 
 	int percentFast = (nFastCopyProps * 100 ) / (nSlowCopyProps + nFastCopyProps + 1);
-	if ( percentFast <= 55 )
+	if ( percentFast <= 45 )
 	{
 		// This may not be a real problem, but at the time this code was added, 67% of the
 		// properties were able to be copied without proxies. If percentFast goes to 0 or some
@@ -265,7 +265,7 @@ void CLocalNetworkBackdoor::EntState(
 	// Remember that this ent is alive.
 	m_EntsAlive.Set(iEnt);
 
-	ClientClass *pClientClass = cl.GetClientClass(iClass);
+	ClientClass *pClientClass = GetBaseLocalClient().GetClientClass(iClass);
 	if ( !pClientClass )
 		Error( "CLocalNetworkBackdoor::EntState - missing client class %d", iClass );
 

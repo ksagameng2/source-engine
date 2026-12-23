@@ -101,6 +101,37 @@ static ButtonCode_t s_pXKeyTrans[XK_MAX_KEYS];
 
 static int s_pButtonCodeToVirtual[BUTTON_CODE_LAST];
 
+// ButtonCode_t groups all controllers' buttons, then all POVs, then all axes.
+// The command buffer slot selects the controller, so each uses the same names.
+#define FOUR_JOYSTICKS( names ) names( 0 ), names( 1 ), names( 2 ), names( 3 )
+#define JOYSTICK_EXTRA_BUTTONS \
+	"JOY11", "JOY12", "JOY13", "JOY14", "JOY15", "JOY16", "JOY17", "JOY18", \
+	"JOY19", "JOY20", "JOY21", "JOY22", "JOY23", "JOY24", "JOY25", "JOY26", \
+	"JOY27", "JOY28", "JOY29", "JOY30", "JOY31", "JOY32"
+#define XCONTROLLERBUTTONS_BUTTONS( x ) \
+	"A_BUTTON", "B_BUTTON", "X_BUTTON", "Y_BUTTON", "L_SHOULDER", "R_SHOULDER", \
+	"BACK", "START", "STICK1", "STICK2", JOYSTICK_EXTRA_BUTTONS
+#define XCONTROLLERBUTTONS_POV( x ) "UP", "RIGHT", "DOWN", "LEFT"
+#define XCONTROLLERBUTTONS_AXIS( x ) \
+	"S1_RIGHT", "S1_LEFT", "S1_DOWN", "S1_UP", "L_TRIGGER", "R_TRIGGER", \
+	"S2_RIGHT", "S2_LEFT", "S2_DOWN", "S2_UP", "V AXIS POS", "V AXIS NEG"
+#if defined( _X360 ) || defined( _LINUX )
+#define JOYSTICK_NAMES_BUTTONS XCONTROLLERBUTTONS_BUTTONS
+#else
+#define JOYSTICK_NAMES_BUTTONS( x ) \
+	"JOY1", "JOY2", "JOY3", "JOY4", "JOY5", "JOY6", "JOY7", "JOY8", "JOY9", "JOY10", JOYSTICK_EXTRA_BUTTONS
+#endif
+#ifdef _X360
+#define JOYSTICK_NAMES_POV XCONTROLLERBUTTONS_POV
+#define JOYSTICK_NAMES_AXIS XCONTROLLERBUTTONS_AXIS
+#else
+#define JOYSTICK_NAMES_POV( x ) "POV_UP", "POV_RIGHT", "POV_DOWN", "POV_LEFT"
+#define JOYSTICK_NAMES_AXIS( x ) \
+	"X AXIS POS", "X AXIS NEG", "Y AXIS POS", "Y AXIS NEG", "Z AXIS POS", "Z AXIS NEG", \
+	"R AXIS POS", "R AXIS NEG", "U AXIS POS", "U AXIS NEG", "V AXIS POS", "V AXIS NEG"
+#endif
+#define JOYSTICK_ANALOG( x ) "X AXIS", "Y AXIS", "Z AXIS", "R AXIS", "U AXIS", "V AXIS"
+
 static const char *s_pButtonCodeName[ ] =
 {
 	"",				// KEY_NONE
@@ -224,89 +255,10 @@ static const char *s_pButtonCodeName[ ] =
 	"MWHEELUP",		// MOUSE_WHEEL_UP
 	"MWHEELDOWN",	// MOUSE_WHEEL_DOWN
 
-#if defined ( _X360 ) || defined ( _LINUX )
-	"A_BUTTON",		// JOYSTICK_FIRST_BUTTON		
-	"B_BUTTON",		
-	"X_BUTTON",		
-	"Y_BUTTON",		
-	"L_SHOULDER",		
-	"R_SHOULDER",		
-	"BACK",		
-	"START",
-	"STICK1",		
-	"STICK2",		
-#else
-	"JOY1",			// JOYSTICK_FIRST_BUTTON
-	"JOY2",		
-	"JOY3",		
-	"JOY4",		
-	"JOY5",		
-	"JOY6",		
-	"JOY7",		
-	"JOY8",		
-	"JOY9",		
-	"JOY10",
-#endif
-
-	"JOY11",		
-	"JOY12",		
-	"JOY13",		
-	"JOY14",		
-	"JOY15",		
-	"JOY16",		
-	"JOY17",	
-	"JOY18",		
-	"JOY19",		
-	"JOY20",	
-	"JOY21",	
-	"JOY22",	
-	"JOY23",		
-	"JOY24",		
-	"JOY25",		
-	"JOY26",		
-	"JOY27",	
-	"JOY28",	
-	"JOY29",	
-	"JOY30",		
-	"JOY31",		
-	"JOY32",		// JOYSTICK_LAST_BUTTON
-
-#if defined ( _X360 )
-	"UP",			// JOYSTICK_FIRST_POV_BUTTON
-	"RIGHT",		
-	"DOWN",		
-	"LEFT",			// JOYSTICK_LAST_POV_BUTTON
-
-	"S1_RIGHT",		// JOYSTICK_FIRST_AXIS_BUTTON
-	"S1_LEFT",		
-	"S1_DOWN",
-	"S1_UP",		
-	"L_TRIGGER",		
-	"R_TRIGGER",
-	"S2_RIGHT",
-	"S2_LEFT",		
-	"S2_DOWN",
-	"S2_UP",		// JOYSTICK_LAST_AXIS_BUTTON
-	"V AXIS POS",
-	"V AXIS NEG",		
-#else
-	"POV_UP",		// JOYSTICK_FIRST_POV_BUTTON
-	"POV_RIGHT",		
-	"POV_DOWN",		
-	"POV_LEFT",		// JOYSTICK_LAST_POV_BUTTON
-
-	"X AXIS POS",	// JOYSTICK_FIRST_AXIS_BUTTON
-	"X AXIS NEG",		
-	"Y AXIS POS",
-	"Y AXIS NEG",		
-	"Z AXIS POS",
-	"Z AXIS NEG",		
-	"R AXIS POS",
-	"R AXIS NEG",		
-	"U AXIS POS",
-	"U AXIS NEG",		
-	"V AXIS POS",
-	"V AXIS NEG",	// JOYSTICK_LAST_AXIS_BUTTON
+	FOUR_JOYSTICKS( JOYSTICK_NAMES_BUTTONS ),
+	FOUR_JOYSTICKS( JOYSTICK_NAMES_POV ),
+	FOUR_JOYSTICKS( JOYSTICK_NAMES_AXIS ),
+#if !defined( _X360 )
 	"FALCON_NULL", // NVNT temp Fix for unaligned joystick enumeration
 	"FALCON_1",	// NOVINT_FIRST
 	"FALCON_2",
@@ -353,67 +305,15 @@ static const char *s_pAnalogCodeName[ ] =
 	"MOUSE_XY",		// MOUSE_XY,		// Invoked when either x or y changes
 	"MOUSE_WHEEL",	// MOUSE_WHEEL,
 
-	"X AXIS",		// JOY_AXIS_X
-	"Y AXIS",		// JOY_AXIS_Y
-	"Z AXIS",		// JOY_AXIS_Z
-	"R AXIS",		// JOY_AXIS_R
-	"U AXIS",		// JOY_AXIS_U
-	"V AXIS",		// JOY_AXIS_V
+	FOUR_JOYSTICKS( JOYSTICK_ANALOG ),
 };
 
 #if !defined ( _X360 )
 static const char *s_pXControllerButtonCodeNames[ ] =
 {
-	"A_BUTTON",		// JOYSTICK_FIRST_BUTTON		
-	"B_BUTTON",		
-	"X_BUTTON",		
-	"Y_BUTTON",		
-	"L_SHOULDER",		
-	"R_SHOULDER",		
-	"BACK",		
-	"START",
-	"STICK1",		
-	"STICK2",		
-	"JOY11",		
-	"JOY12",		
-	"JOY13",		
-	"JOY14",		
-	"JOY15",		
-	"JOY16",		
-	"JOY17",	
-	"JOY18",		
-	"JOY19",		
-	"JOY20",	
-	"JOY21",	
-	"JOY22",	
-	"JOY23",		
-	"JOY24",		
-	"JOY25",		
-	"JOY26",		
-	"JOY27",	
-	"JOY28",	
-	"JOY29",	
-	"JOY30",		
-	"JOY31",		
-	"JOY32",		// JOYSTICK_LAST_BUTTON
-
-	"UP",			// JOYSTICK_FIRST_POV_BUTTON
-	"RIGHT",		
-	"DOWN",		
-	"LEFT",			// JOYSTICK_LAST_POV_BUTTON
-
-	"S1_RIGHT",		// JOYSTICK_FIRST_AXIS_BUTTON
-	"S1_LEFT",		
-	"S1_DOWN",
-	"S1_UP",		
-	"L_TRIGGER",		
-	"R_TRIGGER",
-	"S2_RIGHT",
-	"S2_LEFT",		
-	"S2_DOWN",
-	"S2_UP",		// JOYSTICK_LAST_AXIS_BUTTON
-	"V AXIS POS",
-	"V AXIS NEG",		
+	FOUR_JOYSTICKS( XCONTROLLERBUTTONS_BUTTONS ),
+	FOUR_JOYSTICKS( XCONTROLLERBUTTONS_POV ),
+	FOUR_JOYSTICKS( XCONTROLLERBUTTONS_AXIS ),
 };
 #endif
 

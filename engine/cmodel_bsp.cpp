@@ -694,6 +694,7 @@ inline bool IsBoxBrush( const cbrush_t &brush, dbrushside_t *pSides, cplane_t *p
 inline void ExtractBoxBrush( cboxbrush_t *pBox, const cbrush_t &brush, dbrushside_t *pSides, cplane_t *pPlanes, CUtlVector<unsigned short> &map_texinfo )
 {
 	// brush.numsides is no longer valid.  Assume numsides == 6
+	pBox->thinMask = 0;
 	for ( int i = 0; i < 6; i++ )
 	{
 		dbrushside_t *side = pSides + i + brush.firstbrushside;
@@ -702,11 +703,13 @@ inline void ExtractBoxBrush( cboxbrush_t *pBox, const cbrush_t &brush, dbrushsid
 		Assert(t<map_texinfo.Count());
 		int surfaceIndex = (t<0) ? SURFACE_INDEX_INVALID : map_texinfo[t];
 		int axis = plane->type;
+		int maskIndex = axis;
 		Assert(fabs(plane->normal[axis])==1.0f);
 		if ( plane->normal[axis] == 1.0f )
 		{
 			pBox->maxs[axis] = plane->dist;
 			pBox->surfaceIndex[axis+3] = surfaceIndex;
+			maskIndex += 3;
 		}
 		else if ( plane->normal[axis] == -1.0f )
 		{
@@ -717,9 +720,9 @@ inline void ExtractBoxBrush( cboxbrush_t *pBox, const cbrush_t &brush, dbrushsid
 		{
 			Assert(0);
 		}
+		pBox->thinMask |= (side->thin ? 1 : 0) << maskIndex;
 	}
-	pBox->pad2[0] = 0;
-	pBox->pad2[1] = 0;
+	pBox->pad2 = 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -813,6 +816,7 @@ void CollisionBSPData_LoadBrushSides( CCollisionBSPData *pBSPData, CUtlVector<un
 				// BUGBUG: Why is vbsp writing out -1 as the texinfo id?  (TEXINFO_NODE ?)
 				pSide->surfaceIndex = (t < 0) ? SURFACE_INDEX_INVALID : map_texinfo[t];
 				pSide->bBevel = pInputSide->bevel ? true : false;
+				pSide->bThin = pInputSide->thin;
 				outBrushSide++;
 			}
 		}
@@ -1007,7 +1011,7 @@ void CollisionBSPData_LoadEntityString( CCollisionBSPData *pBSPData )
 	pBSPData->numentitychars = lh.LumpSize();
 	MEM_ALLOC_CREDIT();
 	char szMapName[MAX_PATH] = { 0 };
-	V_strncpy( szMapName, lh.GetMapName(), sizeof( szMapName ) );
+	V_strncpy( szMapName, lh.GetDiskName(), sizeof( szMapName ) );
 	pBSPData->map_entitystring.Init( szMapName, lh.LumpOffset(), lh.LumpSize(), lh.LumpBase() );
 }
 

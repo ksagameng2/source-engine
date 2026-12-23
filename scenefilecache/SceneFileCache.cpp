@@ -163,6 +163,7 @@ bool CSceneFileCache::GetSceneCachedData( char const *pFilename, SceneCachedData
 		// not available
 		pData->sceneId = -1;
 		pData->msecs = 0;
+		pData->m_fLastSpeakSecs = 0;
 		pData->numSounds = 0;
 		return false;
 	}
@@ -173,6 +174,7 @@ bool CSceneFileCache::GetSceneCachedData( char const *pFilename, SceneCachedData
 	
 	pData->sceneId = iScene;
 	pData->msecs = pSummary->msecs;
+	pData->m_fLastSpeakSecs = pSummary->GetDurToSpeechEnd();
 	pData->numSounds = pSummary->numSounds;
 
 	return true;

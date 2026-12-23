@@ -1,3 +1,14 @@
+// ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
+// defined $PIXELFOGTYPE && defined $WRITEWATERFOGTODESTALPHA && ( $PIXELFOGTYPE != 1 ) && $WRITEWATERFOGTODESTALPHA
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPTINT && $LIGHTING_PREVIEW && $FASTPATHENVMAPTINT
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPCONTRAST && $LIGHTING_PREVIEW && $FASTPATHENVMAPCONTRAST
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
+// ($FLASHLIGHT || $FLASHLIGHTSHADOWS) && $LIGHTING_PREVIEW
+// defined $PIXELFOGTYPE && defined $WRITEWATERFOGTODESTALPHA && ( $PIXELFOGTYPE != 1 ) && $WRITEWATERFOGTODESTALPHA
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPTINT && $LIGHTING_PREVIEW && $FASTPATHENVMAPTINT
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPCONTRAST && $LIGHTING_PREVIEW && $FASTPATHENVMAPCONTRAST
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
+// ($FLASHLIGHT || $FLASHLIGHTSHADOWS) && $LIGHTING_PREVIEW
 #include "shaderlib/cshader.h"
 class portal_ps20_Static_Index
 {
@@ -17,6 +28,7 @@ public:
 	}
 	void SetHASALPHAMASK( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nHASALPHAMASK = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bHASALPHAMASK = true;
@@ -38,13 +50,15 @@ public:
 	}
 	void SetHASSTATICTEXTURE( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nHASSTATICTEXTURE = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bHASSTATICTEXTURE = true;
 #endif
 	}
 public:
-	portal_ps20_Static_Index( )
+	// CONSTRUCTOR
+	portal_ps20_Static_Index( IShaderShadow *pShaderShadow, IMaterialVar **params )
 	{
 #ifdef _DEBUG
 		m_bHASALPHAMASK = false;
@@ -63,7 +77,7 @@ public:
 		bool bAllStaticVarsDefined = m_bHASALPHAMASK && m_bHASSTATICTEXTURE;
 		Assert( bAllStaticVarsDefined );
 #endif // _DEBUG
-		return ( 8 * m_nHASALPHAMASK ) + ( 16 * m_nHASSTATICTEXTURE ) + 0;
+		return ( 4 * m_nHASALPHAMASK ) + ( 8 * m_nHASSTATICTEXTURE ) + 0;
 	}
 };
 #define shaderStaticTest_portal_ps20 psh_forgot_to_set_static_HASALPHAMASK + psh_forgot_to_set_static_HASSTATICTEXTURE + 0
@@ -85,30 +99,10 @@ public:
 	}
 	void SetADDSTATIC( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nADDSTATIC = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bADDSTATIC = true;
-#endif
-	}
-private:
-	int m_nHDRENABLED;
-#ifdef _DEBUG
-	bool m_bHDRENABLED;
-#endif
-public:
-	void SetHDRENABLED( int i )
-	{
-		Assert( i >= 0 && i <= 1 );
-		m_nHDRENABLED = i;
-#ifdef _DEBUG
-		m_bHDRENABLED = true;
-#endif
-	}
-	void SetHDRENABLED( bool i )
-	{
-		m_nHDRENABLED = i ? 1 : 0;
-#ifdef _DEBUG
-		m_bHDRENABLED = true;
 #endif
 	}
 private:
@@ -127,36 +121,61 @@ public:
 	}
 	void SetPIXELFOGTYPE( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nPIXELFOGTYPE = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bPIXELFOGTYPE = true;
 #endif
 	}
 public:
-	portal_ps20_Dynamic_Index()
+	// CONSTRUCTOR
+	portal_ps20_Dynamic_Index( IShaderDynamicAPI *pShaderAPI )
 	{
 #ifdef _DEBUG
 		m_bADDSTATIC = false;
 #endif // _DEBUG
 		m_nADDSTATIC = 0;
 #ifdef _DEBUG
-		m_bHDRENABLED = false;
+		m_bPIXELFOGTYPE = true;
 #endif // _DEBUG
-		m_nHDRENABLED = 0;
-#ifdef _DEBUG
-		m_bPIXELFOGTYPE = false;
-#endif // _DEBUG
-		m_nPIXELFOGTYPE = 0;
+		m_nPIXELFOGTYPE = ( pShaderAPI->GetSceneFogMode() == MATERIAL_FOG_LINEAR_BELOW_FOG_Z ) ;
 	}
 	int GetIndex()
 	{
 		// Asserts to make sure that we aren't using any skipped combinations.
 		// Asserts to make sure that we are setting all of the combination vars.
 #ifdef _DEBUG
-		bool bAllDynamicVarsDefined = m_bADDSTATIC && m_bHDRENABLED && m_bPIXELFOGTYPE;
+		bool bAllDynamicVarsDefined = m_bADDSTATIC && m_bPIXELFOGTYPE;
 		Assert( bAllDynamicVarsDefined );
 #endif // _DEBUG
-		return ( 1 * m_nADDSTATIC ) + ( 2 * m_nHDRENABLED ) + ( 4 * m_nPIXELFOGTYPE ) + 0;
+		return ( 1 * m_nADDSTATIC ) + ( 2 * m_nPIXELFOGTYPE ) + 0;
 	}
 };
-#define shaderDynamicTest_portal_ps20 psh_forgot_to_set_dynamic_ADDSTATIC + psh_forgot_to_set_dynamic_HDRENABLED + psh_forgot_to_set_dynamic_PIXELFOGTYPE + 0
+#define shaderDynamicTest_portal_ps20 psh_forgot_to_set_dynamic_ADDSTATIC + 0
+
+static const ShaderComboInformation_t s_DynamicComboArray_portal_ps20[2] = 
+{
+	{ "ADDSTATIC", 0, 1 },
+	{ "PIXELFOGTYPE", 0, 1 },
+};
+
+static const ShaderComboInformation_t s_StaticComboArray_portal_ps20[2] = 
+{
+	{ "HASALPHAMASK", 0, 1 },
+	{ "HASSTATICTEXTURE", 0, 1 },
+};
+static const ShaderComboSemantics_t portal_ps20_combos =
+{
+	"portal_ps20", s_DynamicComboArray_portal_ps20, 2, s_StaticComboArray_portal_ps20, 2 
+};
+
+class ConstructMe_portal_ps20
+{
+public:
+	ConstructMe_portal_ps20()
+	{
+		GetShaderDLL()->AddShaderComboInformation( &portal_ps20_combos );
+	}
+};
+
+static ConstructMe_portal_ps20 s_ConstructMe_portal_ps20;

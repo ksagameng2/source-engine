@@ -42,6 +42,7 @@
 #include "materialsystem/itexture.h"
 #include "render.h"
 #include "iclientvirtualreality.h"
+#include "tier1/callqueue.h"
 
 #if defined( REPLAY_ENABLED )
 #include "replay/iclientreplay.h"
@@ -64,6 +65,7 @@ void R_DrawLightmaps( IWorldRenderList *pList, int pageId );
 void R_DrawIdentityBrushModel( IWorldRenderList *pRenderList, model_t *model );
 
 static ConVar mat_color_projection( "mat_color_projection", "0", FCVAR_ARCHIVE );
+static ConVar r_brush_queue_mode( "r_brush_queue_mode", "0", FCVAR_CHEAT );
 
 /*
 
@@ -226,7 +228,7 @@ void V_RenderView( void )
 	VPROF( "V_RenderView" );
 	MDLCACHE_COARSE_LOCK_(g_pMDLCache);
 
-	bool bCanRenderWorld = ( host_state.worldmodel != NULL ) && cl.IsActive();
+	bool bCanRenderWorld = ( host_state.worldmodel != NULL ) && GetBaseLocalClient().IsActive();
 
 #if defined( REPLAY_ENABLED )
 	if ( g_pClientReplay && Replay_IsSupportedModAndPlatform() )
@@ -257,6 +259,7 @@ void V_RenderView( void )
 		// since we know we're going to render the world, check for lightmap updates while it is easy
 		// to tear down and rebuild
 		R_CheckForLightingConfigChanges();
+		R_CheckForPaintmapChanges();
 		// We can get into situations where some other material system app
 		// is trying to start up; in those cases, we shouldn't render...
 		vrect_t scr_vrect = videomode->GetClientViewRect();
@@ -301,6 +304,33 @@ public:
 		bool bDrawOpaque = ( mode != DBM_DRAW_TRANSLUCENT_ONLY );
 		bool bDrawTranslucent = ( mode != DBM_DRAW_OPAQUE_ONLY );
 		R_DrawBrushModel( baseentity, model, origin, angles, DEPTH_MODE_NORMAL, bDrawOpaque, bDrawTranslucent );
+	}
+
+	virtual void DrawBrushModelArray( IMatRenderContext* pRenderContext, int nCount,
+		const BrushArrayInstanceData_t *pInstanceData, int nModelTypeFlags )
+	{
+#ifdef _DEBUG
+		for ( int i = 0; i < nCount; ++i )
+		{
+			Assert( pRenderContext->IsRenderData( pInstanceData[i].m_pBrushToWorld ) );
+		}
+#endif
+
+		ICallQueue *pCallQueue = pRenderContext->GetCallQueue();
+		if ( !pCallQueue || r_brush_queue_mode.GetInt() == 0 )
+		{
+			R_DrawBrushModelArray( pRenderContext, nCount, pInstanceData, nModelTypeFlags );
+		}
+		else
+		{
+			CMatRenderData< BrushArrayInstanceData_t > brushArrayData( pRenderContext );
+			if ( !pRenderContext->IsRenderData( pInstanceData ) )
+			{
+				pInstanceData = brushArrayData.Lock( nCount, pInstanceData );
+			}
+
+			pCallQueue->QueueCall( static_cast<void (*)(int, const BrushArrayInstanceData_t *, int)>( R_DrawBrushModelArray ), nCount, pInstanceData, nModelTypeFlags );
+		}
 	}
 
 	// Draw brush model shadow
@@ -374,7 +404,7 @@ public:
 		g_EngineRenderer->DrawSceneEnd();
 	}
 	 
-	void GetVisibleFogVolume( const Vector& vEyePoint, VisibleFogVolumeInfo_t *pInfo )
+	void GetVisibleFogVolume( const Vector& vEyePoint, const VisOverrideData_t *pVisOverrideData, VisibleFogVolumeInfo_t *pInfo )
 	{
 		R_GetVisibleFogVolume( vEyePoint, pInfo );
 	}
@@ -495,7 +525,7 @@ public:
 
 	int GetViewEntity( void )
 	{
-		return cl.m_nViewEntity;
+		return GetBaseLocalClient().m_nViewEntity;
 	}
 
 	float GetFieldOfView( void )
@@ -505,17 +535,17 @@ public:
 
 	unsigned char **GetAreaBits( void )
 	{
-		return cl.GetAreaBits_BackwardCompatibility();
+		return GetBaseLocalClient().GetAreaBits_BackwardCompatibility();
 	}
 
 	virtual void SetAreaState( 
 			unsigned char chAreaBits[MAX_AREA_STATE_BYTES],
 			unsigned char chAreaPortalBits[MAX_AREA_PORTAL_STATE_BYTES] )
 	{
-		*cl.GetAreaBits_BackwardCompatibility() = 0; // Clear the b/w compatibiltiy thing.
-		memcpy( cl.m_chAreaBits, chAreaBits, MAX_AREA_STATE_BYTES );
-		memcpy( cl.m_chAreaPortalBits, chAreaPortalBits, MAX_AREA_PORTAL_STATE_BYTES );
-		cl.m_bAreaBitsValid = true;
+		*GetBaseLocalClient().GetAreaBits_BackwardCompatibility() = 0; // Clear the b/w compatibiltiy thing.
+		memcpy( GetBaseLocalClient().m_chAreaBits, chAreaBits, MAX_AREA_STATE_BYTES );
+		memcpy( GetBaseLocalClient().m_chAreaPortalBits, chAreaPortalBits, MAX_AREA_PORTAL_STATE_BYTES );
+		GetBaseLocalClient().m_bAreaBitsValid = true;
 	}
 
 	// World fog for world rendering
@@ -558,19 +588,19 @@ public:
 	}
 
 	// Push, pop views
-	virtual void Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes )
+	virtual void Push3DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes )
 	{
-		g_EngineRenderer->Push3DView( view, nFlags, pRenderTarget, frustumPlanes, NULL );
+		g_EngineRenderer->Push3DView( pRenderContext, view, nFlags, pRenderTarget, frustumPlanes, NULL );
 	}
 
-	virtual void Push2DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes )
+	virtual void Push2DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes )
 	{
-		g_EngineRenderer->Push2DView( view, nFlags, pRenderTarget, frustumPlanes );
+		g_EngineRenderer->Push2DView( pRenderContext, view, nFlags, pRenderTarget, frustumPlanes );
 	}
 
-	virtual void PopView( Frustum frustumPlanes )
+	virtual void PopView( IMatRenderContext *pRenderContext, Frustum frustumPlanes )
  	{
-		g_EngineRenderer->PopView( frustumPlanes );
+		g_EngineRenderer->PopView( pRenderContext, frustumPlanes );
 	}
 
 	virtual void SetMainView( const Vector &vecOrigin, const QAngle &angles )
@@ -608,9 +638,9 @@ public:
 		g_EngineRenderer->EndUpdateLightmaps();
 	}
 
-	virtual void Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes, ITexture* pDepthTexture )
+	virtual void Push3DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes, ITexture* pDepthTexture )
 	{
-		g_EngineRenderer->Push3DView( view, nFlags, pRenderTarget, frustumPlanes, pDepthTexture );
+		g_EngineRenderer->Push3DView( pRenderContext, view, nFlags, pRenderTarget, frustumPlanes, pDepthTexture );
 	}
 
 	void GetMatricesForView( const CViewSetup &view, VMatrix *pWorldToView, VMatrix *pViewToProjection, VMatrix *pWorldToProjection, VMatrix *pWorldToPixels )
@@ -625,3 +655,19 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CVRenderView, IVRenderView, VENGINE_RENDERVIE
 
 
 
+
+bool IVRenderView::IsViewEntity( int entindex )
+{
+	return GetViewEntity() == entindex;
+}
+
+bool IVRenderView::DoesBrushModelNeedPowerOf2Framebuffer( const model_t *model )
+{
+	return model && ( model->flags & MODELFLAG_FRAMEBUFFER_TEXTURE );
+}
+
+void IVRenderView::DrawBrushModelShadowDepth( IClientEntity *entity, model_t *model,
+	const Vector &origin, const QAngle &angles, bool translucent )
+{
+	DrawBrushModelShadowDepth( entity, model, origin, angles, DEPTH_MODE_SHADOW );
+}

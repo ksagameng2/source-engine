@@ -1,23 +1,25 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//====== Copyright © 1996-2006, Valve Corporation, All rights reserved. =======//
 //
 // Purpose: Uploads gamestats via the SteamWorks API. 
 //
 //=============================================================================//
 
-#ifndef STEAMWORKS_GAMESTATS_H
+#if !defined( STEAMWORKS_GAMESTATS_H ) && !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
 #define STEAMWORKS_GAMESTATS_H
 #ifdef _WIN32
 #pragma once
 #endif
 
 #include "igamesystem.h"
-#include "GameEventListener.h"
+#include "gameeventlistener.h"
 #include "steam/steam_api.h"
 #include "utlvector.h"
 
-#ifndef	_X360
+#ifndef	 _GAMECONSOLE
 #include "steam/isteamgamestats.h"
 #endif
+
+#include "utlvector.h"
 
 // Container to hold all the KeyValue stats to send only if the convar "steamworks_immediate_upload" is set to 0.
 // Otherwise, the stats are uploaded as they are received.
@@ -28,13 +30,7 @@ struct ClientServerSession_t
 	uint64				m_ServerSessionID;
 	RTime32				m_ConnectTime;
 	RTime32				m_DisconnectTime;
-
-	void Reset()
-	{
-		m_ServerSessionID = 0;
-		m_ConnectTime = 0;
-		m_DisconnectTime = 0;
-	}
+//	const char*			m_pszGameType;
 };
 
 //used to drive most of the game stat event handlers as well as track basic stats under the hood of CBaseGameStats
@@ -88,7 +84,14 @@ public:
 #ifdef CLIENT_DLL
 	void ClientDisconnect();
 	void ClearServerSessionID() { m_ServerSessionID = 0 ;}
-	int  GetNumServerConnects() { return m_iServerConnectCount; }		
+	int  GetNumServerConnects() { return m_ServerSessions.Count(); }
+	
+	// Return duration in seconds of most recent server session. If still connected to a server, returns duration since connection. Returns -1 if no server sessions exist.
+	int  GetMostRecentServerSessionDuration();		
+	
+	bool IsSessionInProgress() const;		// returns true if a server session is currently in progress
+
+	void WriteClientSessionLookupTable();
 #endif
 
 	bool IsCollectingDetails() { return m_bCollectingDetails; }
@@ -105,7 +108,6 @@ public:
 	// Level init, shutdown
 	virtual void LevelInitPreEntity() {}
 	virtual void LevelInitPostEntity() {}
-	virtual void LevelShutdown();
 
 	virtual void OnSave() {}
 	virtual void OnRestore() {}
@@ -124,15 +126,9 @@ public:
 	RTime32 GetStartTime() { return m_StartTime; }
 	RTime32 GetEndTime() { return m_EndTime; }
 
-#ifdef	CLIENT_DLL
-	uint64 GetServerSessionID() { return m_ServerSessionID; }
-#endif
-
-	uint64		GetSessionID() { return m_SessionID; }
-	void		ClearSessionID();
 
 private:
-	void		UploadCvars();
+
 	void		Reset();
 	bool		VerifyInterface();
 	int			GetHumanCountInGame();
@@ -144,11 +140,8 @@ private:
 	EResult		WriteInt64ToTable( const uint64 value, uint64 iTableID, const char *pzRow );
 	EResult		WriteFloatToTable( const float value, uint64 iTableID, const char *pzRow );
 	EResult		WriteStringToTable( const char *pzValue, uint64 iTableID, const char *pzRow );
-	EResult		WriteOptionalFloatToTable( KeyValues *pKV, const char* keyName, uint64 iTableID, const char *pzRow);
-	EResult		WriteOptionalIntToTable( KeyValues *pKV, const char* keyName, uint64 iTableID, const char *pzRow );
-
 	ISteamGameStats* GetInterface( void );	
-	EResult		ParseKeyValuesAndSendStats( KeyValues *pKV, bool bIncludeClientsServerSessionID = true );
+	EResult		ParseKeyValuesAndSendStats( KeyValues *pKV );
 	void		ServerAddressToInt();
 
 	ISteamGameStats*	m_SteamWorksInterface;
@@ -156,7 +149,6 @@ private:
 	uint64				m_UserID;
 	uint32				m_iAppID;
 	uint32				m_iServerIP;
-	int					m_nClientJoinMethod;
 	char				m_pzServerIP[MAX_PATH];
 	char				m_pzMapStart[MAX_PATH];
 	char				m_pzHostName[MAX_PATH];
@@ -175,6 +167,7 @@ private:
 
 #ifdef	CLIENT_DLL
 	uint64				m_ServerSessionID;
+	CUtlVector<ClientServerSession_t>	m_ServerSessions;
 #endif
 
 	bool				m_ServiceTicking;
@@ -183,9 +176,6 @@ private:
 	bool				m_UploadedStats;
 
 	KeyValueStatList	m_StatsToSend;
-
-	ClientServerSession_t m_ActiveSession;
-	int					m_iServerConnectCount;
 };
 
 CSteamWorksGameStatsUploader& GetSteamWorksSGameStatsUploader();

@@ -1,7 +1,6 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
 #include "cbase.h"
 
-#include "KeyValues.h"
+#include "keyvalues.h"
 #include "cdll_client_int.h"
 #include "view_scene.h"
 #include "viewrender.h"
@@ -11,7 +10,7 @@
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/imaterialvar.h"
 
-#include "ScreenSpaceEffects.h"
+#include "screenspaceeffects.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"

@@ -85,6 +85,9 @@ public:
 };
 
 
+#define EVENT_DEBUG_ID_INIT			42
+#define EVENT_DEBUG_ID_SHUTDOWN		13
+
 abstract_class IGameEventListener2
 {
 public:
@@ -118,6 +121,7 @@ public:
 	// create an event by name, but doesn't fire it. returns NULL is event is not
 	// known or no listener is registered for it. bForce forces the creation even if no listener is active
 	virtual IGameEvent *CreateEvent( const char *name, bool bForce = false ) = 0;
+	IGameEvent *CreateEvent( const char *name, bool bForce, int *pCookie ) { return CreateEvent( name, bForce ); }
 
 	// fires a server event created earlier, if bDontBroadcast is set, event is not send to clients
 	virtual bool FireEvent( IGameEvent *event, bool bDontBroadcast = false ) = 0;

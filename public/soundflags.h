@@ -128,8 +128,10 @@ enum SoundFlags_t
 	SND_SHOULDPAUSE		= (1<<7),		// this sound should be paused if the game is paused
 	SND_IGNORE_PHONEMES	= (1<<8),
 	SND_IGNORE_NAME		= (1<<9),		// used to change all sounds emitted by an entity, regardless of scriptname
+	SND_IS_SCRIPTHANDLE			= (1<<10),		// server has passed the actual SoundEntry instead of wave filename
 
-	SND_DO_NOT_OVERWRITE_EXISTING_ON_CHANNEL = (1<<10),
+	SND_UPDATE_DELAY_FOR_CHOREO	= (1<<11),		// True if we have to update snd_delay_for_choreo with the IO latency.
+	SND_GENERATE_GUID			= (1<<12),		// True if we generate the GUID when we send the sound.
 };
 
 #define SND_FLAG_BITS_ENCODE 11
@@ -147,6 +149,11 @@ enum SoundFlags_t
 
 // Subtract one to leave room for the sign bit
 #define MAX_SOUND_DELAY_MSEC				(1<<(MAX_SOUND_DELAY_MSEC_ENCODE_BITS-1))    // 4096 msec or about 4 seconds
+
+#define MAX_SOUND_SEED_BITS		6	// Used to encode 0-63 for seeding client side sound operators
+#define MIN_SOUND_SEED_VALUE	0
+#define MAX_SOUND_SEED_VALUE	((1<<MAX_SOUND_SEED_BITS)-1)
+#define MAX_SOUND_RNDWAVE_NUM	MAX_SOUND_SEED_VALUE
 
 //-----------------------------------------------------------------------------
 // common pitch values

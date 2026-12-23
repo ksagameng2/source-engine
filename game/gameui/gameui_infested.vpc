@@ -1,0 +1,29 @@
+//-----------------------------------------------------------------------------
+//	GAMEUI_INFESTED.VPC
+//
+//	Project Script
+//-----------------------------------------------------------------------------
+
+$Macro SRCDIR		"..\.."
+$Macro GAMENAME 	"infested"
+
+$Include "$SRCDIR\game\gameui\gameui_base.vpc"
+
+$Configuration
+{
+	$Compiler
+	{
+		$AdditionalIncludeDirectories	"$BASE;$SRCDIR\game\gameui\infested"
+		$PreprocessorDefinitions	"$BASE;INFESTED_DLL;INFESTED_PARTICLES;USES_PERSISTENT_ITEMS"
+	}
+}
+
+$Project "GameUI (Infested)"
+{
+	$Folder	"Source Files"
+	{
+		$Folder	"Infested"
+		{
+		}
+	}
+}

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -8,13 +8,12 @@
 #include "cbase.h"
 #include "c_ai_basenpc.h"
 #include "beam_shared.h"
-#include "prop_portal_shared.h"
 
 
 #define ROCKET_TURRET_LASER_ATTACHMENT 2
 #define ROCKET_TURRET_LASER_RANGE 8192
 
-#define ROCKET_TURRET_END_POINT_PULSE_SCALE 5.0f
+#define ROCKET_TURRET_END_POINT_PULSE_SIZE 25.0f
 
 
 class C_NPC_RocketTurret : public C_AI_BaseNPC
@@ -41,7 +40,6 @@ private:
 	int		m_iLaserState;
 
 	int		m_nSiteHalo;
-	float	m_fPulseOffset;
 	QAngle  m_vecCurrentAngles;
 
 	CTraceFilterSkipTwoEntities		m_filterBeams;
@@ -79,7 +77,6 @@ void C_NPC_RocketTurret::Spawn( void )
 	SetNextClientThink( CLIENT_THINK_ALWAYS );
 
 	m_pBeam = NULL;
-	m_fPulseOffset = RandomFloat( 0.0f, 2.0f * M_PI );
 
 	BaseClass::Spawn();
 }
@@ -161,7 +158,7 @@ void C_NPC_RocketTurret::LaserOn( void )
 	Ray_t rayPath;
 	rayPath.Init( vecMuzzle, vecMuzzle + vecAimDir * ROCKET_TURRET_LASER_RANGE );
 
-	if ( UTIL_Portal_TraceRay_Beam( rayPath, MASK_SHOT, &m_filterBeams, &fEndFraction ) )
+	if ( UTIL_Portal_TraceRay_Beam( rayPath, MASK_VISIBLE_AND_NPCS, &m_filterBeams, &fEndFraction ) )
 		vEndPoint = vecMuzzle + vecAimDir * ROCKET_TURRET_LASER_RANGE;	// Trace went through portal and endpoint is unknown
 	else
 		vEndPoint = vecMuzzle + vecAimDir * ROCKET_TURRET_LASER_RANGE * fEndFraction;	// Trace hit a wall
@@ -173,5 +170,5 @@ void C_NPC_RocketTurret::LaserOn( void )
 
 float C_NPC_RocketTurret::LaserEndPointSize( void )
 {
-	return ( MAX( 0.0f, sinf( gpGlobals->curtime * M_PI + m_fPulseOffset ) ) ) * ROCKET_TURRET_END_POINT_PULSE_SCALE + 1.0f;
+	return ROCKET_TURRET_END_POINT_PULSE_SIZE;
 }

@@ -76,6 +76,15 @@ public:
 	operator int () const { return m_nIndex; }
 };
 
+//-----------------------------------------------------------------------------
+// Indicates the type of translucency of an unmodulated renderable
+//-----------------------------------------------------------------------------
+enum RenderableTranslucencyType_t
+{
+	RENDERABLE_IS_OPAQUE = 0,
+	RENDERABLE_IS_TRANSLUCENT,
+	RENDERABLE_IS_TWO_PASS,	// has both translucent and opaque sub-partsa
+};
 
 //-----------------------------------------------------------------------------
 // Model info interface
@@ -121,8 +130,8 @@ public:
 	virtual void					*GetModelExtraData( const model_t *model ) = 0;
 	virtual bool					ModelHasMaterialProxy( const model_t *model ) const = 0;
 	virtual bool					IsTranslucent( model_t const* model ) const = 0;
+	virtual bool					UsesEnvCubemap( const model_t *model ) const { return false; }
 	virtual bool					IsTranslucentTwoPass( const model_t *model ) const = 0;
-	virtual void					RecomputeTranslucency( const model_t *model, int nSkin, int nBody, void /*IClientRenderable*/ *pClientRenderable, float fInstanceAlphaModulate=1.0f) = 0;
 	virtual int						GetModelMaterialCount( const model_t* model ) const = 0;
 	virtual void					GetModelMaterials( const model_t *model, int count, IMaterial** ppMaterial ) = 0;
 	virtual bool					IsModelVertexLit( const model_t *model ) const = 0;
@@ -133,7 +142,10 @@ public:
 	virtual const studiohdr_t		*FindModel( const studiohdr_t *pStudioHdr, void **cache, const char *modelname ) const = 0;
 	virtual const studiohdr_t		*FindModel( void *cache ) const = 0;
 	virtual	virtualmodel_t			*GetVirtualModel( const studiohdr_t *pStudioHdr ) const = 0;
-	virtual byte					*GetAnimBlock( const studiohdr_t *pStudioHdr, int iBlock ) const = 0;
+	virtual byte					*GetAnimBlock( const studiohdr_t *pStudioHdr, int nBlock, bool bPreloadIfMissing = true ) const = 0;
+	virtual bool					HasAnimBlockBeenPreloaded( const studiohdr_t *pStudioHdr, int nBlock ) const = 0;
+	virtual bool					UsesStaticLighting( const model_t *model ) const = 0;
+	virtual KeyValues				*GetModelKeyValues( const model_t *pModel ) = 0;
 
 	// Available on client only!!!
 	virtual void					GetModelMaterialColorAndLighting( const model_t *model, Vector const& origin,
@@ -183,9 +195,6 @@ public:
 	virtual void					GetBrushModelPlane( const model_t *model, int nIndex, cplane_t &plane, Vector *pOrigin ) const = 0;
 	virtual int						GetSurfacepropsForVirtualTerrain( int index ) = 0;
 
-	// Poked by engine host system
-	virtual void					OnLevelChange() = 0;
-
 	virtual int						GetModelClientSideIndex( const char *name ) const = 0;
 
 	// Returns index of model by name, dynamically registered if not already known.
@@ -193,13 +202,9 @@ public:
 
 	virtual bool					IsDynamicModelLoading( int modelIndex ) = 0;
 
-	virtual void					AddRefDynamicModel( int modelIndex ) = 0;
-	virtual void					ReleaseDynamicModel( int modelIndex ) = 0;
-
 	// Registers callback for when dynamic model has finished loading.
 	// Automatically adds reference, pair with ReleaseDynamicModel.
-	virtual bool					RegisterModelLoadCallback( int modelindex, IModelLoadCallback* pCallback, bool bCallImmediatelyIfLoaded = true ) = 0;
-	virtual void					UnregisterModelLoadCallback( int modelindex, IModelLoadCallback* pCallback ) = 0;
+	virtual RenderableTranslucencyType_t ComputeTranslucencyType( const model_t *model, int skin, int body );
 };
 
 typedef IVModelInfo IVModelInfo003;
@@ -208,8 +213,6 @@ typedef IVModelInfo IVModelInfo003;
 abstract_class IVModelInfoClient : public IVModelInfo
 {
 public:
-	virtual void OnDynamicModelsStringTableChange( int nStringIndex, const char *pString, const void *pData ) = 0;
-
 	// For tools only!
 	virtual const model_t *FindOrLoadModel( const char *name ) = 0;
 };
@@ -221,41 +224,6 @@ struct virtualterrainparams_t
 	int index;
 };
 
-
-//-----------------------------------------------------------------------------
-// Purpose: Force removal from callback list on destruction to avoid crashes.
-//-----------------------------------------------------------------------------
-inline IModelLoadCallback::~IModelLoadCallback()
-{
-#ifdef CLIENT_DLL
-	extern IVModelInfoClient *modelinfo;
-#else
-	extern IVModelInfo *modelinfo;
-#endif
-	if ( modelinfo )
-	{
-		modelinfo->UnregisterModelLoadCallback( -1, this );
-	}
-}
-
-
-
-//-----------------------------------------------------------------------------
-// Purpose: Automate refcount tracking on a model index
-//-----------------------------------------------------------------------------
-inline void CRefCountedModelIndex::Set( int i )
-{
-#ifdef CLIENT_DLL
-	extern IVModelInfoClient *modelinfo;
-#else
-	extern IVModelInfo *modelinfo;
-#endif
-	if ( i == m_nIndex )
-		return;
-	modelinfo->AddRefDynamicModel( i );
-	modelinfo->ReleaseDynamicModel( m_nIndex );
-	m_nIndex = i;
-}
 
 
 #endif // IVMODELINFO_H

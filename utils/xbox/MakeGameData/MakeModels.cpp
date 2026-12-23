@@ -313,7 +313,7 @@ static bool GenerateModelFiles( const char *pMdlFilename )
 			tempBuffer.EnsureCapacity( paddedSize );
 			V_StripExtension( pMdlFilename, szAniFilename, sizeof( szAniFilename ) );
 			V_strncat( szAniFilename, ".360.ani", sizeof( szAniFilename ) );
-			swappedSize = StudioByteSwap::ByteswapStudioFile( szAniFilename, tempBuffer.Base(), aniBuffer.PeekGet(), fileSize, (studiohdr_t*)mdlBuffer.Base(), CompressFunc );
+			swappedSize = StudioByteSwap::ByteswapStudioFile( szAniFilename, tempBuffer.Base(), tempBuffer.Size(), aniBuffer.PeekGet(), fileSize, (studiohdr_t*)mdlBuffer.Base(), CompressFunc );
 			if ( swappedSize > 0 )
 			{
 				// .ani buffer is replaced with swapped data
@@ -342,7 +342,7 @@ static bool GenerateModelFiles( const char *pMdlFilename )
 		tempBuffer.EnsureCapacity( paddedSize );
 		V_StripExtension( pMdlFilename, szPhyFilename, sizeof( szPhyFilename ) );
 		V_strncat( szPhyFilename, ".360.phy", sizeof( szPhyFilename ) );
-		swappedSize = StudioByteSwap::ByteswapStudioFile( szPhyFilename, tempBuffer.Base(), phyBuffer.PeekGet(), fileSize, (studiohdr_t*)mdlBuffer.Base(), CompressFunc );
+		swappedSize = StudioByteSwap::ByteswapStudioFile( szPhyFilename, tempBuffer.Base(), tempBuffer.Size(), phyBuffer.PeekGet(), fileSize, (studiohdr_t*)mdlBuffer.Base(), CompressFunc );
 		if ( swappedSize > 0 )
 		{
 			// .phy buffer is replaced with swapped data
@@ -364,7 +364,7 @@ static bool GenerateModelFiles( const char *pMdlFilename )
 		tempBuffer.EnsureCapacity( paddedSize );
 		V_StripExtension( pMdlFilename, szVtxFilename, sizeof( szVtxFilename ) );
 		V_strncat( szVtxFilename, ".dx90.360.vtx", sizeof( szVtxFilename ) );
-		swappedSize = StudioByteSwap::ByteswapStudioFile( szVtxFilename, tempBuffer.Base(), vtxBuffer.PeekGet(), fileSize, (studiohdr_t*)mdlBuffer.Base(), CompressFunc );
+		swappedSize = StudioByteSwap::ByteswapStudioFile( szVtxFilename, tempBuffer.Base(), tempBuffer.Size(), vtxBuffer.PeekGet(), fileSize, (studiohdr_t*)mdlBuffer.Base(), CompressFunc );
 		if ( swappedSize > 0 )
 		{
 			// .vtx buffer is replaced with swapped data
@@ -386,7 +386,7 @@ static bool GenerateModelFiles( const char *pMdlFilename )
 		tempBuffer.EnsureCapacity( paddedSize );
 		V_StripExtension( pMdlFilename, szVvdFilename, sizeof( szVvdFilename ) );
 		V_strncat( szVvdFilename, ".360.vvd", sizeof( szVvdFilename ) );
-		swappedSize = StudioByteSwap::ByteswapStudioFile( szVvdFilename, tempBuffer.Base(), vvdBuffer.PeekGet(), fileSize, (studiohdr_t*)mdlBuffer.Base(), CompressFunc );
+		swappedSize = StudioByteSwap::ByteswapStudioFile( szVvdFilename, tempBuffer.Base(), tempBuffer.Size(), vvdBuffer.PeekGet(), fileSize, (studiohdr_t*)mdlBuffer.Base(), CompressFunc );
 		if ( swappedSize > 0 )
 		{
 			// .vvd buffer is replaced with swapped data
@@ -408,7 +408,7 @@ static bool GenerateModelFiles( const char *pMdlFilename )
 	char szMdlFilename[MAX_PATH];
 	V_StripExtension( pMdlFilename, szMdlFilename, sizeof( szMdlFilename ) );
 	V_strncat( szMdlFilename, ".360.mdl", sizeof( szMdlFilename ) );
-	swappedSize = StudioByteSwap::ByteswapStudioFile( szMdlFilename, tempBuffer.Base(), mdlBuffer.PeekGet(), fileSize, NULL, CompressFunc );
+	swappedSize = StudioByteSwap::ByteswapStudioFile( szMdlFilename, tempBuffer.Base(), tempBuffer.Size(), mdlBuffer.PeekGet(), fileSize, NULL, CompressFunc );
 	if ( swappedSize > 0 )
 	{
 		// .mdl buffer is replaced with swapped data

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -11,6 +11,7 @@
 #include "materialsystem/imaterialsystem.h"
 #include <KeyValues.h>
 
+#include "imaterialproxydict.h"
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -60,6 +61,7 @@ bool CShieldProxy::Init( IMaterial *pMaterial, KeyValues *pKeyValues )
 	if( !foundVar )
 		return false;
 
+	pMaterial->SetMaterialVarFlag( MATERIAL_VAR_ALPHA_MODIFIED_BY_PROXY, true );
 	m_ScrollRate = pKeyValues->GetFloat( "textureScrollRate", 1 );
 	m_ScrollAngle = pKeyValues->GetFloat( "textureScrollAngle", 0 );
 	return true;
@@ -69,7 +71,7 @@ void CShieldProxy::OnBind( C_BaseEntity *pEnt )
 {
 	if (m_AlphaVar)
 	{
-		m_AlphaVar->SetFloatValue( pEnt->m_clrRender->a );
+		m_AlphaVar->SetFloatValue( pEnt->GetRenderAlpha() );
 	}
 
 	if( !m_pTextureScrollVar )
@@ -107,4 +109,4 @@ IMaterial *CShieldProxy::GetMaterial()
 	return m_AlphaVar->GetOwningMaterial();
 }
 
-EXPOSE_INTERFACE( CShieldProxy, IMaterialProxy, "Shield" IMATERIAL_PROXY_INTERFACE_VERSION );
+EXPOSE_MATERIAL_PROXY( CShieldProxy, Shield );

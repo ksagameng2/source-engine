@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: A volume in which no portal can be placed. Keeps a global list loaded in from the map
 //			and provides an interface with which prop_portal can get this list and avoid successfully
@@ -20,6 +20,7 @@ class CFuncNoPortalVolume : public CBaseEntity
 {
 public:
 	DECLARE_CLASS( CFuncNoPortalVolume, CBaseEntity );
+	DECLARE_SERVERCLASS();
 
 	CFuncNoPortalVolume();
 	~CFuncNoPortalVolume();
@@ -43,7 +44,7 @@ public:
 	DECLARE_DATADESC();
 
 private:
-	bool					m_bActive;			// are we currently blocking portals
+	CNetworkVar( bool, m_bActive );			// are we currently blocking portals
 	unsigned int			m_iListIndex;		// what is my index into the global noportal_volume list
 	
 	

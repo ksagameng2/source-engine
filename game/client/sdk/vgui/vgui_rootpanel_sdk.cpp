@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -8,33 +8,64 @@
 #include "vgui_int.h"
 #include "ienginevgui.h"
 #include "vgui_rootpanel_sdk.h"
-#include "vgui/IVGui.h"
+#include "vgui/ivgui.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-C_SDKRootPanel *g_pRootPanel = NULL;
+using namespace vgui;
 
+static C_SDKRootPanel *g_pRootPanel[ MAX_SPLITSCREEN_PLAYERS ];
+static C_SDKRootPanel *g_pFullscreenRootPanel;
+
+void VGui_GetPanelList( CUtlVector< Panel * > &list )
+{
+	for ( int i = 0 ; i < MAX_SPLITSCREEN_PLAYERS; ++i )
+	{
+		list.AddToTail( g_pRootPanel[ i ] );
+	}
+}
 
 //-----------------------------------------------------------------------------
 // Global functions.
 //-----------------------------------------------------------------------------
 void VGUI_CreateClientDLLRootPanel( void )
 {
-	g_pRootPanel = new C_SDKRootPanel( enginevgui->GetPanel( PANEL_CLIENTDLL ) );
+	for ( int i = 0 ; i < MAX_SPLITSCREEN_PLAYERS; ++i )
+	{
+		g_pRootPanel[ i ] = new C_SDKRootPanel( enginevgui->GetPanel( PANEL_CLIENTDLL ) );
+	}
 }
 
 void VGUI_DestroyClientDLLRootPanel( void )
 {
-	delete g_pRootPanel;
-	g_pRootPanel = NULL;
+	for ( int i = 0 ; i < MAX_SPLITSCREEN_PLAYERS; ++i )
+	{
+		delete g_pRootPanel[ i ];
+		g_pRootPanel[ i ] = NULL;
+	}
 }
 
 vgui::VPANEL VGui_GetClientDLLRootPanel( void )
 {
-	return g_pRootPanel->GetVPanel();
+	ASSERT_LOCAL_PLAYER_RESOLVABLE();
+	return g_pRootPanel[ GET_ACTIVE_SPLITSCREEN_SLOT() ]->GetVPanel();
 }
 
+
+//-----------------------------------------------------------------------------
+// Purpose: Fullscreen root panel for shared hud elements during splitscreen
+// Output : vgui::Panel
+//-----------------------------------------------------------------------------
+vgui::Panel *VGui_GetFullscreenRootPanel( void )
+{
+	return g_pFullscreenRootPanel;
+}
+
+vgui::VPANEL VGui_GetFullscreenRootVPANEL( void )
+{
+	return g_pFullscreenRootPanel->GetVPanel();
+}
 
 //-----------------------------------------------------------------------------
 // C_SDKRootPanel implementation.

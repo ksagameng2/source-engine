@@ -143,6 +143,14 @@ public:
 				z > -tolerance && z < tolerance);
 	}
 
+	inline bool IsZeroFast( ) const RESTRICT
+	{
+		COMPILE_TIME_ASSERT( sizeof(vec_t) == sizeof(int) );
+		return ( *reinterpret_cast<const int *>(&x) == 0 &&
+				 *reinterpret_cast<const int *>(&y) == 0 &&
+				 *reinterpret_cast<const int *>(&z) == 0 );
+	}
+
 	vec_t	NormalizeInPlace();
 	Vector	Normalized() const;
 	bool	IsLengthGreaterThan( float val ) const;
@@ -184,7 +192,8 @@ public:
 
 	// 2d
 	vec_t	Length2D(void) const;					
-	vec_t	Length2DSqr(void) const;					
+	vec_t	Length2DSqr(void) const;
+	inline int LargestComponent() const;					
 
 	operator VectorByValue &()				{ return *((VectorByValue *)(this)); }
 	operator const VectorByValue &() const	{ return *((const VectorByValue *)(this)); }
@@ -1239,6 +1248,23 @@ inline vec_t VectorLength( const Vector& v )
 }
 
 
+
+inline int Vector::LargestComponent() const
+{
+	float flAbsx = fabs(x);
+	float flAbsy = fabs(y);
+	float flAbsz = fabs(z);
+	if ( flAbsx > flAbsy )
+	{
+		if ( flAbsx > flAbsz )
+			return 0;
+		return 2;
+	}
+	if ( flAbsy > flAbsz )
+		return 1;
+	return 2;
+}
+
 inline vec_t Vector::Length(void) const	
 {
 	CHECK_VALID(*this);
@@ -1460,6 +1486,16 @@ inline void VectorMax( const Vector &a, const Vector &b, Vector &result )
 	result.x = fpmax(a.x, b.x);
 	result.y = fpmax(a.y, b.y);
 	result.z = fpmax(a.z, b.z);
+}
+
+inline Vector VectorMin( const Vector &a, const Vector &b )
+{
+	return Vector( fpmin(a.x, b.x), fpmin(a.y, b.y), fpmin(a.z, b.z) );
+}
+
+inline Vector VectorMax( const Vector &a, const Vector &b )
+{
+	return Vector( fpmax(a.x, b.x), fpmax(a.y, b.y), fpmax(a.z, b.z) );
 }
 
 inline float ComputeVolume( const Vector &vecMins, const Vector &vecMaxs )

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -18,7 +18,7 @@ public:
 
 						C_Corpse( void );
 
-	virtual int			DrawModel( int flags );
+	virtual int			DrawModel( int flags, const RenderableInstance_t &instance );
 
 public:
 	// The player whom we are copying our data from

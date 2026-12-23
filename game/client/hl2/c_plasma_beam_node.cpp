@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -10,7 +10,7 @@
 #include "c_tracer.h"
 #include "particle_collision.h"
 #include "view.h"
-#include "clienteffectprecachesystem.h"
+#include "precache_register.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -18,9 +18,9 @@
 #define	PLASMASPARK_LIFETIME 0.5
 #define SPRAYS_PER_THINK		12
 
-CLIENTEFFECT_REGISTER_BEGIN( PrecacheEffectPlasmaBeam )
-CLIENTEFFECT_MATERIAL( "sprites/plasmaember" )
-CLIENTEFFECT_REGISTER_END()
+PRECACHE_REGISTER_BEGIN( GLOBAL, PrecacheEffectPlasmaBeam )
+PRECACHE( MATERIAL, "sprites/plasmaember" )
+PRECACHE_REGISTER_END()
 
 class  C_PlasmaBeamNode;
 
@@ -62,7 +62,7 @@ public:
 
 public:
 	void			ClientThink(void);
-	void			AddEntity( void );
+	bool			Simulate( void );
 	void			OnDataChanged(DataUpdateType_t updateType);
 	bool			ShouldDraw();
 	bool			m_bSprayOn;
@@ -173,6 +173,7 @@ C_PlasmaBeamNode::C_PlasmaBeamNode(void)
 {
 	m_bSprayOn			= false;
 	m_pFirePlasmaSpray = CPlasmaSpray::Create( "C_PlasmaBeamNode" );
+	AddToEntityList(ENTITY_LIST_SIMULATE);
 }
 
 //------------------------------------------------------------------------------
@@ -187,9 +188,10 @@ C_PlasmaBeamNode::~C_PlasmaBeamNode(void)
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-void C_PlasmaBeamNode::AddEntity( void )
+bool C_PlasmaBeamNode::Simulate( void )
 {
 	m_pFirePlasmaSpray->SetSortOrigin( GetAbsOrigin() );
+	return true;
 }
 
 //------------------------------------------------------------------------------

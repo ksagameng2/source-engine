@@ -1,8 +1,11 @@
+// ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
 #include "shaderlib/cshader.h"
 class emissive_scroll_blended_pass_vs30_Static_Index
 {
 public:
-	emissive_scroll_blended_pass_vs30_Static_Index( )
+	// CONSTRUCTOR
+	emissive_scroll_blended_pass_vs30_Static_Index( IShaderShadow *pShaderShadow, IMaterialVar **params )
 	{
 	}
 	int GetIndex()
@@ -33,6 +36,7 @@ public:
 	}
 	void SetCOMPRESSED_VERTS( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nCOMPRESSED_VERTS = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bCOMPRESSED_VERTS = true;
@@ -54,6 +58,7 @@ public:
 	}
 	void SetSKINNING( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nSKINNING = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bSKINNING = true;
@@ -75,13 +80,15 @@ public:
 	}
 	void SetMORPHING( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nMORPHING = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bMORPHING = true;
 #endif
 	}
 public:
-	emissive_scroll_blended_pass_vs30_Dynamic_Index()
+	// CONSTRUCTOR
+	emissive_scroll_blended_pass_vs30_Dynamic_Index( IShaderDynamicAPI *pShaderAPI )
 	{
 #ifdef _DEBUG
 		m_bCOMPRESSED_VERTS = false;
@@ -92,9 +99,9 @@ public:
 #endif // _DEBUG
 		m_nSKINNING = 0;
 #ifdef _DEBUG
-		m_bMORPHING = false;
+		m_bMORPHING = true;
 #endif // _DEBUG
-		m_nMORPHING = 0;
+		m_nMORPHING = pShaderAPI->IsHWMorphingEnabled() ;
 	}
 	int GetIndex()
 	{
@@ -107,4 +114,26 @@ public:
 		return ( 1 * m_nCOMPRESSED_VERTS ) + ( 2 * m_nSKINNING ) + ( 4 * m_nMORPHING ) + 0;
 	}
 };
-#define shaderDynamicTest_emissive_scroll_blended_pass_vs30 vsh_forgot_to_set_dynamic_COMPRESSED_VERTS + vsh_forgot_to_set_dynamic_SKINNING + vsh_forgot_to_set_dynamic_MORPHING + 0
+#define shaderDynamicTest_emissive_scroll_blended_pass_vs30 vsh_forgot_to_set_dynamic_COMPRESSED_VERTS + vsh_forgot_to_set_dynamic_SKINNING + 0
+
+static const ShaderComboInformation_t s_DynamicComboArray_emissive_scroll_blended_pass_vs30[3] = 
+{
+	{ "COMPRESSED_VERTS", 0, 1 },
+	{ "SKINNING", 0, 1 },
+	{ "MORPHING", 0, 1 },
+};
+static const ShaderComboSemantics_t emissive_scroll_blended_pass_vs30_combos =
+{
+	"emissive_scroll_blended_pass_vs30", s_DynamicComboArray_emissive_scroll_blended_pass_vs30, 3, NULL, 0 
+};
+
+class ConstructMe_emissive_scroll_blended_pass_vs30
+{
+public:
+	ConstructMe_emissive_scroll_blended_pass_vs30()
+	{
+		GetShaderDLL()->AddShaderComboInformation( &emissive_scroll_blended_pass_vs30_combos );
+	}
+};
+
+static ConstructMe_emissive_scroll_blended_pass_vs30 s_ConstructMe_emissive_scroll_blended_pass_vs30;

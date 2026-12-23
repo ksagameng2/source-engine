@@ -7,6 +7,7 @@
 
 #ifndef LIGHTCACHE_H
 #define LIGHTCACHE_H
+#include "tier2/tier2.h"
 #ifdef _WIN32
 #pragma once
 #endif
@@ -22,6 +23,11 @@ FORWARD_DECLARE_HANDLE( LightCacheHandle_t );
 struct LightingState_t;
 
 typedef Vector AmbientCube_t[6];
+
+//-----------------------------------------------------------------------------
+// Adds a world light to the ambient cube
+//-----------------------------------------------------------------------------
+void AddWorldLightToAmbientCube( dworldlight_t* pWorldLight, const Vector &vecLightingOrigin, AmbientCube_t &ambientCube, bool bNoLightCull = false );
 
 struct LightingState_t
 {
@@ -48,7 +54,7 @@ struct LightingState_t
 		return false;
 	}
 
-	void AddLocalLight( dworldlight_t *pLocalLight )
+	void AddLocalLight( dworldlight_t *pLocalLight, const Vector &vecLightingOrigin )
 	{
 		if ( numlights >= MAXLOCALLIGHTS )
 			return;
@@ -57,15 +63,31 @@ struct LightingState_t
 			if ( locallight[i] == pLocalLight )
 				return;
 		}
-		locallight[numlights] = pLocalLight;
-		numlights++;
+
+		// HACK for shipping: This isn't great to do in general, 
+		// but it's only used by code that is called to set decal lighting state. 
+		// It's not great since we may well be putting a strong light into the
+		// ambient cube; a sort a higher level could fix this, but it's pretty complex
+		// to do this and we want to limit risk
+
+		// Prevent the total number of local lights from exceeding the max we can deal with
+		extern ConVar r_worldlights;
+		int nWorldLights = min( g_pMaterialSystemHardwareConfig->MaxNumLights(), r_worldlights.GetInt() );
+		if ( numlights < nWorldLights )
+		{
+			locallight[numlights] = pLocalLight;
+			numlights++;
+			return;
+		}
+
+		AddWorldLightToAmbientCube( pLocalLight, vecLightingOrigin, r_boxcolor );
 	}
 
-	void AddAllLocalLights( const LightingState_t &src )
+	void AddAllLocalLights( const LightingState_t &src, const Vector &vecLightingOrigin )
 	{
 		for ( int i = 0; i < src.numlights; i++ )
 		{
-			AddLocalLight( src.locallight[i] );
+			AddLocalLight( src.locallight[i], vecLightingOrigin );
 		}
 	}
 
@@ -112,8 +134,9 @@ struct LightcacheGetDynamic_Stats
 	bool m_bHasDLights;
 	bool m_bNeedsSwitchableLightStyleUpdate;
 };
+
 ITexture *LightcacheGetDynamic( const Vector& origin, LightingState_t& lightingState, 
-							   LightcacheGetDynamic_Stats &stats,
+							   LightcacheGetDynamic_Stats &stats, const IClientRenderable* pRenderable,
 							   unsigned int flags = ( LIGHTCACHEFLAGS_STATIC | 
 						                              LIGHTCACHEFLAGS_DYNAMIC | 
 					                                  LIGHTCACHEFLAGS_LIGHTSTYLE ), bool bDebugModel=false );
@@ -128,7 +151,7 @@ void InvalidateStaticLightingCache(void);
 void ComputeDynamicLighting( const Vector& pt, const Vector* pNormal, Vector& color );
 
 // Computes an average color (of sorts) at a particular point + optional normal
-void ComputeLighting( const Vector& pt, const Vector* pNormal, bool bClamp, Vector& color, Vector *pBoxColors );
+void ComputeLighting( const Vector& pt, const Vector* pNormal, bool bClamp, bool bAddDynamicLightsToBox, Vector& color, Vector *pBoxColors );
 
 // Finds ambient lights
 dworldlight_t* FindAmbientLight();
@@ -145,10 +168,6 @@ bool StaticLightCacheAffectedByDynamicLight( LightCacheHandle_t handle );
 bool StaticLightCacheAffectedByAnimatedLightStyle( LightCacheHandle_t handle );
 bool StaticLightCacheNeedsSwitchableLightUpdate( LightCacheHandle_t handle );
 
-//-----------------------------------------------------------------------------
-// Adds a world light to the ambient cube
-//-----------------------------------------------------------------------------
-void AddWorldLightToAmbientCube( dworldlight_t* pWorldLight, const Vector &vecLightingOrigin, AmbientCube_t &ambientCube );
 
 void InitDLightGlobals( int nMapVersion );
 

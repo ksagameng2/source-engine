@@ -23,7 +23,8 @@ def build(bld):
 		'addbuiltin_ops.cpp',
 		'builtin_particle_ops.cpp',
 		'builtin_particle_render_ops.cpp',
-		'particle_sort.cpp',		
+		'particle_sort.cpp',
+		'particle_snapshot.cpp',
 		'particles.cpp',
 		'psheet.cpp'
 	]

@@ -46,6 +46,7 @@
 #include "materialsystem/imaterialproxy.h"
 #include "materialsystem/imaterialvar.h"
 #include "coordsize.h"
+#include <algorithm>
 #include "mempool.h"
 #ifndef SWDS
 #include "Overlay.h"
@@ -57,6 +58,7 @@
 #define BACKFACE_EPSILON	-0.01f
 
 #define BRUSHMODEL_DECAL_SORT_GROUP		MAX_MAT_SORT_GROUPS
+ConVar r_hidepaintedsurfaces( "r_hidepaintedsurfaces", "0", 0, "If enabled, hides all surfaces which have been painted." );
 const int MAX_VERTEX_FORMAT_CHANGES = 128;
 int g_MaxLeavesVisible = 512;
 
@@ -71,9 +73,9 @@ void Shader_BrushBegin( model_t *model, IClientEntity *baseentity = NULL );
 void Shader_BrushSurface( SurfaceHandle_t surfID, model_t *model, IClientEntity *baseentity = NULL );
 void Shader_BrushEnd( IMatRenderContext *pRenderContext, VMatrix const* brushToWorld, model_t *model, bool bShadowDepth, IClientEntity *baseentity = NULL );
 #ifdef NEWMESH
-void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t surfID, float overbright, CVertexBufferBuilder &builder );
+void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t surfID, CVertexBufferBuilder &builder );
 #else
-void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t surfID, float overbright, CMeshBuilder &builder );
+void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t surfID, CMeshBuilder &builder );
 #endif
 
 //-----------------------------------------------------------------------------
@@ -123,8 +125,9 @@ static ConVar r_drawleaf( "r_drawleaf", "-1", FCVAR_CHEAT, "Draw the specified l
 static ConVar r_drawworld( "r_drawworld", "1", FCVAR_CHEAT, "Render the world." );
 static ConVar r_drawfuncdetail( "r_drawfuncdetail", "1", FCVAR_CHEAT, "Render func_detail" );
 static ConVar fog_enable_water_fog( "fog_enable_water_fog", "1", FCVAR_CHEAT );
-static ConVar r_fastzreject( "r_fastzreject", "0", FCVAR_ALLOWED_IN_COMPETITIVE, "Activate/deactivates a fast z-setting algorithm to take advantage of hardware with fast z reject. Use -1 to default to hardware settings" );
+static ConVar r_fastzreject( "r_fastzreject", "0", FCVAR_NONE, "Activate/deactivates a fast z-setting algorithm to take advantage of hardware with fast z reject. Use -1 to default to hardware settings" );
 static ConVar r_fastzrejectdisp( "r_fastzrejectdisp", "0", 0, "Activates/deactivates fast z rejection on displacements (360 only). Only active when r_fastzreject is on." );
+ConVar r_skybox_draw_last( "r_skybox_draw_last", "1", 0, "Draws skybox after world brush geometry, rather than before." );
 
 
 //-----------------------------------------------------------------------------
@@ -285,19 +288,21 @@ public:
 		m_DispSortList.Init(materials->GetNumSortIDs(), 32);
 		m_DispAlphaSortList.Init( g_MaxLeavesVisible, 32 );
 		m_VisitedSurfs.Resize( nSurfaces );
+		m_leaves.EnsureCapacity(1024);
 		m_bSkyVisible = false;
+		m_bWaterVisible = false;
 	}
 
 	void Purge()
 	{
-		g_MaxLeavesVisible = max(g_MaxLeavesVisible,m_VisibleLeaves.Count());
+		g_MaxLeavesVisible = max(g_MaxLeavesVisible,m_leaves.Count());
 
-		m_VisibleLeaves.Purge();
-		m_VisibleLeafFogVolumes.Purge();
+		m_leaves.Purge();
 		for ( int i = 0; i < MAX_MAT_SORT_GROUPS; i++ )
 		{
 			m_ShadowHandles[i].Purge();
 			m_DlightSurfaces[i].Purge();
+			m_PaintedSurfaces[i].Purge();
 		}
 		m_SortList.Shutdown();
 		m_AlphaSortList.Shutdown();
@@ -307,23 +312,24 @@ public:
 
 	void Reset()
 	{
-		g_MaxLeavesVisible = max(g_MaxLeavesVisible,m_VisibleLeaves.Count());
+		g_MaxLeavesVisible = max(g_MaxLeavesVisible,m_leaves.Count());
 		m_SortList.Reset();
 		m_AlphaSortList.Reset();
 		m_DispSortList.Reset();
 		m_DispAlphaSortList.Reset();
 
 		m_bSkyVisible = false;
+		m_bWaterVisible = false;
 		for (int j = 0; j < MAX_MAT_SORT_GROUPS; ++j)
 		{
 			//Assert(pRenderList->m_ShadowHandles[j].Count() == 0 );
 			m_ShadowHandles[j].RemoveAll();
 			m_DlightSurfaces[j].RemoveAll();
+			m_PaintedSurfaces[j].RemoveAll();
 		}
 
 		// We haven't found any visible leafs this frame
-		m_VisibleLeaves.RemoveAll();
-		m_VisibleLeafFogVolumes.RemoveAll();
+		m_leaves.RemoveAll();
 
 		m_VisitedSurfs.ClearAll();
 	}
@@ -341,15 +347,18 @@ public:
 	// list of surfaces with dynamic lightmaps
 	CUtlVector<SurfaceHandle_t>	m_DlightSurfaces[MAX_MAT_SORT_GROUPS];
 
+	// list of surfaces with paint
+	CUtlVector<SurfaceHandle_t>	m_PaintedSurfaces[MAX_MAT_SORT_GROUPS];
+
 	//-------------------------------------------------------------------------
 	// Used to generate a list of the leaves visited, and in back-to-front order
 	// for this frame of rendering
 	//-------------------------------------------------------------------------
-	CUtlVector<LeafIndex_t>		m_VisibleLeaves;
-	CUtlVector<LeafFogVolume_t>	m_VisibleLeafFogVolumes;
+	CUtlVector<WorldListLeafData_t>	m_leaves;
 
 	CVisitedSurfs m_VisitedSurfs;
 	bool						m_bSkyVisible;
+	bool						m_bWaterVisible;
 
 	static CObjectPool<CWorldRenderList> g_Pool;
 };
@@ -433,11 +442,12 @@ bool DlightSurfaceSetQueuingFlag(SurfaceHandle_t surfID) { return false; }
 //-----------------------------------------------------------------------------
 void Shader_TranslucentWorldSurface( CWorldRenderList *pRenderList, SurfaceHandle_t surfID )
 {
-	Assert( !SurfaceHasDispInfo( surfID ) && (pRenderList->m_VisibleLeaves.Count() > 0) );
+	Assert( !SurfaceHasDispInfo( surfID ) && (pRenderList->m_leaves.Count() > 0) );
 
 	// Hook into the chain of translucent objects for this leaf
 	int sortGroup = MSurf_SortGroup( surfID );
-	pRenderList->m_AlphaSortList.AddSurfaceToTail( surfID, sortGroup, pRenderList->m_VisibleLeaves.Count()-1 );
+	pRenderList->m_AlphaSortList.AddSurfaceToTail( surfID, sortGroup, pRenderList->m_leaves.Count()-1 );
+	pRenderList->m_leaves.Tail().translucentSurfaceCount++;
 	if ( MSurf_Flags( surfID ) & (SURFDRAW_HASLIGHTSYTLES|SURFDRAW_HASDLIGHT) )
 	{
 		pRenderList->m_DlightSurfaces[sortGroup].AddToTail( surfID );
@@ -475,6 +485,11 @@ inline void Shader_WorldSurface( CWorldRenderList *pRenderList, SurfaceHandle_t 
 	{
 		pRenderList->m_SortList.AddSurfaceToTail( surfID, nSortGroup, nMaterialSortID );
 	}
+
+	if ( ( MSurf_Flags( surfID ) & (SURFDRAW_PAINTED|SURFDRAW_NODE) ) == (SURFDRAW_PAINTED|SURFDRAW_NODE) )
+	{
+		pRenderList->m_PaintedSurfaces[nSortGroup].AddToTail( surfID );
+	}
 }
 
 // The NoCull flavor of this function optimizes for shadow depth map rendering
@@ -498,7 +513,7 @@ inline void Shader_WorldSurfaceNoCull( CWorldRenderList *pRenderList, SurfaceHan
 //-----------------------------------------------------------------------------
 void Shader_TranslucentDisplacementSurface( CWorldRenderList *pRenderList, SurfaceHandle_t surfID )
 {
-	Assert( SurfaceHasDispInfo( surfID ) && (pRenderList->m_VisibleLeaves.Count() > 0));
+	Assert( SurfaceHasDispInfo( surfID ) && (pRenderList->m_leaves.Count() > 0));
 
 	// For translucent displacement surfaces, they can exist in many
 	// leaves. We want to choose the leaf that's closest to the camera
@@ -521,12 +536,14 @@ void Shader_TranslucentDisplacementSurface( CWorldRenderList *pRenderList, Surfa
 		pRenderList->m_DlightSurfaces[sortGroup].AddToTail( surfID );
 		if ( !DlightSurfaceSetQueuingFlag(surfID) )
 		{
-			pRenderList->m_DispAlphaSortList.AddSurfaceToTail(surfID, sortGroup, pRenderList->m_VisibleLeaves.Count()-1);
+			pRenderList->m_DispAlphaSortList.AddSurfaceToTail(surfID, sortGroup, pRenderList->m_leaves.Count()-1);
+			pRenderList->m_leaves.Tail().translucentSurfaceCount++;
 		}
 	}
 	else
 	{
-		pRenderList->m_DispAlphaSortList.AddSurfaceToTail(surfID, sortGroup, pRenderList->m_VisibleLeaves.Count()-1);
+		pRenderList->m_DispAlphaSortList.AddSurfaceToTail(surfID, sortGroup, pRenderList->m_leaves.Count()-1);
+		pRenderList->m_leaves.Tail().translucentSurfaceCount++;
 	}
 }
 
@@ -559,7 +576,29 @@ void Shader_DisplacementSurface( CWorldRenderList *pRenderList, SurfaceHandle_t 
 //-----------------------------------------------------------------------------
 // Purpose: This draws a single surface using the dynamic mesh
 //-----------------------------------------------------------------------------
-void Shader_DrawSurfaceDynamic( IMatRenderContext *pRenderContext, SurfaceHandle_t surfID, bool bShadowDepth )
+void Shader_GetSurfVertexAndIndexCount( SurfaceHandle_t surfaceHandle, int *pVertexCount, int *pIndexCount )
+{
+	*pVertexCount = *pIndexCount = 0;
+
+	if ( SurfaceHasPrims( surfaceHandle ) )
+	{
+		mprimitive_t *pPrim = &host_state.worldbrush->primitives[MSurf_FirstPrimID( surfaceHandle )];
+		// I don't understand why the vertCount would be 0 here, but that's what the old code says
+		if ( pPrim->vertCount == 0 )
+		{
+			*pVertexCount = MSurf_VertCount( surfaceHandle );
+			*pIndexCount = pPrim->indexCount;
+		}
+	}
+	else
+	{
+		// Triangle strip
+		*pVertexCount = MSurf_VertCount( surfaceHandle );
+		*pIndexCount = ( *pVertexCount - 2 ) * 3;
+	}
+}
+
+void Shader_DrawSurfaceDynamic( IMatRenderContext *pRenderContext, SurfaceHandle_t surfID )
 {
 	tmZoneFiltered( TELEMETRY_LEVEL0, 50, TMZF_NONE, "%s %d", __FUNCTION__, surfID );
 
@@ -568,7 +607,7 @@ void Shader_DrawSurfaceDynamic( IMatRenderContext *pRenderContext, SurfaceHandle
 		IMesh *pMesh = pRenderContext->GetDynamicMesh( );
 		CMeshBuilder meshBuilder;
 		meshBuilder.Begin( pMesh, MATERIAL_POLYGON, MSurf_VertCount( surfID ) );
-		BuildMSurfaceVertexArrays( host_state.worldbrush, surfID, OVERBRIGHT, meshBuilder );
+		BuildMSurfaceVertexArrays( host_state.worldbrush, surfID, meshBuilder );
 		meshBuilder.End();
 		pMesh->Draw();
 		return;
@@ -612,7 +651,7 @@ void Shader_DrawSurfaceDynamic( IMatRenderContext *pRenderContext, SurfaceHandle
 		IMesh *pMesh = pRenderContext->GetDynamicMesh( );
 		CMeshBuilder meshBuilder;
 		meshBuilder.Begin( pMesh, MATERIAL_TRIANGLES, MSurf_VertCount( surfID ), pPrim->indexCount );
-		BuildMSurfaceVertexArrays( host_state.worldbrush, surfID, OVERBRIGHT, meshBuilder );
+		BuildMSurfaceVertexArrays( host_state.worldbrush, surfID, meshBuilder );
 		for ( int primIndex = 0; primIndex < pPrim->indexCount; primIndex++ )
 		{
 			meshBuilder.FastIndex( host_state.worldbrush->primindices[pPrim->firstIndex + primIndex] );
@@ -758,7 +797,7 @@ void Shader_DrawDynamicChain( const CMSurfaceSortList &sortList, const surfaceso
 
 	MSL_FOREACH_SURFACE_IN_GROUP_BEGIN(sortList, group, surfID)
 	{
-		Shader_DrawSurfaceDynamic( pRenderContext, surfID, bShadowDepth );
+		Shader_DrawSurfaceDynamic( pRenderContext, surfID );
 	}
 	MSL_FOREACH_SURFACE_IN_GROUP_END()
 }
@@ -1060,7 +1099,7 @@ void Shader_DrawChainsStatic( const CMSurfaceSortList &sortList, int nSortGroup,
 				pRenderContext->Draw( MATERIAL_TRIANGLES, batch.firstIndex, batch.numIndex );
 #else
 //				pMesh->Draw( batch.firstIndex, batch.numIndex );
-				pRenderContext->DrawBatch( batch.firstIndex, batch.numIndex );
+				pRenderContext->DrawBatch( MATERIAL_TRIANGLES, batch.firstIndex, batch.numIndex );
 #endif
 			}
 		}
@@ -1235,7 +1274,7 @@ static void Shader_DrawChainsWireframe(	const CUtlVector<msurface2_t *> &surface
 			{
 				SurfaceHandle_t surfID = surfaceList[i];
 				Assert( !SurfaceHasDispInfo( surfID ) );
-				Shader_DrawSurfaceDynamic( pRenderContext, surfID, false );
+				Shader_DrawSurfaceDynamic( pRenderContext, surfID );
 			}
 		}
 	}
@@ -1400,7 +1439,7 @@ static void Shader_DrawLuxels( const CUtlVector<msurface2_t *> &surfaceList )
 
 		// Gotta bind the lightmap page so the rendering knows the lightmap scale
 		pRenderContext->BindLightmapPage( materialSortInfoArray[MSurf_MaterialSortID( surfID )].lightmapPageID );
-		Shader_DrawSurfaceDynamic( pRenderContext, surfID, false );
+		Shader_DrawSurfaceDynamic( pRenderContext, surfID );
 	}
 }
 
@@ -1540,6 +1579,29 @@ void Shader_DrawChains( const CWorldRenderList *pRenderList, int nSortGroup, boo
 	if ( g_VBAllocTracker )
 		g_VBAllocTracker->TrackMeshAllocations( NULL );
 
+	if ( !r_hidepaintedsurfaces.GetBool() )
+	{
+		pRenderContext->SetRenderingPaint( true );
+
+		PIXEVENT( pRenderContext, "Paint" );
+		for ( int i = 0; i < pRenderList->m_PaintedSurfaces[ nSortGroup ].Count(); i++ )
+		{
+			SurfaceHandle_t surfID = pRenderList->m_PaintedSurfaces[ nSortGroup ][i];
+#ifdef DBGFLAG_ASSERT
+			bool bSurfacePainted = ( MSurf_Flags( surfID ) & SURFDRAW_PAINTED ) != 0;
+			Assert( bSurfacePainted );
+#endif
+
+			IMaterial *pMaterial = MSurf_TexInfo( surfID )->material;
+
+			pRenderContext->Bind( pMaterial, NULL );
+			Shader_SetChainLightmapState( pRenderContext, surfID );
+			Shader_DrawSurfaceDynamic( pRenderContext, surfID );
+		}
+
+		pRenderContext->SetRenderingPaint( false );
+	}
+
 #if MOVE_DLIGHTS_TO_NEW_TEXTURE
 	for ( int i = 0; i < pRenderList->m_DlightSurfaces[nSortGroup].Count(); i++ )
 	{
@@ -1548,7 +1610,7 @@ void Shader_DrawChains( const CWorldRenderList *pRenderList, int nSortGroup, boo
 		{
 			pRenderContext->Bind( MSurf_TexInfo( surfID )->material, NULL );
 			Shader_SetChainLightmapState( pRenderContext, surfID );
-			Shader_DrawSurfaceDynamic( pRenderContext, surfID, bShadowDepth );
+			Shader_DrawSurfaceDynamic( pRenderContext, surfID );
 		}
 	}
 #endif
@@ -2132,22 +2194,25 @@ static void Shader_WorldEnd( CWorldRenderList *pRenderList, unsigned long flags,
 		return;
 	}
 
-	// Draw the skybox
-	if ( flags & DRAWWORLDLISTS_DRAW_SKYBOX )
+	if ( !r_skybox_draw_last.GetBool() )
 	{
-		if ( pRenderList->m_bSkyVisible || Map_VisForceFullSky() )
+		// Draw the skybox
+		if ( flags & DRAWWORLDLISTS_DRAW_SKYBOX )
 		{
-			if( flags & DRAWWORLDLISTS_DRAW_CLIPSKYBOX )
+			if ( pRenderList->m_bSkyVisible || Map_VisForceFullSky() )
 			{
-				R_DrawSkyBox( g_EngineRenderer->GetZFar() );
-			}
-			else
-			{
-				// Don't clip the skybox with height clip in this path.
-				MaterialHeightClipMode_t nClipMode = pRenderContext->GetHeightClipMode();
-				pRenderContext->SetHeightClipMode( MATERIAL_HEIGHTCLIPMODE_DISABLE );
-				R_DrawSkyBox( g_EngineRenderer->GetZFar() );
-				pRenderContext->SetHeightClipMode( nClipMode );
+				if( flags & DRAWWORLDLISTS_DRAW_CLIPSKYBOX )
+				{
+					R_DrawSkyBox( g_EngineRenderer->GetZFar() );
+				}
+				else
+				{
+					// Don't clip the skybox with height clip in this path.
+					MaterialHeightClipMode_t nClipMode = pRenderContext->GetHeightClipMode();
+					pRenderContext->SetHeightClipMode( MATERIAL_HEIGHTCLIPMODE_DISABLE );
+					R_DrawSkyBox( g_EngineRenderer->GetZFar() );
+					pRenderContext->SetHeightClipMode( nClipMode );
+				}
 			}
 		}
 	}
@@ -2204,7 +2269,7 @@ static void Shader_WorldEnd( CWorldRenderList *pRenderList, unsigned long flags,
 		g_pShadowMgr->SetFlashlightStencilMasks( bFlashlightMask );
 
 		// Draw shadows and flashlights on world surfaces
-		g_pShadowMgr->RenderFlashlights( bFlashlightMask );
+		g_pShadowMgr->RenderFlashlights( bFlashlightMask, false );
 
 		// Render the fragments from the surfaces + displacements.
 		// FIXME: Actually, this call is irrelevant (for displacements) because it's done from
@@ -2219,16 +2284,39 @@ static void Shader_WorldEnd( CWorldRenderList *pRenderList, unsigned long flags,
 		DecalSurfaceDraw( pRenderContext, nSortGroup );
 
 		// Draw the flashlight lighting for the decals.
-		g_pShadowMgr->DrawFlashlightDecals( nSortGroup, bFlashlightMask );
+		g_pShadowMgr->DrawFlashlightDecals( pRenderContext, nSortGroup, bFlashlightMask );
 
 		// Draw RTT shadows
-		g_pShadowMgr->RenderShadows( );
+		g_pShadowMgr->RenderShadows( pRenderContext );
 		g_pShadowMgr->ClearShadowRenderList();
 
 		if ( nSortGroup == MAT_SORT_GROUP_WATERSURFACE && waterZAdjust != 0.0f )
 		{
 			pRenderContext->MatrixMode( MATERIAL_MODEL );
 			pRenderContext->PopMatrix();
+		}
+	}
+
+	if ( r_skybox_draw_last.GetBool() )
+	{
+		// Draw the skybox
+		if ( flags & DRAWWORLDLISTS_DRAW_SKYBOX )
+		{
+			if ( pRenderList->m_bSkyVisible || Map_VisForceFullSky() )
+			{
+				if( flags & DRAWWORLDLISTS_DRAW_CLIPSKYBOX )
+				{
+					R_DrawSkyBox( g_EngineRenderer->GetZFar() );
+				}
+				else
+				{
+					// Don't clip the skybox with height clip in this path.
+					MaterialHeightClipMode_t nClipMode = pRenderContext->GetHeightClipMode();
+					pRenderContext->SetHeightClipMode( MATERIAL_HEIGHTCLIPMODE_DISABLE );
+					R_DrawSkyBox( g_EngineRenderer->GetZFar() );
+					pRenderContext->SetHeightClipMode( nClipMode );
+				}
+			}
 		}
 	}
 }
@@ -2323,7 +2411,7 @@ void Shader_DrawTranslucentSurfaces( IWorldRenderList *pRenderListIn, int sortIn
 //			NOTE: Since a static vb/dynamic ib IMesh doesn't buffer, we shouldn't use this
 //			since it causes a lock and drawindexedprimitive per surface! (gary)
 //			Shader_DrawSurfaceStatic( surfID );
-			Shader_DrawSurfaceDynamic( pRenderContext, surfID, false );
+			Shader_DrawSurfaceDynamic( pRenderContext, surfID );
 
 //			g_pShadowMgr->ClearShadowRenderList();
 
@@ -2337,7 +2425,7 @@ void Shader_DrawTranslucentSurfaces( IWorldRenderList *pRenderListIn, int sortIn
 			bool bFlashlightMask = !( (flags & DRAWWORLDLISTS_DRAW_REFRACTION ) || (flags & DRAWWORLDLISTS_DRAW_REFLECTION ));
 
 			// Draw flashlights
-			g_pShadowMgr->RenderFlashlights( bFlashlightMask );
+			g_pShadowMgr->RenderFlashlights( bFlashlightMask, false );
 
 			// Draw overlays on the surface.
 			OverlayMgr()->AddFragmentListToRenderList( i, MSurf_OverlayFragmentList( surfID ), false );
@@ -2354,7 +2442,7 @@ void Shader_DrawTranslucentSurfaces( IWorldRenderList *pRenderListIn, int sortIn
 			g_pShadowMgr->DrawFlashlightDecalsOnSingleSurface( surfID, bFlashlightMask );
 
 			// draw shadows
-			g_pShadowMgr->RenderShadows();
+			g_pShadowMgr->RenderShadows( pRenderContext );
 			g_pShadowMgr->ClearShadowRenderList();
 		}
 		// Draw wireframe, etc information
@@ -2462,9 +2550,16 @@ static inline void UpdateVisibleLeafLists( CWorldRenderList *pRenderList, mleaf_
 	
 	// Add this leaf to the list of visible leafs
 	int nLeafIndex = LeafToIndex( pLeaf );
-	pRenderList->m_VisibleLeaves.AddToTail( nLeafIndex );
-	int leafCount = pRenderList->m_VisibleLeaves.Count();
-	pRenderList->m_VisibleLeafFogVolumes.AddToTail( pLeaf->leafWaterDataID );
+	WorldListLeafData_t * RESTRICT pData = &pRenderList->m_leaves[pRenderList->m_leaves.AddToTail()];
+	pData->leafIndex = nLeafIndex;
+	pData->waterData = pLeaf->leafWaterDataID;
+	pData->firstTranslucentSurface = 0;
+	pData->translucentSurfaceCount = 0;
+	if ( pLeaf->leafWaterDataID != -1 )
+	{
+		pRenderList->m_bWaterVisible = true;
+	}
+	int leafCount = pRenderList->m_leaves.Count();
 	pRenderList->m_AlphaSortList.EnsureMaxSortIDs( leafCount );
 	pRenderList->m_DispAlphaSortList.EnsureMaxSortIDs( leafCount );
 }
@@ -2532,6 +2627,11 @@ static void FASTCALL R_DrawLeaf( CWorldRenderList *pRenderList, mleaf_t *pleaf )
 			if ( (DotProduct(MSurf_Plane( surfID ).normal, modelorg) -
 				  MSurf_Plane( surfID ).dist ) < BACKFACE_EPSILON )
 				continue;
+		}
+
+		if ( MSurf_Flags( surfID ) & SURFDRAW_PAINTED )
+		{
+			pRenderList->m_PaintedSurfaces->AddToTail( surfID );
 		}
 
 		R_DrawSurface( pRenderList, surfID );
@@ -2997,8 +3097,10 @@ void R_BuildWorldLists( IWorldRenderList *pRenderListIn, WorldListInfo_t* pInfo,
 		{
 			pInfo->m_ViewFogVolume = MAT_SORT_GROUP_STRICTLY_ABOVEWATER;
 			pInfo->m_LeafCount = 0;
-			pInfo->m_pLeafList = pRenderList->m_VisibleLeaves.Base();
-			pInfo->m_pLeafFogVolume = pRenderList->m_VisibleLeafFogVolumes.Base();
+			pInfo->m_pLeafList = NULL;
+			pInfo->m_pLeafFogVolume = NULL;
+			pInfo->m_pLeafDataList = pRenderList->m_leaves.Base();
+			pInfo->m_bHasWater = pRenderList->m_bWaterVisible;
 		}
 		return;
 	}
@@ -3062,9 +3164,11 @@ void R_BuildWorldLists( IWorldRenderList *pRenderListIn, WorldListInfo_t* pInfo,
 		{
 			pInfo->m_ViewFogVolume = MAT_SORT_GROUP_STRICTLY_ABOVEWATER;
 		}
-		pInfo->m_LeafCount = pRenderList->m_VisibleLeaves.Count();
-		pInfo->m_pLeafList = pRenderList->m_VisibleLeaves.Base();
-		pInfo->m_pLeafFogVolume = pRenderList->m_VisibleLeafFogVolumes.Base();
+		pInfo->m_LeafCount = pRenderList->m_leaves.Count();
+		pInfo->m_pLeafList = NULL;
+		pInfo->m_pLeafFogVolume = NULL;
+		pInfo->m_pLeafDataList = pRenderList->m_leaves.Base();
+		pInfo->m_bHasWater = pRenderList->m_bWaterVisible;
 	}
 }
 
@@ -3274,7 +3378,7 @@ void R_DrawWorldLists( IWorldRenderList *pRenderListIn, unsigned long flags, flo
 		{
 			CMatRenderContextPtr pRenderContext( materials );
 			pRenderContext->Bind( g_materialWorldWireframe );
-			Shader_DrawSurfaceDynamic( pRenderContext, g_pDebugSurf, false );
+			Shader_DrawSurfaceDynamic( pRenderContext, g_pDebugSurf );
 		}
 	}
 #endif
@@ -3566,7 +3670,7 @@ void Shader_BrushSurface( SurfaceHandle_t surfID, model_t *model, IClientEntity 
 //		NOTE: Since a static vb/dynamic ib IMesh doesn't buffer, we shouldn't use this
 //		since it causes a lock and drawindexedprimitive per surface! (gary)
 //		Shader_DrawSurfaceStatic( surfID );
-		Shader_DrawSurfaceDynamic( pRenderContext, surfID, false );
+		Shader_DrawSurfaceDynamic( pRenderContext, surfID );
 
 		// FIXME: This may cause an unnecessary flush to occur!
 		// Thankfully, this is a rare codepath. I don't think anything uses it now.
@@ -3970,7 +4074,7 @@ public:
 				DecalSurfacesInit( true );
 
 				// Draw all shadows on the brush
-				g_pShadowMgr->RenderProjectedTextures( );
+				g_pShadowMgr->RenderProjectedTextures( pRenderContext );
 			}
 			if ( g_ShaderDebug.anydebug )
 			{
@@ -3990,16 +4094,53 @@ public:
 
 	static int __cdecl SurfaceCmp(const surfacelist_t *s0, const surfacelist_t *s1 );
 
+	struct BrushBatchRenderData_t
+	{
+		const BrushArrayInstanceData_t *m_pInstanceData;
+		IMaterial *m_pMaterial;
+		brushrender_t *m_pBrushRender;
+		uint16 m_nBatchIndex : 15;
+		uint16 m_nHasPaintedSurfaces : 1;
+		int16 m_nLightmapPage : 15;
+		uint16 m_nIsAlphaTested : 1;
+	};
+
+	struct BrushInstanceGroup_t
+	{
+		BrushBatchRenderData_t *m_pRenderData;
+		IMaterial *m_pActualMaterial;
+		IMaterial *m_pMaterial;
+		uint16 m_nCount : 15;
+		uint16 m_nHasPaintedSurfaces : 1;
+		uint16 m_nIndexCount;
+	};
+
 	void LevelInit();
 	brushrender_t *FindOrCreateRenderBatch( model_t *pModel );
 	void DrawOpaqueBrushModel( IClientEntity *baseentity, model_t *model, const Vector& origin, ERenderDepthMode DepthMode );
 	void DrawTranslucentBrushModel( IClientEntity *baseentity, model_t *model, const Vector& origin, bool bShadowDepth, bool bDrawOpaque, bool bDrawTranslucent );
 	void DrawBrushModelShadow( model_t *model, IClientRenderable *pRenderable );
+	void DrawBrushModelArray( IMatRenderContext* pRenderContext, int nCount, const BrushArrayInstanceData_t *pInstanceData );
+	void DrawBrushModelShadowArray( IMatRenderContext* pRenderContext, int nCount, const BrushArrayInstanceData_t *pInstanceData );
 
 private:
+	void BuildBatchListToDraw( int nCount, const BrushArrayInstanceData_t *pInstanceData,
+		CUtlVectorFixedGrowable< BrushBatchRenderData_t, 1024 > &batchesToRender, brushrender_t **ppBrushRender );
+	void ComputeLightmapPages( int nCount, BrushBatchRenderData_t *pRenderData );
+	int ComputeInstanceGroups( IMatRenderContext *pRenderContext, int nCount, BrushBatchRenderData_t *pRenderData,
+		CUtlVectorFixedGrowable< BrushInstanceGroup_t, 512 > &instanceGroups );
+	bool DrawSortedBatchList( IMatRenderContext* pRenderContext, int nCount, BrushInstanceGroup_t *pInstanceGroup, int nMaxInstanceCount );
+	void DrawPaintForBatches( IMatRenderContext* pRenderContext, int nCount, const BrushInstanceGroup_t *pInstanceGroup, int nMaxInstanceCount );
+	void DrawDecalsForBatches( IMatRenderContext *pRenderContext, int nCount, const BrushArrayInstanceData_t *pInstanceData, brushrender_t **ppBrushRender );
+	void BuildShadowBatchListToDraw( int nCount, const BrushArrayInstanceData_t *pInstanceData,
+		CUtlVectorFixedGrowable< BrushBatchRenderData_t, 1024 > &batchesToRender );
+	void DrawShadowBatchList( IMatRenderContext* pRenderContext, int nCount, BrushInstanceGroup_t *pInstanceGroup, int nMaxInstanceCount );
+	static bool __cdecl BatchSortLessFunc( const BrushBatchRenderData_t &left, const BrushBatchRenderData_t &right );
+	static bool __cdecl ShadowSortLessFunc( const BrushBatchRenderData_t &left, const BrushBatchRenderData_t &right );
+
 	void ClearRenderHandles();
 
-	CUtlLinkedList<brushrender_t> m_renderList;
+	CUtlLinkedList<brushrender_t*> m_renderList;
 };
 
 int __cdecl CBrushBatchRender::SurfaceCmp(const surfacelist_t *s0, const surfacelist_t *s1 )
@@ -4028,7 +4169,9 @@ void CBrushBatchRender::LevelInit()
 	for( unsigned short i=m_renderList.Head(); i != m_renderList.InvalidIndex(); i=iNext )
 	{
 		iNext = m_renderList.Next(i);
-		m_renderList.Element(i).Free();
+		brushrender_t *pRender = m_renderList.Element(i);
+		pRender->Free();
+		delete pRender;
 	}
 
 	m_renderList.Purge();
@@ -4060,11 +4203,12 @@ CBrushBatchRender::brushrender_t *CBrushBatchRender::FindOrCreateRenderBatch( mo
 	unsigned short index = pModel->brush.renderHandle - 1;
 
 	if ( m_renderList.IsValidIndex( index ) )
-		return &m_renderList.Element(index);
+		return m_renderList.Element(index);
 
-	index = m_renderList.AddToTail();
+	brushrender_t *pRender = new brushrender_t;
+	index = m_renderList.AddToTail( pRender );
 	pModel->brush.renderHandle = index + 1;
-	brushrender_t &renderT = m_renderList.Element(index);
+	brushrender_t &renderT = *pRender;
 	renderT.pPlanes = NULL;
 	renderT.pMeshes = NULL;
 	renderT.planeCount = 0;
@@ -4210,11 +4354,20 @@ void CBrushBatchRender::DrawOpaqueBrushModel( IClientEntity *baseentity, model_t
 
 	float pOldColor[4];
 
+	// PORTAL 2 PAINT RENDERING
+	CUtlVectorFixedGrowable< SurfaceHandle_t, 64 > paintableSurfaces;
+	CUtlVectorFixedGrowable< int, 16 > batchPaintableSurfaceCount;
+	CUtlVectorFixedGrowable< int, 16 > batchPaintableSurfaceIndexCount;
+
 	for ( i = 0; i < pRender->meshCount; i++ )
 	{
 		brushrendermesh_t &mesh = pRender->pMeshes[i];
 		for ( int j = 0; j < mesh.batchCount; j++ )
 		{
+			int nBatchIndex = batchPaintableSurfaceCount.Count();
+			batchPaintableSurfaceCount.AddToTail( 0 );
+			batchPaintableSurfaceIndexCount.AddToTail( 0 );
+
 			brushrenderbatch_t &batch = pRender->pBatches[mesh.firstBatch + j];
 
 			int k;
@@ -4311,6 +4464,17 @@ void CBrushBatchRender::DrawOpaqueBrushModel( IClientEntity *baseentity, model_t
 				SurfaceHandle_t surfID = firstSurfID + surface.surfaceIndex;
 
 				Assert( !(MSurf_Flags( surfID ) & SURFDRAW_NODRAW) );
+
+				// PORTAL 2 PAINT RENDERING
+				if ( DepthMode == DEPTH_MODE_NORMAL && ( MSurf_Flags( surfID ) & SURFDRAW_PAINTED ) )
+				{
+					paintableSurfaces.AddToTail( surfID );
+					++batchPaintableSurfaceCount[ nBatchIndex ];
+
+					int nVertCount, nIndexCount;
+					Shader_GetSurfVertexAndIndexCount( surfID, &nVertCount, &nIndexCount );
+					batchPaintableSurfaceIndexCount[ nBatchIndex ] += nIndexCount;
+				}
 #ifdef NEWMESH
 				BuildIndicesForSurface( indexBufferBuilder, surfID );
 #else
@@ -4357,6 +4521,51 @@ void CBrushBatchRender::DrawOpaqueBrushModel( IClientEntity *baseentity, model_t
 	if ( DepthMode != DEPTH_MODE_NORMAL )
 	{
 		return;
+	}
+
+	// PORTAL 2 PAINT RENDERING
+	if ( paintableSurfaces.Count() )
+	{
+		pRenderContext->SetRenderingPaint( true );
+		PIXEVENT( pRenderContext, "Paint" );
+
+		int nBatchIndex = 0;
+		int nSurfaceIndex = 0;
+		for ( i = 0; i < pRender->meshCount; i++ )
+		{
+			brushrendermesh_t &mesh = pRender->pMeshes[i];
+			for ( int j = 0; j < mesh.batchCount; j++ )
+			{
+				int nSurfaceCount = batchPaintableSurfaceCount[ nBatchIndex ];
+				if ( nSurfaceCount > 0 )
+				{
+					brushrenderbatch_t &batch = pRender->pBatches[mesh.firstBatch + j];
+
+					IMaterial *pMaterial = batch.pMaterial;
+
+					if ( !skipLight )
+					{
+						pRenderContext->BindLightmapPage( materialSortInfoArray[batch.sortID].lightmapPageID );
+					}
+
+					pRenderContext->Bind( pMaterial, pProxyData );
+
+					CMeshBuilder meshBuilder;
+					IMesh *pBuildMesh = pRenderContext->GetDynamicMesh( false, g_WorldStaticMeshes[batch.sortID], NULL, NULL );
+					meshBuilder.Begin( pBuildMesh, MATERIAL_TRIANGLES, 0, batchPaintableSurfaceIndexCount[ nBatchIndex ] );
+
+					for ( int s = 0; s < nSurfaceCount; ++s, ++nSurfaceIndex )
+					{
+						BuildIndicesForSurface( meshBuilder, paintableSurfaces[ nSurfaceIndex ] );
+					}
+
+					meshBuilder.End( false, true );
+				}
+
+				++nBatchIndex;
+			}
+		}
+		pRenderContext->SetRenderingPaint( false );
 	}
 
 	if ( g_ShaderDebug.anydebug )
@@ -4505,7 +4714,7 @@ int R_MarkDlightsOnBrushModel( model_t *model, IClientRenderable *pRenderable )
 
 		for (int k=0 ; k<MAX_DLIGHTS ; k++)
 		{
-			if ((cl_dlights[k].die < cl.GetTime()) ||
+			if ((cl_dlights[k].die < GetBaseLocalClient().GetTime()) ||
 				(!cl_dlights[k].IsRadiusGreaterThanZero()))
 				continue;
 
@@ -4549,15 +4758,25 @@ void Shader_BrushEnd( IMatRenderContext *pRenderContext, VMatrix const* pBrushTo
 	DecalSurfaceDraw(pRenderContext, BRUSHMODEL_DECAL_SORT_GROUP);
 
 	// draw the flashlight lighting for the decals on the brush.
-	g_pShadowMgr->DrawFlashlightDecals( BRUSHMODEL_DECAL_SORT_GROUP, false );
+	g_pShadowMgr->DrawFlashlightDecals( pRenderContext, BRUSHMODEL_DECAL_SORT_GROUP, false );
 
 	// Draw all shadows on the brush
-	g_pShadowMgr->RenderProjectedTextures( pBrushToWorld );
+	g_pShadowMgr->RenderProjectedTextures( pRenderContext, pBrushToWorld );
 }
 
 class CBrushModelTransform
 {
 public:
+	CBrushModelTransform( const matrix3x4a_t &brushToWorld, IMatRenderContext *pRenderContext )
+	{
+		m_bIdentity = false;
+		m_savedModelorg = modelorg;
+		pRenderContext->MatrixMode( MATERIAL_MODEL );
+		pRenderContext->PushMatrix();
+		g_BrushToWorldMatrix = brushToWorld;
+		pRenderContext->LoadMatrix( g_BrushToWorldMatrix );
+		modelorg = g_BrushToWorldMatrix.VMul4x3Transpose(g_EngineRenderer->ViewOrigin());
+	}
 	CBrushModelTransform( const Vector &origin, const QAngle &angles, IMatRenderContext *pRenderContext )
 	{
 		bool rotated = ( angles[0] || angles[1] || angles[2] );
@@ -4671,6 +4890,519 @@ void R_DrawBrushModel( IClientEntity *baseentity, model_t *model,
 //-----------------------------------------------------------------------------
 // Purpose: Draws a brush model shadow for render-to-texture shadows
 //-----------------------------------------------------------------------------
+
+inline bool __cdecl CBrushBatchRender::BatchSortLessFunc( const BrushBatchRenderData_t &left, const BrushBatchRenderData_t &right )
+{
+	brushrenderbatch_t &leftBatch = left.m_pBrushRender->pBatches[ left.m_nBatchIndex ];
+	brushrenderbatch_t &rightBatch = right.m_pBrushRender->pBatches[ right.m_nBatchIndex ];
+
+	if ( left.m_pMaterial != right.m_pMaterial )
+		return left.m_pMaterial < right.m_pMaterial;
+	if ( leftBatch.sortID != rightBatch.sortID )
+		return leftBatch.sortID < rightBatch.sortID;
+	if ( left.m_pInstanceData->m_pStencilState != right.m_pInstanceData->m_pStencilState )
+		return left.m_pInstanceData->m_pStencilState < right.m_pInstanceData->m_pStencilState;
+	if ( left.m_pInstanceData->m_pBrushToWorld != right.m_pInstanceData->m_pBrushToWorld )
+		return left.m_pInstanceData->m_pBrushToWorld < right.m_pInstanceData->m_pBrushToWorld;
+	return false;
+}
+
+void CBrushBatchRender::BuildBatchListToDraw( int nCount, const BrushArrayInstanceData_t *pInstanceData,
+	CUtlVectorFixedGrowable< BrushBatchRenderData_t, 1024 > &batchesToRender, brushrender_t **ppBrushRender )
+{
+	for ( int i = 0; i < nCount; ++i )
+	{
+		const BrushArrayInstanceData_t &instance = pInstanceData[i];
+		brushrender_t *pRender = g_BrushBatchRenderer.FindOrCreateRenderBatch( const_cast< model_t* >( instance.m_pBrushModel ) );
+		ppBrushRender[i] = pRender;
+		if ( !pRender )
+			continue;
+
+		for ( int m = 0; m < pRender->meshCount; ++m )
+		{
+			brushrendermesh_t &mesh = pRender->pMeshes[m];
+			int nBatchIndex = mesh.firstBatch;
+			for ( int j = 0; j < mesh.batchCount; ++j, ++nBatchIndex )
+			{
+				int nIndex = batchesToRender.AddToTail();
+				BrushBatchRenderData_t &batch = batchesToRender[nIndex];
+				batch.m_pMaterial = pRender->pBatches[nBatchIndex].pMaterial;
+				batch.m_pInstanceData = &instance;
+				batch.m_pBrushRender = pRender;
+				batch.m_nBatchIndex = nBatchIndex;
+				Assert( nBatchIndex < ( 1 << 15 ) );
+			}
+		}
+	}
+}
+
+void CBrushBatchRender::ComputeLightmapPages( int nCount, BrushBatchRenderData_t *pRenderData )
+{
+	if ( g_pMaterialSystemConfig->nFullbright != 1 )
+	{
+		for ( int i = 0; i < nCount; ++i )
+		{
+			brushrenderbatch_t &batch = pRenderData[i].m_pBrushRender->pBatches[ pRenderData[i].m_nBatchIndex ];
+			int nSortID = batch.sortID;
+			Assert( nSortID >= 0 && nSortID < g_WorldStaticMeshes.Count() );
+			pRenderData[i].m_nLightmapPage = materialSortInfoArray[ nSortID ].lightmapPageID;
+		}
+		return;
+	}
+
+	for ( int i = 0; i < nCount; ++i )
+	{
+		pRenderData[i].m_nLightmapPage = MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE_BUMP;
+	}
+}
+
+int CBrushBatchRender::ComputeInstanceGroups( IMatRenderContext *pRenderContext, int nCount, BrushBatchRenderData_t *pRenderData,
+	CUtlVectorFixedGrowable< BrushInstanceGroup_t, 512 > &instanceGroups )
+{
+	int nMaxIndices = pRenderContext->GetMaxIndicesToRender();
+
+	int nMaxInstanceCount = 0;
+	IMaterial *pLastMaterial = NULL;
+	IMaterial *pLastActualMaterial = NULL;
+	BrushBatchRenderData_t *pFirstInstance = NULL;
+	int nInstanceCount = 0;
+	int nIndexCount = 0;
+	for ( int i = 0; i < nCount; i++ )
+	{
+		BrushBatchRenderData_t &renderData = pRenderData[i];
+		brushrenderbatch_t &batch = renderData.m_pBrushRender->pBatches[ renderData.m_nBatchIndex ];
+
+		int nNextIndexCount = nIndexCount + batch.indexCount;
+
+		if ( ( pLastMaterial != renderData.m_pMaterial ) || ( pLastMaterial != pLastActualMaterial ) || ( nNextIndexCount > nMaxIndices ) )
+		{
+			if ( nInstanceCount > 0 )
+			{
+				int nIndex = instanceGroups.AddToTail();
+				instanceGroups[nIndex].m_pRenderData = pFirstInstance;
+				instanceGroups[nIndex].m_nCount = nInstanceCount;
+				instanceGroups[nIndex].m_nIndexCount = nIndexCount;
+				instanceGroups[nIndex].m_pMaterial = pLastMaterial;
+				instanceGroups[nIndex].m_pActualMaterial = pLastActualMaterial;
+				if ( nInstanceCount > nMaxInstanceCount )
+				{
+					nMaxInstanceCount = nInstanceCount;
+				}
+			}
+			nInstanceCount = 0;
+			pFirstInstance = &renderData;
+			nIndexCount = batch.indexCount;
+			pLastMaterial = renderData.m_pMaterial;
+			pLastActualMaterial = renderData.m_nIsAlphaTested ? batch.pMaterial : pLastMaterial;
+		}
+		else
+		{
+			nIndexCount = nNextIndexCount;
+		}
+
+		++nInstanceCount;
+	}
+
+	if ( nInstanceCount > 0 )
+	{
+		int nIndex = instanceGroups.AddToTail();
+		instanceGroups[nIndex].m_pRenderData = pFirstInstance;
+		instanceGroups[nIndex].m_nCount = nInstanceCount;
+		instanceGroups[nIndex].m_nIndexCount = nIndexCount;
+		instanceGroups[nIndex].m_pMaterial = pLastMaterial;
+		instanceGroups[nIndex].m_pActualMaterial = pLastActualMaterial;
+		if ( nInstanceCount > nMaxInstanceCount )
+		{
+			nMaxInstanceCount = nInstanceCount;
+		}
+	}
+
+	return nMaxInstanceCount;
+}
+
+bool CBrushBatchRender::DrawSortedBatchList( IMatRenderContext* pRenderContext, int nCount, BrushInstanceGroup_t *pInstanceGroup, int nMaxInstanceCount )
+{
+	VPROF( "DrawSortedBatchList" );
+	PIXEVENT( pRenderContext, "DrawSortedBatchList()" );
+
+	pRenderContext->BindLightmapPage( 0 );
+
+	MeshInstanceData_t *pInstance = (MeshInstanceData_t*)stackalloc( nMaxInstanceCount * sizeof(MeshInstanceData_t) );
+	bool bHasPaintedSurfaces = false;
+
+	for ( int i = 0; i < nCount; i++ )
+	{
+		BrushInstanceGroup_t &group = pInstanceGroup[i];
+		pRenderContext->Bind( group.m_pMaterial, NULL );
+
+		IIndexBuffer *pBuildIndexBuffer = pRenderContext->GetDynamicIndexBuffer();
+		CIndexBuilder indexBuilder( pBuildIndexBuffer, MATERIAL_INDEX_FORMAT_16BIT );
+		indexBuilder.Lock( group.m_nIndexCount, 0 );
+		int nIndexOffset = indexBuilder.Offset() / sizeof(uint16);
+
+		group.m_nHasPaintedSurfaces = false;
+		for ( int j = 0; j < group.m_nCount; ++j )
+		{
+			BrushBatchRenderData_t &renderData = group.m_pRenderData[j];
+			const brushrenderbatch_t &batch = renderData.m_pBrushRender->pBatches[ renderData.m_nBatchIndex ];
+			renderData.m_nHasPaintedSurfaces = false;
+			const model_t *pModel = renderData.m_pInstanceData->m_pBrushModel;
+			SurfaceHandle_t firstSurfID = SurfaceHandleFromIndex( pModel->brush.firstmodelsurface, pModel->brush.pShared );
+			for ( int k = 0; k < batch.surfaceCount; k++ )
+			{
+				const brushrendersurface_t &surface = renderData.m_pBrushRender->pSurfaces[batch.firstSurface + k];
+				SurfaceHandle_t surfID = firstSurfID + surface.surfaceIndex;
+
+				Assert( !(MSurf_Flags( surfID ) & SURFDRAW_NODRAW) );
+				BuildIndicesForSurface( indexBuilder, surfID );
+				if ( MSurf_Flags( surfID ) & SURFDRAW_PAINTED )
+				{
+					group.m_nHasPaintedSurfaces = true;
+					renderData.m_nHasPaintedSurfaces = true;
+					bHasPaintedSurfaces = true;
+				}
+			}
+
+			MeshInstanceData_t &instance = pInstance[ j ];
+			instance.m_pEnvCubemap = NULL;
+			instance.m_pPoseToWorld = renderData.m_pInstanceData->m_pBrushToWorld;
+			instance.m_pLightingState = NULL;
+			instance.m_nBoneCount = 1;
+			instance.m_pBoneRemap = NULL;
+			instance.m_nIndexOffset = nIndexOffset;
+			instance.m_nIndexCount = batch.indexCount;
+			instance.m_nPrimType = MATERIAL_TRIANGLES;
+			instance.m_pColorBuffer = NULL;
+			instance.m_nColorVertexOffsetInBytes = 0;
+			instance.m_pStencilState = renderData.m_pInstanceData->m_pStencilState;
+			instance.m_pVertexBuffer = g_WorldStaticMeshes[ batch.sortID ];
+			instance.m_pIndexBuffer = pBuildIndexBuffer;
+			instance.m_nVertexOffsetInBytes = 0;
+			instance.m_DiffuseModulation.Init( 1.0f, 1.0f, 1.0f, 1.0f );
+			instance.m_nLightmapPageId = renderData.m_nLightmapPage;
+
+			nIndexOffset += batch.indexCount;
+		}
+
+		indexBuilder.End();
+		pRenderContext->DrawInstances( group.m_nCount, pInstance );
+	}
+
+	return bHasPaintedSurfaces;
+}
+
+void CBrushBatchRender::DrawPaintForBatches( IMatRenderContext* pRenderContext, int nCount, const BrushInstanceGroup_t *pInstanceGroup, int nMaxInstanceCount )
+{
+	MeshInstanceData_t *pInstance = (MeshInstanceData_t*)stackalloc( nMaxInstanceCount * sizeof(MeshInstanceData_t) );
+
+	pRenderContext->SetRenderingPaint( true );
+	PIXEVENT( pRenderContext, "Paint" );
+
+	for ( int i = 0; i < nCount; i++ )
+	{
+		const BrushInstanceGroup_t &group = pInstanceGroup[i];
+		if ( !group.m_nHasPaintedSurfaces )
+			continue;
+
+		pRenderContext->Bind( group.m_pMaterial, NULL );
+
+		// Only writing indices, we're potentially allocating too many, but that's ok.
+		// Unused ones will be freed up
+		// FIXME: Can we make this a static index buffer?
+		IIndexBuffer *pBuildIndexBuffer = pRenderContext->GetDynamicIndexBuffer();
+		CIndexBuilder indexBuilder( pBuildIndexBuffer, MATERIAL_INDEX_FORMAT_16BIT );
+		indexBuilder.Lock( group.m_nIndexCount, 0 );
+		int nIndexOffset = indexBuilder.Offset() / sizeof(uint16);
+		int nGroupCount = 0;
+		for ( int j = 0; j < group.m_nCount; ++j )
+		{
+			const BrushBatchRenderData_t &renderData = group.m_pRenderData[j];
+			if ( !renderData.m_nHasPaintedSurfaces )
+				continue;
+
+			const brushrenderbatch_t &batch = renderData.m_pBrushRender->pBatches[ renderData.m_nBatchIndex ];
+			const model_t *pModel = renderData.m_pInstanceData->m_pBrushModel;
+			SurfaceHandle_t firstSurfID = SurfaceHandleFromIndex( pModel->brush.firstmodelsurface, pModel->brush.pShared );
+			int nBatchIndexCount = 0;
+			for ( int k = 0; k < batch.surfaceCount; k++ )
+			{
+				const brushrendersurface_t &surface = renderData.m_pBrushRender->pSurfaces[batch.firstSurface + k];
+				SurfaceHandle_t surfID = firstSurfID + surface.surfaceIndex;
+				if ( ( MSurf_Flags( surfID ) & SURFDRAW_PAINTED ) == 0 )
+					continue;
+
+				int nTriCount = BuildIndicesForSurface( indexBuilder, surfID );
+				nBatchIndexCount += nTriCount * 3;
+			}
+
+			MeshInstanceData_t &instance = pInstance[ nGroupCount ];
+			instance.m_pEnvCubemap = NULL;
+			instance.m_pPoseToWorld = renderData.m_pInstanceData->m_pBrushToWorld;
+			instance.m_pLightingState = NULL;
+			instance.m_nBoneCount = 1;
+			instance.m_pBoneRemap = NULL;
+			instance.m_nIndexOffset = nIndexOffset;
+			instance.m_nIndexCount = nBatchIndexCount;
+			instance.m_nPrimType = MATERIAL_TRIANGLES;
+			instance.m_pColorBuffer = NULL;
+			instance.m_nColorVertexOffsetInBytes = 0;
+			instance.m_pStencilState = renderData.m_pInstanceData->m_pStencilState;
+			instance.m_pVertexBuffer = g_WorldStaticMeshes[ batch.sortID ];
+			instance.m_pIndexBuffer = pBuildIndexBuffer;
+			instance.m_nVertexOffsetInBytes = 0;
+			instance.m_DiffuseModulation.Init( 1.0f, 1.0f, 1.0f, 1.0f );
+			instance.m_nLightmapPageId = renderData.m_nLightmapPage;
+
+			nIndexOffset += nBatchIndexCount;
+			++nGroupCount;
+		}
+
+		indexBuilder.End( );
+		pRenderContext->DrawInstances( nGroupCount, pInstance );
+	}
+
+	pRenderContext->SetRenderingPaint( false );
+}
+
+void CBrushBatchRender::DrawDecalsForBatches( IMatRenderContext *pRenderContext,
+	int nCount, const BrushArrayInstanceData_t *pInstanceData, brushrender_t **ppBrushRender )
+{
+	for ( int i = 0; i < nCount; ++i )
+	{
+		DecalSurfacesInit( true );
+		g_pShadowMgr->ClearShadowRenderList();
+
+		const BrushArrayInstanceData_t &instance = pInstanceData[i];
+		const brushrender_t *pRender = ppBrushRender[i];
+		if ( !pRender )
+			continue;
+
+		SurfaceHandle_t firstSurfID = SurfaceHandleFromIndex( instance.m_pBrushModel->brush.firstmodelsurface, instance.m_pBrushModel->brush.pShared );
+
+		bool bEncounteredDecals = false;
+		for ( int s = 0; s < pRender->surfaceCount; ++s )
+		{
+			const brushrendersurface_t &surface = pRender->pSurfaces[s];
+			SurfaceHandle_t surfID = firstSurfID + surface.surfaceIndex;
+
+			if ( SurfaceHasDecals( surfID ) )
+			{
+				bEncounteredDecals = true;
+				DecalSurfaceAdd( surfID, BRUSHMODEL_DECAL_SORT_GROUP );
+			}
+
+			ShadowDecalHandle_t decalHandle = MSurf_ShadowDecals( surfID );
+			if ( decalHandle != SHADOW_DECAL_HANDLE_INVALID )
+			{
+				bEncounteredDecals = true;
+				g_pShadowMgr->AddShadowsOnSurfaceToRenderList( decalHandle );
+			}
+		}
+
+		if ( bEncounteredDecals )
+		{
+			CBrushModelTransform pushTransform( *instance.m_pBrushToWorld, pRenderContext );
+
+			DecalSurfaceDraw( pRenderContext, BRUSHMODEL_DECAL_SORT_GROUP, instance.m_DiffuseModulation.w );
+			g_pShadowMgr->DrawFlashlightDecals( pRenderContext, BRUSHMODEL_DECAL_SORT_GROUP, false, instance.m_DiffuseModulation.w );
+			R_DecalFlushDestroyList();
+			g_pShadowMgr->RenderProjectedTextures( pRenderContext );
+		}
+	}
+}
+
+void CBrushBatchRender::DrawBrushModelArray( IMatRenderContext* pRenderContext, int nCount,
+	const BrushArrayInstanceData_t *pInstanceData )
+{
+	brushrender_t **ppBrushRender = (brushrender_t**)stackalloc( nCount * sizeof(brushrender_t*) );
+	CUtlVectorFixedGrowable< BrushBatchRenderData_t, 1024 > batchesToRender;
+	BuildBatchListToDraw( nCount, pInstanceData, batchesToRender, ppBrushRender );
+
+	int nBatchCount = batchesToRender.Count();
+	BrushBatchRenderData_t *pBatchData = batchesToRender.Base();
+	ComputeLightmapPages( nBatchCount, pBatchData );
+
+	std::make_heap( pBatchData, pBatchData + nBatchCount, BatchSortLessFunc );
+	std::sort_heap( pBatchData, pBatchData + nBatchCount, BatchSortLessFunc );
+
+	CUtlVectorFixedGrowable< BrushInstanceGroup_t, 512 > instanceGroups;
+	int nMaxInstanceCount = ComputeInstanceGroups( pRenderContext, nBatchCount, pBatchData, instanceGroups );
+
+	bool bHasPaintedSurfaces = DrawSortedBatchList( pRenderContext, instanceGroups.Count(), instanceGroups.Base(), nMaxInstanceCount );
+	if ( bHasPaintedSurfaces )
+	{
+		DrawPaintForBatches( pRenderContext, instanceGroups.Count(), instanceGroups.Base(), nMaxInstanceCount );
+	}
+
+	DrawDecalsForBatches( pRenderContext, nCount, pInstanceData, ppBrushRender );
+}
+
+void CBrushBatchRender::BuildShadowBatchListToDraw( int nCount, const BrushArrayInstanceData_t *pInstanceData,
+	CUtlVectorFixedGrowable< BrushBatchRenderData_t, 1024 > &batchesToRender )
+{
+	for ( int i = 0; i < nCount; ++i )
+	{
+		const BrushArrayInstanceData_t &instance = pInstanceData[i];
+		brushrender_t *pRender = g_BrushBatchRenderer.FindOrCreateRenderBatch( const_cast< model_t* >( instance.m_pBrushModel ) );
+		if ( !pRender )
+			continue;
+
+		for ( int m = 0; m < pRender->meshCount; ++m )
+		{
+			brushrendermesh_t &mesh = pRender->pMeshes[m];
+			int nBatchIndex = mesh.firstBatch;
+			for ( int j = 0; j < mesh.batchCount; ++j, ++nBatchIndex )
+			{
+				const brushrenderbatch_t &renderBatch = pRender->pBatches[ nBatchIndex ];
+				int nAlphaTest = (int)renderBatch.pMaterial->IsAlphaTested();
+				int nNoCull = (int)renderBatch.pMaterial->IsTwoSided();
+				IMaterial *pDepthWriteMaterial = g_pMaterialDepthWrite[nAlphaTest][nNoCull];
+
+				int nIndex = batchesToRender.AddToTail();
+				BrushBatchRenderData_t &batch = batchesToRender[nIndex];
+				batch.m_pInstanceData = &instance;
+				batch.m_pBrushRender = pRender;
+				batch.m_nBatchIndex = nBatchIndex;
+				batch.m_nIsAlphaTested = nAlphaTest;
+				batch.m_pMaterial = pDepthWriteMaterial;
+			}
+		}
+	}
+}
+
+inline bool __cdecl CBrushBatchRender::ShadowSortLessFunc( const BrushBatchRenderData_t &left, const BrushBatchRenderData_t &right )
+{
+	if ( left.m_pMaterial != right.m_pMaterial )
+		return left.m_pMaterial < right.m_pMaterial;
+	if ( left.m_pInstanceData->m_pBrushToWorld != right.m_pInstanceData->m_pBrushToWorld )
+		return left.m_pInstanceData->m_pBrushToWorld < right.m_pInstanceData->m_pBrushToWorld;
+	return false;
+}
+
+void CBrushBatchRender::DrawShadowBatchList( IMatRenderContext* pRenderContext, int nCount, BrushInstanceGroup_t *pInstanceGroup, int nMaxInstanceCount )
+{
+	VPROF( "DrawShadowBatchList" );
+	PIXEVENT( pRenderContext, "DrawShadowBatchList()" );
+
+	pRenderContext->BindLightmapPage( MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE_BUMP );
+	MeshInstanceData_t *pInstance = (MeshInstanceData_t*)stackalloc( nMaxInstanceCount * sizeof(MeshInstanceData_t) );
+
+	for ( int i = 0; i < nCount; i++ )
+	{
+		BrushInstanceGroup_t &group = pInstanceGroup[i];
+		if ( group.m_pRenderData->m_nIsAlphaTested )
+		{
+			static unsigned int originalTextureVarCache = 0;
+			IMaterialVar *pOriginalTextureVar = group.m_pActualMaterial->FindVarFast( "$basetexture", &originalTextureVarCache );
+			static unsigned int originalTextureFrameVarCache = 0;
+			IMaterialVar *pOriginalTextureFrameVar = group.m_pActualMaterial->FindVarFast( "$frame", &originalTextureFrameVarCache );
+			static unsigned int originalAlphaRefCache = 0;
+			IMaterialVar *pOriginalAlphaRefVar = group.m_pActualMaterial->FindVarFast( "$AlphaTestReference", &originalAlphaRefCache );
+
+			static unsigned int textureVarCache = 0;
+			IMaterialVar *pTextureVar = group.m_pMaterial->FindVarFast( "$basetexture", &textureVarCache );
+			static unsigned int textureFrameVarCache = 0;
+			IMaterialVar *pTextureFrameVar = group.m_pMaterial->FindVarFast( "$frame", &textureFrameVarCache );
+			static unsigned int alphaRefCache = 0;
+			IMaterialVar *pAlphaRefVar = group.m_pMaterial->FindVarFast( "$AlphaTestReference", &alphaRefCache );
+
+			if ( pTextureVar && pOriginalTextureVar )
+				pTextureVar->SetTextureValue( pOriginalTextureVar->GetTextureValue() );
+			if ( pTextureFrameVar && pOriginalTextureFrameVar )
+				pTextureFrameVar->SetIntValue( pOriginalTextureFrameVar->GetIntValue() );
+			if ( pAlphaRefVar && pOriginalAlphaRefVar )
+				pAlphaRefVar->SetFloatValue( pOriginalAlphaRefVar->GetFloatValue() );
+		}
+
+		pRenderContext->Bind( group.m_pMaterial, NULL );
+
+		IIndexBuffer *pBuildIndexBuffer = pRenderContext->GetDynamicIndexBuffer();
+		CIndexBuilder indexBuilder( pBuildIndexBuffer, MATERIAL_INDEX_FORMAT_16BIT );
+		indexBuilder.Lock( group.m_nIndexCount, 0 );
+		int nIndexOffset = indexBuilder.Offset() / sizeof(uint16);
+
+		for ( int j = 0; j < group.m_nCount; ++j )
+		{
+			BrushBatchRenderData_t &renderData = group.m_pRenderData[j];
+			const brushrenderbatch_t &batch = renderData.m_pBrushRender->pBatches[ renderData.m_nBatchIndex ];
+			const model_t *pModel = renderData.m_pInstanceData->m_pBrushModel;
+			SurfaceHandle_t firstSurfID = SurfaceHandleFromIndex( pModel->brush.firstmodelsurface, pModel->brush.pShared );
+			for ( int k = 0; k < batch.surfaceCount; k++ )
+			{
+				const brushrendersurface_t &surface = renderData.m_pBrushRender->pSurfaces[batch.firstSurface + k];
+				SurfaceHandle_t surfID = firstSurfID + surface.surfaceIndex;
+				Assert( !(MSurf_Flags( surfID ) & SURFDRAW_NODRAW) );
+				BuildIndicesForSurface( indexBuilder, surfID );
+			}
+
+			MeshInstanceData_t &instance = pInstance[ j ];
+			instance.m_pEnvCubemap = NULL;
+			instance.m_pPoseToWorld = renderData.m_pInstanceData->m_pBrushToWorld;
+			instance.m_pLightingState = NULL;
+			instance.m_nBoneCount = 1;
+			instance.m_pBoneRemap = NULL;
+			instance.m_nIndexOffset = nIndexOffset;
+			instance.m_nIndexCount = batch.indexCount;
+			instance.m_nPrimType = MATERIAL_TRIANGLES;
+			instance.m_pColorBuffer = NULL;
+			instance.m_nColorVertexOffsetInBytes = 0;
+			instance.m_pStencilState = renderData.m_pInstanceData->m_pStencilState;
+			instance.m_pVertexBuffer = g_WorldStaticMeshes[ batch.sortID ];
+			instance.m_pIndexBuffer = pBuildIndexBuffer;
+			instance.m_nVertexOffsetInBytes = 0;
+			instance.m_DiffuseModulation.Init( 1.0f, 1.0f, 1.0f, 1.0f );
+			instance.m_nLightmapPageId = MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE_BUMP;
+
+			nIndexOffset += batch.indexCount;
+		}
+
+		indexBuilder.End();
+		pRenderContext->DrawInstances( group.m_nCount, pInstance );
+	}
+}
+
+void CBrushBatchRender::DrawBrushModelShadowArray( IMatRenderContext* pRenderContext, int nCount,
+	const BrushArrayInstanceData_t *pInstanceData )
+{
+	CUtlVectorFixedGrowable< BrushBatchRenderData_t, 1024 > batchesToRender;
+	BuildShadowBatchListToDraw( nCount, pInstanceData, batchesToRender );
+
+	int nBatchCount = batchesToRender.Count();
+
+	BrushBatchRenderData_t *pBatchData = batchesToRender.Base();
+	std::make_heap( pBatchData, pBatchData + nBatchCount, ShadowSortLessFunc );
+	std::sort_heap( pBatchData, pBatchData + nBatchCount, ShadowSortLessFunc );
+
+	CUtlVectorFixedGrowable< BrushInstanceGroup_t, 512 > instanceGroups;
+	int nMaxInstanceCount = ComputeInstanceGroups( pRenderContext, nBatchCount, pBatchData, instanceGroups );
+
+	DrawShadowBatchList( pRenderContext, instanceGroups.Count(), instanceGroups.Base(), nMaxInstanceCount );
+}
+
+//-----------------------------------------------------------------------------
+// Draws arrays of brush models
+//-----------------------------------------------------------------------------
+void R_DrawBrushModelArray( IMatRenderContext* pRenderContext, int nCount,
+	const BrushArrayInstanceData_t *pInstanceData, int nModelTypeFlags )
+{
+#ifdef USE_CONVARS
+	if ( !r_drawbrushmodels.GetInt() )
+		return;
+#endif
+
+	// For now, we don't support translucency, as we can't re-order rendering
+	Assert( ( nModelTypeFlags & STUDIO_TRANSPARENCY ) == 0 );
+
+	if ( nModelTypeFlags & STUDIO_SHADOWDEPTHTEXTURE )
+	{
+		g_BrushBatchRenderer.DrawBrushModelShadowArray( pRenderContext, nCount, pInstanceData );
+		return;
+	}
+
+	Assert( ( nModelTypeFlags & STUDIO_TWOPASS ) != 0 );
+
+	g_BrushBatchRenderer.DrawBrushModelArray( pRenderContext, nCount, pInstanceData );
+}
 
 void R_DrawBrushModelShadow( IClientRenderable *pRenderable )
 {
@@ -5280,6 +6012,7 @@ public:
 	bool EnumerateLeavesInBox( const Vector& mins, const Vector& maxs, ISpatialLeafEnumerator* pEnum, intp context );
 	bool EnumerateLeavesInSphere( const Vector& center, float radius, ISpatialLeafEnumerator* pEnum, intp context );
 	bool EnumerateLeavesAlongRay( Ray_t const& ray, ISpatialLeafEnumerator* pEnum, intp context );
+	virtual int ListLeavesInSphereWithFlagSet( int *pLeafsInSphere, const Vector& vecCenter, float flRadius, int nLeafCount, const uint16 *pLeafs, int nLeafStride, int nFlagsCheck );
 };
 
 //-----------------------------------------------------------------------------
@@ -5378,3 +6111,22 @@ bool CEngineBSPTree::EnumerateLeavesAlongRay( Ray_t const& ray, ISpatialLeafEnum
 	}
 }
 
+
+int CEngineBSPTree::ListLeavesInSphereWithFlagSet( int *pLeafsInSphere, const Vector& vecCenter, float flRadius, int nLeafCount, const uint16 *pLeafs, int nLeafStride, int nFlagsCheck )
+{
+	int nLeavesFound = 0;
+	const uint16 *pLeaf = pLeafs;
+	for ( int i = 0; i < nLeafCount; ++i, pLeaf = (const uint16*)( (const uint8*)pLeaf + nLeafStride ) )
+	{
+		mleaf_t& leaf = host_state.worldbrush->leafs[ *pLeaf ];
+
+		if ( ( leaf.flags & nFlagsCheck ) == 0 ) 
+			continue;
+
+		if ( !IsBoxIntersectingSphereExtents( leaf.m_vecCenter, leaf.m_vecHalfDiagonal, vecCenter, flRadius ) )
+			continue;
+
+		pLeafsInSphere[nLeavesFound++] = i;
+	}
+	return nLeavesFound;
+}

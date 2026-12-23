@@ -56,7 +56,7 @@ DECLARE_HUD_MESSAGE( CHudGeiger, Geiger );
 CHudGeiger::CHudGeiger( const char *pElementName ) :
 	CHudElement( pElementName ), BaseClass( NULL, "HudGeiger" )
 {
-	vgui::Panel *pParent = g_pClientMode->GetViewport();
+	vgui::Panel *pParent = GetClientMode()->GetViewport();
 	SetParent( pParent );
 
 	SetHiddenBits( HIDEHUD_HEALTH );

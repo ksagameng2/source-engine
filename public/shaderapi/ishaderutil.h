@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -62,13 +62,13 @@ public:
 	virtual const ImageFormatInfo_t& ImageFormatInfo( ImageFormat fmt ) const = 0;
 
     // Bind standard textures
-	virtual void BindStandardTexture( Sampler_t sampler, StandardTextureId_t id ) = 0;
+	virtual void BindStandardTexture( Sampler_t sampler, TextureBindFlags_t nBindFlags, StandardTextureId_t id ) = 0;
 
 	// What are the lightmap dimensions?
 	virtual void GetLightmapDimensions( int *w, int *h ) = 0;
 
 	// These methods are called when the shader must eject + restore HW memory
-	virtual void ReleaseShaderObjects() = 0;
+	virtual void ReleaseShaderObjects( int nChangeFlags = 0 ) = 0;
 	virtual void RestoreShaderObjects( CreateInterfaceFn shaderFactory, int nChangeFlags = 0 ) = 0;
 
 	// Used to prevent meshes from drawing.
@@ -86,13 +86,14 @@ public:
 	// Are we rendering through the editor?
 	virtual bool InEditorMode() const = 0;
 
-	// Gets the bound morph's vertex format; returns 0 if no morph is bound
-	virtual MorphFormat_t GetBoundMorphFormat() = 0;
-
 	virtual ITexture *GetRenderTargetEx( int nRenderTargetID ) = 0;
 
 	// Tells the material system to draw a buffer clearing quad
 	virtual void DrawClearBufferQuad( unsigned char r, unsigned char g, unsigned char b, unsigned char a, bool bClearColor, bool bClearAlpha, bool bClearDepth ) = 0;
+
+#ifdef _PS3
+	virtual void DrawReloadZcullQuad() = 0;
+#endif // _PS3
 
 #if defined( _X360 )
 	virtual void ReadBackBuffer( Rect_t *pSrcRect, Rect_t *pDstRect, unsigned char *pData, ImageFormat dstFormat, int nDstStride ) = 0;
@@ -104,8 +105,6 @@ public:
 	virtual bool OnSetFlexMesh( IMesh *pStaticMesh, IMesh *pMesh, int nVertexOffsetInBytes ) = 0;
 	virtual bool OnSetColorMesh( IMesh *pStaticMesh, IMesh *pMesh, int nVertexOffsetInBytes ) = 0;
 	virtual bool OnSetPrimitiveType( IMesh *pMesh, MaterialPrimitiveType_t type ) = 0;
-	virtual bool OnFlushBufferedPrimitives() = 0;
-
 
 	virtual void SyncMatrices() = 0;
 	virtual void SyncMatrix( MaterialMatrixMode_t ) = 0;
@@ -117,15 +116,30 @@ public:
 
 	// Interface for mat system to tell shaderapi about color correction
 	virtual void GetCurrentColorCorrection( ShaderColorCorrectionInfo_t* pInfo ) = 0;
+
+	// Gets texture handles for ITextures
+	virtual ShaderAPITextureHandle_t GetShaderAPITextureBindHandle( ITexture *pTexture, int nFrame, int nTextureChannel ) = 0;
+
+	virtual float GetSubDHeight() = 0;
+
+	virtual bool OnDrawMeshModulated( IMesh *pMesh, const Vector4D &diffuseModulation, int firstIndex, int numIndices ) = 0;
+
 	// received an event while not in owning thread, handle this outside
 	virtual void OnThreadEvent( uint32 threadEvent ) = 0;
 
-	virtual MaterialThreadMode_t	GetThreadMode( ) = 0;
-	virtual bool					IsRenderThreadSafe( ) = 0;
+	virtual MaterialThreadMode_t GetThreadMode() = 0;
+	virtual bool  				 IsRenderThreadSafe( ) = 0;
 
 	// Remove any materials from memory that aren't in use as determined
 	// by the IMaterial's reference count.
 	virtual void UncacheUnusedMaterials( bool bRecomputeStateSnapshots = false ) = 0;
+
+	virtual bool IsInFrame( ) const = 0;
+	
+	// Returns the texture for a particular lightmap page
+	virtual ShaderAPITextureHandle_t GetLightmapTexture( int nLightmapPage ) = 0;
+	virtual bool IsRenderingPaint() const = 0;
+	virtual ShaderAPITextureHandle_t GetPaintmapTexture( int nLightmapPage ) = 0;
 };
 
 #endif // ISHADERUTIL_H

@@ -48,7 +48,7 @@ void		CM_SnapPointToReferenceLeaf(const Vector &referenceLeafPoint, float tolera
 // call with topnode set to the headnode, returns with topnode
 // set to the first node that splits the box
 int			CM_BoxLeafnums( const Vector& mins, const Vector& maxs, int *list,
-							int listsize, int *topnode );
+							int listsize, int *topnode, int cmodelIndex = 0 );
 //int			CM_TransformedBoxContents( const Vector& pos, const Vector& mins, const Vector& maxs, int headnode, const Vector& origin, const QAngle& angles );
 
 // Versions that accept rays...

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -23,7 +23,7 @@
 #endif
 
 // CLIENT DLL includes
-#if defined( CLIENT_DLL )
+#if defined( CLIENT_DLL ) || defined( TOOL_DLL )
 
 #include "iclassmap.h"
 #include "recvproxy.h"
@@ -92,7 +92,7 @@ class SendTable;
 		typedef className classNameTypedef; \
 		static typedescription_t predDesc[] = \
 		{ \
-		{ FIELD_VOID,0, {0,0},0,0,0,0,0,0}, /* so you can define "empty" tables */
+		{ FIELD_VOID,0,0,0,0,0,0,0,0}, /* so you can define "empty" tables */
 
 #define END_PREDICTION_DATA() \
 		}; \
@@ -118,7 +118,7 @@ class SendTable;
 			typedef className classNameTypedef; \
 			typedescription_t predDesc[] = \
 			{ \
-				{ FIELD_VOID,0, {0,0},0,0,0,0,0,0},
+				{ FIELD_VOID,0,0,0,0,0,0,0,0},
 
 #define BEGIN_PREDICTION_DATA_NO_BASE( className ) BEGIN_PREDICTION_DATA( className )
 
@@ -155,6 +155,23 @@ class SendTable;
 		{																	\
 			GetClassMap().Add( #localName, #className, sizeof( className ),	\
 				&C##className##Factory );									\
+			__g_##className##ClientClass.m_pMapClassname = #localName;		\
+		}																	\
+	};																		\
+	static C##localName##Foo g_C##localName##Foo;
+
+#define LINK_ENTITY_TO_CLASS_CLIENTONLY( localName, className )				\
+	static C_BaseEntity *C##className##Factory( void )						\
+	{																		\
+		return static_cast< C_BaseEntity * >( new className );				\
+	};																		\
+	class C##localName##Foo													\
+	{																		\
+	public:																	\
+		C##localName##Foo( void )											\
+		{																	\
+			GetClassMap().Add( #localName, #className, sizeof( className ),	\
+				&C##className##Factory );									\
 		}																	\
 	};																		\
 	static C##localName##Foo g_C##localName##Foo;
@@ -163,6 +180,8 @@ class SendTable;
 #define BEGIN_NETWORK_TABLE_NOBASE( className, tableName ) BEGIN_RECV_TABLE_NOBASE( className, tableName )
 
 #define END_NETWORK_TABLE	END_RECV_TABLE
+
+#define LINK_ENTITY_TO_CLASS_ALIASED( localName, className ) LINK_ENTITY_TO_CLASS(localName, C_##className )
 
 #define IMPLEMENT_NETWORKCLASS_ALIASED(className, dataTable)			\
 	IMPLEMENT_CLIENTCLASS( C_##className, dataTable, C##className )
@@ -178,6 +197,8 @@ class SendTable;
 
 #define END_NETWORK_TABLE	END_SEND_TABLE
 
+#define LINK_ENTITY_TO_CLASS_ALIASED( localName, className ) LINK_ENTITY_TO_CLASS(localName, C##className )
+
 #define IMPLEMENT_NETWORKCLASS_ALIASED(className, dataTable)			\
 	IMPLEMENT_SERVERCLASS( C##className, dataTable )
 #define IMPLEMENT_NETWORKCLASS(className, dataTable)			\
@@ -186,18 +207,5 @@ class SendTable;
 	IMPLEMENT_SERVERCLASS_ST(className, dataTable)
 
 #endif																	
-
-// Interface used by client and server to track predictable entities
-abstract_class IPredictableList
-{
-public:
-	// Get predictables by index
-	virtual CBaseEntity		*GetPredictable( int slot ) = 0;
-	// Get count of predictables
-	virtual int				GetPredictableCount( void ) = 0;
-};
-
-// Expose interface to rest of .dll
-extern IPredictableList *predictables;
 
 #endif // PREDICTABLE_ENTITY_H

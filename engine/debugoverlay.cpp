@@ -39,15 +39,15 @@ int GetOverlayTick()
 	if ( sv.IsActive() )
 		return sv.m_nTickCount;
 
-	return cl.GetClientTickCount();
+	return GetBaseLocalClient().GetClientTickCount();
 }
 
 bool OverlayText_t::IsDead()
 {
-	if ( IsXbox() && cl.IsPaused() )
+	if ( IsXbox() && GetBaseLocalClient().IsPaused() )
 		return false;
 
-	if ( m_nServerCount != cl.m_nServerCount )
+	if ( m_nServerCount != GetBaseLocalClient().m_nServerCount )
 		return true;
 
 	if ( m_nCreationTick != -1 )
@@ -61,12 +61,12 @@ bool OverlayText_t::IsDead()
 	if ( m_flEndTime == NDEBUG_PERSIST_TILL_NEXT_SERVER )
 		return false;
 
-	return (cl.GetTime() >= m_flEndTime);
+	return (GetBaseLocalClient().GetTime() >= m_flEndTime);
 }
 
 void OverlayText_t::SetEndTime( float duration )
 {
-	m_nServerCount = cl.m_nServerCount;
+	m_nServerCount = GetBaseLocalClient().m_nServerCount;
 
 	if ( duration <= 0.0f )
 	{
@@ -81,7 +81,7 @@ void OverlayText_t::SetEndTime( float duration )
 	}
 	else
 	{
-	m_flEndTime = cl.GetTime() + duration;
+	m_flEndTime = GetBaseLocalClient().GetTime() + duration;
 	}
 }
 
@@ -111,10 +111,10 @@ struct OverlayBase_t
 
 	bool IsDead()
 	{
-		if ( IsXbox() && cl.IsPaused() )
+		if ( IsXbox() && GetBaseLocalClient().IsPaused() )
 			return false;
 
-		if ( m_nServerCount != cl.m_nServerCount )
+		if ( m_nServerCount != GetBaseLocalClient().m_nServerCount )
 			return true;
 
 		if ( m_nCreationTick != -1 )
@@ -128,12 +128,12 @@ struct OverlayBase_t
 		if ( m_flEndTime == NDEBUG_PERSIST_TILL_NEXT_SERVER )
 			return false;
 
-		return (cl.GetTime() >= m_flEndTime) ;
+		return (GetBaseLocalClient().GetTime() >= m_flEndTime) ;
 	}
 
 	void SetEndTime( float duration )
 	{
-		m_nServerCount = cl.m_nServerCount;
+		m_nServerCount = GetBaseLocalClient().m_nServerCount;
 
 		if ( duration <= 0.0f )
 		{
@@ -147,7 +147,7 @@ struct OverlayBase_t
 		}
 		else
 		{
-			m_flEndTime = cl.GetTime() + duration;
+			m_flEndTime = GetBaseLocalClient().GetTime() + duration;
 		}
 	}
 
@@ -356,7 +356,7 @@ int ScreenPosition(float flXPos, float flYPos, Vector& screen)
 //-----------------------------------------------------------------------------
 void AddEntityTextOverlay(int ent_index, int line_offset, float duration, int r, int g, int b, int a, const char *text)
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -387,7 +387,7 @@ void AddEntityTextOverlay(int ent_index, int line_offset, float duration, int r,
 //-----------------------------------------------------------------------------
 void AddGridOverlay(const Vector& vPos) 
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -436,7 +436,7 @@ void AddCoordFrameOverlay(const matrix3x4_t& frame, float flScale, int vColorTab
 //-----------------------------------------------------------------------------
 void AddTextOverlay(const Vector& textPos, float duration, const char *text) 
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -463,7 +463,7 @@ void AddTextOverlay(const Vector& textPos, float duration, const char *text)
 //-----------------------------------------------------------------------------
 void AddTextOverlay(const Vector& textPos, float duration, float alpha, const char *text) 
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -490,7 +490,7 @@ void AddTextOverlay(const Vector& textPos, float duration, float alpha, const ch
 //------------------------------------------------------------------------------
 void AddScreenTextOverlay(float flXPos, float flYPos, int line_offset, float duration, int r, int g, int b, int a, const char *text)
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -525,7 +525,7 @@ void AddScreenTextOverlay( float flXPos, float flYPos, float duration, int r, in
 //-----------------------------------------------------------------------------
 void AddTextOverlay(const Vector& textPos, int line_offset, float duration, const char *text) 
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -548,7 +548,7 @@ void AddTextOverlay(const Vector& textPos, int line_offset, float duration, cons
 
 void AddTextOverlay(const Vector& textPos, int line_offset, float duration, float alpha, const char *text)
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -571,7 +571,7 @@ void AddTextOverlay(const Vector& textPos, int line_offset, float duration, floa
 
 void AddTextOverlay(const Vector& textPos, int line_offset, float duration, float r, float g, float b, float alpha, const char *text)
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -603,7 +603,7 @@ void AddTextOverlay(const Vector& textPos, int line_offset, float duration, floa
 //-----------------------------------------------------------------------------
 void AddBoxOverlay(const Vector& origin, const Vector& mins, const Vector& maxs, QAngle const& angles, int r, int g, int b, int a, float flDuration) 
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -634,7 +634,7 @@ void AddBoxOverlay(const Vector& origin, const Vector& mins, const Vector& maxs,
 
 void AddBoxOverlay2( const Vector& origin, const Vector& mins, const Vector& maxs, QAngle const& orientation, const Color& faceColor, const Color& edgeColor, float duration )
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -671,7 +671,7 @@ void AddBoxOverlay2( const Vector& origin, const Vector& mins, const Vector& max
 //-----------------------------------------------------------------------------
 void AddSphereOverlay(const Vector& vOrigin, float flRadius, int nTheta, int nPhi, int r, int g, int b, int a, float flDuration)
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -698,7 +698,7 @@ void AddSphereOverlay(const Vector& vOrigin, float flRadius, int nTheta, int nPh
 void AddSweptBoxOverlay(const Vector& start, const Vector& end, 
 	const Vector& mins, const Vector& maxs, QAngle const& angles, int r, int g, int b, int a, float flDuration)
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -738,7 +738,7 @@ void AddSweptBoxOverlay(const Vector& start, const Vector& end,
 //-----------------------------------------------------------------------------
 void AddLineOverlay(const Vector& origin, const Vector& dest, int r, int g, int b, int a, bool noDepthTest, float flDuration) 
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -772,7 +772,7 @@ void AddLineOverlay(const Vector& origin, const Vector& dest, int r, int g, int 
 void AddTriangleOverlay(const Vector& p1, const Vector& p2, const Vector &p3, 
 				int r, int g, int b, int a, bool noDepthTest, float flDuration)
 {
-	if ( cl.IsPaused() )
+	if ( GetBaseLocalClient().IsPaused() )
 		return;
 
 	AUTO_LOCK( s_OverlayMutex );
@@ -1044,7 +1044,7 @@ void PurgeServerOverlays( void )
 	{
 		if ( pCurrOverlay->m_flEndTime == NDEBUG_PERSIST_TILL_NEXT_SERVER )
 		{
-			pCurrOverlay->m_flEndTime = cl.GetTime() + host_state.interval_per_tick;
+			pCurrOverlay->m_flEndTime = GetBaseLocalClient().GetTime() + host_state.interval_per_tick;
 		}
 
 		pCurrOverlay = pCurrOverlay->m_pNextOverlay;
@@ -1055,7 +1055,7 @@ void PurgeServerOverlays( void )
 	{
 		if ( pCurrText->m_flEndTime == NDEBUG_PERSIST_TILL_NEXT_SERVER )
 		{
-			pCurrText->m_flEndTime = cl.GetTime() + host_state.interval_per_tick;
+			pCurrText->m_flEndTime = GetBaseLocalClient().GetTime() + host_state.interval_per_tick;
 		}
 
 		pCurrText = pCurrText->nextOverlayText;
@@ -1087,10 +1087,10 @@ void Draw3DOverlays(void)
 	// Clear overlays every frame
 	AUTO_LOCK( s_OverlayMutex );
 	static int previous_servercount = 0;
-	if ( previous_servercount != cl.m_nServerCount )
+	if ( previous_servercount != GetBaseLocalClient().m_nServerCount )
 	{
 		ClearAllOverlays();
-		previous_servercount = cl.m_nServerCount;
+		previous_servercount = GetBaseLocalClient().m_nServerCount;
 	}
 
 	DrawAllOverlays();

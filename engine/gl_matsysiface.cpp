@@ -20,6 +20,7 @@
 #include "istudiorender.h"
 #include "tier0/dbg.h"
 #include "KeyValues.h"
+#include "paint.h"
 #include "vstdlib/random.h"
 #include "lightcache.h"
 #include "sysexternal.h"
@@ -300,6 +301,21 @@ static bool LightmapLess( const SurfaceHandle_t& surfID1, const SurfaceHandle_t&
 	return MSurf_LightmapExtents( surfID1 )[1] < MSurf_LightmapExtents( surfID2 )[1];
 #endif
 }
+
+//-----------------------------------------------------------------------------
+// Purpose: This registers paint surfaces
+//-----------------------------------------------------------------------------
+void MaterialSystem_RegisterPaintSurfaces( void )
+{
+	IPaintmapDataManager *pPaintmapDataManager = NULL;
+	if ( g_PaintManager.m_bShouldRegister )
+	{
+		pPaintmapDataManager = &g_PaintManager;
+	}
+
+	materials->RegisterPaintmapDataManager( pPaintmapDataManager );
+}
+
 
 void MaterialSystem_RegisterLightmapSurfaces( void )
 {
@@ -1002,12 +1018,12 @@ void DebugDrawLightmapAtCrossHair() // Lol
 #endif
 }
 
-void ReleaseMaterialSystemObjects();
+void ReleaseMaterialSystemObjects( int nChangeFlags );
 void RestoreMaterialSystemObjects( int nChangeFlags );
 
 void ForceMatSysRestore()
 {
-	ReleaseMaterialSystemObjects();
+	ReleaseMaterialSystemObjects( 0 );
 	RestoreMaterialSystemObjects( 0 );
 }
 

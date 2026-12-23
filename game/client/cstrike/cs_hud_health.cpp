@@ -113,7 +113,7 @@ void CHudHealth::ApplySchemeSettings( IScheme *scheme )
 //-----------------------------------------------------------------------------
 void CHudHealth::Reset()
 {
-	g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("HealthRestored");
+	GetClientMode()->GetViewportAnimationController()->StartAnimationSequence("HealthRestored");
 }
 
 //-----------------------------------------------------------------------------
@@ -145,17 +145,17 @@ void CHudHealth::OnThink()
 	if( realHealth > m_iHealth)
 	{
 		// round restarted, we have 100 again
-		g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("HealthRestored");
+		GetClientMode()->GetViewportAnimationController()->StartAnimationSequence("HealthRestored");
 	}
 	else if ( realHealth <= 25 )
 	{
 		// we are badly injured
-		g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("HealthLow");
+		GetClientMode()->GetViewportAnimationController()->StartAnimationSequence("HealthLow");
 	}
 	else if( realHealth < m_iHealth )
 	{
 		// took a hit
-		g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("HealthTookDamage");
+		GetClientMode()->GetViewportAnimationController()->StartAnimationSequence("HealthTookDamage");
 	}
 
 	m_iHealth = realHealth;

@@ -5,7 +5,10 @@
 // $NoKeywords: $
 //=============================================================================//
 
+#include "client.h"
+#include "cl_splitscreen.h"
 #include "client_pch.h"
+#include "cmd.h"
 #include "enginestats.h"
 #include "iprediction.h"
 #include "cl_demo.h"
@@ -283,25 +286,25 @@ void CDemoRecorder::SetSignonState(int state)
 
 int CDemoRecorder::GetRecordingTick( void )
 {
-	if ( cl.m_nMaxClients > 1 )
+	if ( GetBaseLocalClient().m_nMaxClients > 1 )
 	{
 		return TIME_TO_TICKS( net_time ) - m_nStartTick;
 	}
 	else
 	{
-		return cl.GetClientTickCount() - m_nStartTick;
+		return GetBaseLocalClient().GetClientTickCount() - m_nStartTick;
 	}
 }
 
 void CDemoRecorder::ResyncDemoClock()
 {
-	if ( cl.m_nMaxClients > 1 )
+	if (GetBaseLocalClient(). m_nMaxClients > 1 )
 	{
 		m_nStartTick = TIME_TO_TICKS( net_time );
 	}
 	else
 	{
-		m_nStartTick = cl.GetClientTickCount();
+		m_nStartTick = GetBaseLocalClient().GetClientTickCount();
 	}
 }
 
@@ -321,7 +324,7 @@ void CDemoRecorder::GetClientCmdInfo( democmdinfo_t& info )
 
 	g_pClientSidePrediction->GetViewOrigin( info.viewOrigin );
 #ifndef SWDS
-	info.viewAngles = cl.viewangles;
+	info.viewAngles = GetBaseLocalClient().viewangles;
 #endif
 	g_pClientSidePrediction->GetLocalViewAngles( info.localViewAngles );
 
@@ -366,7 +369,7 @@ void CDemoRecorder::WriteBSPDecals()
 
 		if ( pModel )
 		{
-			decal.m_nModelIndex = cl.LookupModelIndex( modelloader->GetName( pModel ) );
+			decal.m_nModelIndex = GetBaseLocalClient().LookupModelIndex( modelloader->GetName( pModel ) );
 		}
 
 		decal.WriteToBuffer( msg );
@@ -450,7 +453,7 @@ void CDemoRecorder::RecordUserInput( int cmdnumber )
 	char buffer[256];
 	bf_write msg( "CDemo::WriteUserCmd", buffer, sizeof(buffer) );
 
-	g_ClientDLL->EncodeUserCmdToBuffer( msg, cmdnumber );
+	g_ClientDLL->EncodeUserCmdToBuffer( GET_ACTIVE_SPLITSCREEN_SLOT(), msg, cmdnumber );
 
 	m_DemoFile.WriteUserCmd( cmdnumber, buffer, msg.GetNumBytesWritten(), GetRecordingTick() );
 }
@@ -596,7 +599,7 @@ void CDemoRecorder::StartupDemoFile( void )
 	Q_strncpy(szGameDir, com_gamedir, sizeof( szGameDir ) );
 	Q_FileBase ( szGameDir, dh->gamedirectory, sizeof( dh->gamedirectory ) );
 
-	Q_strncpy( dh->servername, cl.m_szRetryAddress, sizeof( dh->servername ) );
+	Q_strncpy( dh->servername, GetBaseLocalClient().m_szRetryAddress, sizeof( dh->servername ) );
 	Q_strncpy( dh->clientname, cl_name.GetString(), sizeof( dh->clientname ) );
 
 	
@@ -630,7 +633,7 @@ void CDemoRecorder::StartupDemoFile( void )
 	g_ClientDLL->HudReset();
 
 	//  tell server that we started recording a demo
-	cl.SendStringCmd( "demorestart" );
+	GetBaseLocalClient().SendStringCmd( "demorestart" );
 
 	ConMsg ("Recording to %s...\n", demoFileName);
 
@@ -759,7 +762,7 @@ void CDemoRecorder::WriteMessages( bf_write &message )
 		
 	// write network channel sequencing infos
 	int nOutSequenceNr, nInSequenceNr, nOutSequenceNrAck;
-	cl.m_NetChannel->GetSequenceData( nOutSequenceNr, nInSequenceNr, nOutSequenceNrAck );
+	GetBaseLocalClient().m_NetChannel->GetSequenceData( nOutSequenceNr, nInSequenceNr, nOutSequenceNrAck );
 	m_DemoFile.WriteSequenceInfo( nInSequenceNr, nOutSequenceNrAck );
 	
 	// Output the messge buffer.
@@ -812,7 +815,7 @@ void CDemoRecorder::StartRecording( const char *name, bool bContinuously )
 	g_DemoOverlay.Tick();
 
 	// request a full game update from server 
-	cl.ForceFullUpdate();
+	GetBaseLocalClient().ForceFullUpdate();
 }
 
 //-----------------------------------------------------------------------------
@@ -882,11 +885,11 @@ void CDemoPlayer::StopPlayback( void )
 	{
 		timedemo_runcount.SetValue( timedemo_runcount.GetInt() - 1 );
 
-		Cbuf_AddText( va( "timedemo %s", m_DemoFile.m_szFileName ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "timedemo %s", m_DemoFile.m_szFileName ) );
 	}
 	else if ( demo_quitafterplayback.GetBool() )
 	{
-		Cbuf_AddText( "quit\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "quit\n" );
 	}
 
 	g_ClientDLL->OnDemoPlaybackStop();
@@ -1151,7 +1154,7 @@ netpacket_t *CDemoPlayer::ReadPacket( void )
 				// Time demo ignores clocks and tries to synchronize frames to what was recorded
 				//  I.e., while frame is the same, read messages, otherwise, skip out.
 				// If we're still signing on, then just parse messages until fully connected no matter what
-				if ( cl.IsActive() &&
+				if ( GetBaseLocalClient().IsActive() &&
 					(tick > playbacktick) && !IsSkipping() )
 				{
 					// is not time yet
@@ -1218,7 +1221,7 @@ netpacket_t *CDemoPlayer::ReadPacket( void )
 					Msg( "%d dem_consolecmd [%s]\n", tick, command );
 				}
 
-				Cbuf_AddText( command );
+				Cbuf_AddText( Cbuf_GetCurrentPlayer(), command );
 				Cbuf_Execute();
 			}
 			break;
@@ -1288,11 +1291,11 @@ netpacket_t *CDemoPlayer::ReadPacket( void )
 				// put it into a bitbuffer 
 				bf_read msg( "CDemo::ReadUserCmd", buffer, length );
 
-				g_ClientDLL->DecodeUserCmdFromBuffer( msg, outgoing_sequence );
+				g_ClientDLL->DecodeUserCmdFromBuffer( GET_ACTIVE_SPLITSCREEN_SLOT(), msg, outgoing_sequence );
 
 				// Note, we need to have the current outgoing sequence correct so we can do prediction
 				//  correctly during playback
-				cl.lastoutgoingcommand = outgoing_sequence;
+				GetBaseLocalClient().lastoutgoingcommand = outgoing_sequence;
 				
 			}
 			break;
@@ -1321,7 +1324,7 @@ netpacket_t *CDemoPlayer::ReadPacket( void )
 	m_DemoFile.ReadCmdInfo( m_LastCmdInfo );
 
 	m_DemoFile.ReadSequenceInfo( inseq, outseqack );
-	cl.m_NetChannel->SetSequenceData( outseq, inseq, outseqack );
+	GetBaseLocalClient().m_NetChannel->SetSequenceData( outseq, inseq, outseqack );
 
 	int length = m_DemoFile.ReadRawData( (char*)m_DemoPacket.data,  NET_MAX_PAYLOAD );
 
@@ -1373,7 +1376,7 @@ netpacket_t *CDemoPlayer::ReadPacket( void )
 
 		if ( s_bBenchframe )
 		{
-			Cbuf_AddText( "stopdemo\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "stopdemo\n" );
 		}
 	}
 
@@ -1462,11 +1465,11 @@ void CDemoPlayer::InterpolateViewpoint( void )
 	int nTargetTick = GetPlaybackTick();
 
 	// Player view needs to be one tick interval in the past like the client DLL entities
-	if ( cl.m_nMaxClients == 1 )
+	if ( GetBaseLocalClient().m_nMaxClients == 1 )
 	{
 		if ( demo_legacy_rollback.GetBool() )
 		{
-			nTargetTick -= TIME_TO_TICKS( cl.GetClientInterpAmount() ) + 1;
+			nTargetTick -= TIME_TO_TICKS( GetBaseLocalClient().GetClientInterpAmount() ) + 1;
 		}
 		else
 		{
@@ -1492,7 +1495,7 @@ void CDemoPlayer::InterpolateViewpoint( void )
 
 		float dt = TICKS_TO_TIME(next.tick-prev.tick);
 
-		frac = (TICKS_TO_TIME(nTargetTick-prev.tick)+cl.m_tickRemainder)/dt;
+		frac = (TICKS_TO_TIME(nTargetTick-prev.tick)+GetBaseLocalClient().m_tickRemainder)/dt;
 
 		frac = clamp( frac, 0.0f, 1.0f );
 
@@ -1583,7 +1586,7 @@ void CDemoPlayer::InterpolateViewpoint( void )
 	g_pClientSidePrediction->SetViewAngles( outinfo.viewAngles );
 	g_pClientSidePrediction->SetLocalViewAngles( outinfo.localViewAngles );
 #ifndef SWDS
-	VectorCopy( outinfo.viewAngles, cl.viewangles );
+	VectorCopy( outinfo.viewAngles, GetBaseLocalClient().viewangles );
 #endif
 
 	
@@ -1648,14 +1651,14 @@ bool CDemoPlayer::StartPlayback( const char *filename, bool bAsTimeDemo )
 	SCR_BeginLoadingPlaque();
 
 	// Disconnect from server or stop running one
-	int oldn = cl.demonum;
-	cl.demonum = -1;
+	int oldn = GetBaseLocalClient().demonum;
+	GetBaseLocalClient().demonum = -1;
 	Host_Disconnect(false);
-	cl.demonum = oldn;
+	GetBaseLocalClient().demonum = oldn;
 
 	if ( !m_DemoFile.Open( filename, true )  )
 	{
-		cl.demonum = -1;		// stop demo loop
+		GetBaseLocalClient().demonum = -1;		// stop demo loop
 		return false;
 	}
 
@@ -1666,7 +1669,7 @@ bool CDemoPlayer::StartPlayback( const char *filename, bool bAsTimeDemo )
 	{
 		ConMsg( "Failed to read demo header.\n" );
 		m_DemoFile.Close();
-		cl.demonum = -1;
+		GetBaseLocalClient().demonum = -1;
 		return false;
 	}
 	
@@ -1674,22 +1677,22 @@ bool CDemoPlayer::StartPlayback( const char *filename, bool bAsTimeDemo )
 
 	// Now read in the directory structure.
 	m_bPlayingBack = true;
-	cl.m_nSignonState= SIGNONSTATE_CONNECTED;
+	GetBaseLocalClient().m_nSignonState= SIGNONSTATE_CONNECTED;
 
 	ResyncDemoClock(); 
 
 	// create a fake channel with a NULL address
-	cl.m_NetChannel = NET_CreateNetChannel( NS_CLIENT, NULL, "DEMO", &cl, false, dh->networkprotocol );
+	GetBaseLocalClient().m_NetChannel = NET_CreateNetChannel( NS_CLIENT, NULL, "DEMO", &GetBaseLocalClient(), false, dh->networkprotocol );
 
-	if ( !cl.m_NetChannel )
+	if ( !GetBaseLocalClient().m_NetChannel )
 	{
 		ConMsg ("CDemo::Play: failed to create demo net channel\n" );
 		m_DemoFile.Close();
-		cl.demonum = -1;		// stop demo loop
+		GetBaseLocalClient().demonum = -1;		// stop demo loop
 		Host_Disconnect(true);
 	}
 	
-	cl.m_NetChannel->SetTimeout( -1.0f );	// never timeout
+	GetBaseLocalClient().m_NetChannel->SetTimeout( -1.0f );	// never timeout
 	
 	Q_memset( &m_DemoPacket, 0, sizeof(m_DemoPacket) );
 
@@ -1697,9 +1700,9 @@ bool CDemoPlayer::StartPlayback( const char *filename, bool bAsTimeDemo )
 	m_DemoPacket.data = new unsigned char[NET_MAX_PAYLOAD];
 	m_DemoPacket.from.SetType( NA_LOOPBACK);
 		
-	cl.chokedcommands = 0;
-	cl.lastoutgoingcommand = -1;
- 	cl.m_flNextCmdTime = net_time;
+	GetBaseLocalClient().chokedcommands = 0;
+	GetBaseLocalClient().lastoutgoingcommand = -1;
+ 	GetBaseLocalClient().m_flNextCmdTime = net_time;
 
 	m_bTimeDemo = bAsTimeDemo;
 	m_nTimeDemoCurrentFrame = -1;
@@ -1855,13 +1858,13 @@ bool CDemoPlayer::CheckPausedPlayback()
 {
 	if ( demo_pauseatservertick.GetInt() > 0 )
 	{
-		if ( cl.GetServerTickCount() >= demo_pauseatservertick.GetInt() )
+		if ( GetBaseLocalClient().GetServerTickCount() >= demo_pauseatservertick.GetInt() )
 		{
 			PausePlayback( -1 );
-			ETWMark1I( "DemoPlayer: Reached pause tick", cl.GetServerTickCount() );
+			ETWMark1I( "DemoPlayer: Reached pause tick", GetBaseLocalClient().GetServerTickCount() );
 			m_nSkipToTick = -1;
 			demo_pauseatservertick.SetValue( 0 );
-			Msg( "Demo paused at server tick %i\n", cl.GetServerTickCount() );
+			Msg( "Demo paused at server tick %i\n", GetBaseLocalClient().GetServerTickCount() );
 		}
 	}
 	
@@ -2384,7 +2387,7 @@ bool CDemoPlayer::OverrideView( democmdinfo_t& info )
 
 void CDemoPlayer::OnStopCommand()
 {
-	cl.Disconnect( "Demo stopped", true);
+	GetBaseLocalClient().Disconnect( "Demo stopped", true);
 }
 
 void CDemoPlayer::ResetDemoInterpolation( void )

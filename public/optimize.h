@@ -51,9 +51,11 @@ struct Vertex_t
 	byte boneID[MAX_NUM_BONES_PER_VERT];
 };
 
-enum StripHeaderFlags_t {
-	STRIP_IS_TRILIST	= 0x01,
-	STRIP_IS_TRISTRIP	= 0x02
+enum StripHeaderFlags_t
+{
+	STRIP_IS_TRILIST		= 0x01,
+	STRIP_IS_QUADLIST_REG	= 0x02,		// Regular sub-d quads
+	STRIP_IS_QUADLIST_EXTRA = 0x04		// Extraordinary sub-d quads
 };
 
 struct StripHeader_t
@@ -80,6 +82,10 @@ struct StripHeader_t
 	{ 
 		return (BoneStateChangeHeader_t *)(((byte *)this) + boneStateChangeOffset) + i; 
 	};
+
+	// These go last on purpose!
+	int numTopologyIndices;
+	int topologyOffset;
 };
 
 struct StripHeader_v49_t
@@ -152,6 +158,13 @@ struct StripGroupHeader_t
 	};
 
 	unsigned char flags;
+
+	int numTopologyIndices;
+	int topologyOffset;
+	inline unsigned short *pTopologyIndex( int i ) const 
+	{ 
+		return (unsigned short *)(((byte *)this) + topologyOffset) + i; 
+	};
 };
 
 struct StripGroupHeader_v49_t
@@ -207,7 +220,7 @@ struct MeshHeader_t
 	int stripGroupHeaderOffset;
 	inline StripGroupHeader_t *pStripGroup( int i ) const 
 	{ 
-		if( flags & STRIPGROUP_IS_MDL49 )
+		if( flags & MESH_IS_MDL49 )
 			return (StripGroupHeader_t *)((StripGroupHeader_v49_t *)(((byte *)this) + stripGroupHeaderOffset) + i);
 		else
 			return (StripGroupHeader_t *)(((byte *)this) + stripGroupHeaderOffset) + i; 

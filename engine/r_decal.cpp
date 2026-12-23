@@ -444,11 +444,11 @@ void Shader_DecalDrawPoly( CDecalVert *v, IMaterial *pMaterial, SurfaceHandle_t 
 		// Negative fadeDuration value means to fade in
 		if (pdecal->fadeDuration < 0)
 		{
-			fadeval = - (cl.GetTime() - pdecal->fadeStartTime) / pdecal->fadeDuration;
+			fadeval = - (GetBaseLocalClient().GetTime() - pdecal->fadeStartTime) / pdecal->fadeDuration;
 		}
 		else
 		{
-			fadeval = 1.0 - (cl.GetTime() - pdecal->fadeStartTime) / pdecal->fadeDuration;
+			fadeval = 1.0 - (GetBaseLocalClient().GetTime() - pdecal->fadeStartTime) / pdecal->fadeDuration;
 		}
 
 		fadeval = clamp( fadeval, 0.0f, 1.0f );
@@ -1722,7 +1722,7 @@ static void R_DecalCreate( decalinfo_t* decalinfo, SurfaceHandle_t surfID, float
 		pdecal->flags |= FDECAL_DYNAMIC;
 		pdecal->fadeDuration = decalinfo->m_flFadeDuration;
 		pdecal->fadeStartTime = decalinfo->m_flFadeStartTime;
-		pdecal->fadeStartTime += cl.GetTime();
+		pdecal->fadeStartTime += GetBaseLocalClient().GetTime();
 	}
 
 	// check for a player spray
@@ -1763,7 +1763,7 @@ bool DecalUpdate( decal_t* pDecal )
 	// retire the decal if it's time has come
 	if (pDecal->fadeDuration > 0)
 	{
-		return (cl.GetTime() >= pDecal->fadeStartTime + pDecal->fadeDuration);
+		return (GetBaseLocalClient().GetTime() >= pDecal->fadeStartTime + pDecal->fadeDuration);
 	}
 	return false;
 }
@@ -2082,11 +2082,11 @@ void R_DrawDecalsAllImmediate_Gathered( IMatRenderContext *pRenderContext, decal
 			// Negative fadeDuration value means to fade in
 			if ( pDecal->fadeDuration < 0 )
 			{
-				flFadeValue = -( cl.GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
+				flFadeValue = -( GetBaseLocalClient().GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
 			}
 			else
 			{
-				flFadeValue = 1.0 - ( cl.GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
+				flFadeValue = 1.0 - ( GetBaseLocalClient().GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
 			}
 
 			flFadeValue = clamp( flFadeValue, 0.0f, 1.0f );
@@ -2220,11 +2220,11 @@ void R_DrawDecalsAllImmediate( IMatRenderContext *pRenderContext, int iGroup, in
 					// Negative fadeDuration value means to fade in
 					if ( pDecal->fadeDuration < 0 )
 					{
-						flFadeValue = -( cl.GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
+						flFadeValue = -( GetBaseLocalClient().GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
 					}
 					else
 					{
-						flFadeValue = 1.0 - ( cl.GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
+						flFadeValue = 1.0 - ( GetBaseLocalClient().GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
 					}
 					
 					flFadeValue = clamp( flFadeValue, 0.0f, 1.0f );
@@ -2543,11 +2543,11 @@ void R_DrawDecalsAll_Gathered( IMatRenderContext *pRenderContext, decal_t **ppDe
 			// Negative fadeDuration value means to fade in
 			if ( pDecal->fadeDuration < 0 )
 			{
-				flFadeValue = -( cl.GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
+				flFadeValue = -( GetBaseLocalClient().GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
 			}
 			else
 			{
-				flFadeValue = 1.0 - ( cl.GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
+				flFadeValue = 1.0 - ( GetBaseLocalClient().GetTime() - pDecal->fadeStartTime ) / pDecal->fadeDuration;
 			}
 
 			flFadeValue = clamp( flFadeValue, 0.0f, 1.0f );
@@ -2630,7 +2630,7 @@ void R_DrawDecalsAll( IMatRenderContext *pRenderContext, int iGroup, int iTreeTy
 	R_DecalsGetMaxMesh( pRenderContext, nDecalSortMaxVerts, nDecalSortMaxIndices );
 
 	bool bWireframe = ShouldDrawInWireFrameMode() || (r_drawdecals.GetInt() == 2);
-	float localClientTime = cl.GetTime();
+	float localClientTime = GetBaseLocalClient().GetTime();
 
 	int nSortTreeCount = g_aDecalSortTrees.Count();
 

@@ -9,6 +9,7 @@
 
 #include "tier0/tslist.h"
 #include "functors.h"
+#include "vstdlib/jobthread.h"
 
 #if defined( _WIN32 )
 #pragma once
@@ -135,6 +136,35 @@ public:
 
 	}
 
+	// Dispatch the queued calls on the thread pool. Each worker drains calls
+	// from the shared queue until it is empty.
+	void ParallelCallQueued( IThreadPool *pPool = NULL )
+	{
+		if ( !pPool )
+		{
+			pPool = g_pThreadPool;
+		}
+
+		int nNumThreads = 1;
+		if ( pPool )
+		{
+			nNumThreads = MIN( pPool->NumThreads(), MAX( 1, Count() ) );
+		}
+
+		if ( nNumThreads < 2 )
+		{
+			CallQueued();
+		}
+		else
+		{
+			// ExecuteWrapper ignores the item it is handed; the array only exists
+			// so the work is split across the requested number of threads.
+			int nWorkers = MIN( nNumThreads, 64 );
+			int dummyItems[64];
+			ParallelProcess( "CCallQueue::ParallelCallQueued", dummyItems, (unsigned)nWorkers, this, &CCallQueueT<>::ExecuteWrapper );
+		}
+	}
+
 	void QueueFunctor( CFunctor *pFunctor )
 	{
 		Assert( pFunctor );
@@ -156,6 +186,12 @@ public:
 	FUNC_GENERATE_QUEUE_METHODS();
 
 private:
+	// Signature matches the ParallelProcess item callback; the value is unused.
+	void ExecuteWrapper( int & )
+	{
+		CallQueued();
+	}
+
 	void QueueFunctorInternal( CFunctor *pFunctor )
 	{
 		if ( !m_bNoQueue )

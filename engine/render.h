@@ -75,6 +75,12 @@ inline const Vector &MainViewOrigin()
 	return g_MainViewOrigin;
 }
 
+inline const Vector &MainViewOrigin( int nSlot )
+{
+	extern Vector g_MainViewOrigin;
+	return g_MainViewOrigin;
+}
+
 inline const Vector &MainViewForward()
 {
 	extern Vector g_MainViewForward;
@@ -154,10 +160,10 @@ public:
 	// Returns true if the point is behind the camera
 	virtual bool ScreenTransform( Vector const& point, Vector* pScreen ) = 0;
 
-	virtual void Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes ) = 0;
-	virtual void Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes, ITexture* pDepthTexture ) = 0;
-	virtual void Push2DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes ) = 0;
-	virtual void PopView( Frustum frustumPlanes ) = 0;
+	virtual void Push3DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes ) = 0;
+	virtual void Push3DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes, ITexture* pDepthTexture ) = 0;
+	virtual void Push2DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes ) = 0;
+	virtual void PopView( IMatRenderContext *pRenderContext, Frustum frustumPlanes ) = 0;
 	virtual void SetMainView( const Vector &vecOrigin, const QAngle &angles ) = 0;
 	virtual void ViewSetupVisEx( bool novis, int numorigins, const Vector origin[], unsigned int &returnFlags ) = 0;
 	virtual void OverrideViewFrustum( Frustum custom ) = 0;

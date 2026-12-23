@@ -286,7 +286,7 @@ public:
 	}
 
 	CPerformanceTip( const char *pText )
-	:	BaseClass( g_pClientMode->GetViewport(), "Tip" ),
+	:	BaseClass( GetClientMode()->GetViewport(), "Tip" ),
 		m_flBornTime( gpGlobals->realtime ),
 		m_flAge( 0.0f ),
 		m_flShowDuration( 15.0f )
@@ -1189,7 +1189,7 @@ CReplayPerformanceEditorPanel::CReplayPerformanceEditorPanel( Panel *parent, Rep
 
 	m_pImageList = new ImageList( false );
 
-	SetParent( g_pClientMode->GetViewport() );
+	SetParent( GetClientMode()->GetViewport() );
 
 	HScheme hScheme = scheme()->LoadSchemeFromFileEx( enginevgui->GetPanel( PANEL_CLIENTDLL ), "resource/ClientScheme.res", "ClientScheme" );
 	SetScheme( hScheme );
@@ -1215,7 +1215,7 @@ CReplayPerformanceEditorPanel::CReplayPerformanceEditorPanel( Panel *parent, Rep
 	}
 
 	// Create rec light panel
-	m_pRecLightPanel = SETUP_PANEL( new CRecLightPanel( g_pClientMode->GetViewport() ) );
+	m_pRecLightPanel = SETUP_PANEL( new CRecLightPanel( GetClientMode()->GetViewport() ) );
 
 	// Display "enter performance mode" tip
 	DisplayPerformanceTip( "#Replay_PerfTip_EnterPerfMode", &replay_perftip_count_enter, MAX_TIP_DISPLAYS );
@@ -1382,7 +1382,7 @@ void CReplayPerformanceEditorPanel::ApplySchemeSettings( IScheme *pScheme )
 
 	// Get button tip
 	m_pButtonTip = dynamic_cast< CReplayTipLabel * >( FindChildByName( "ButtonTip" ) );
-	m_pButtonTip->SetParent( g_pClientMode->GetViewport() );
+	m_pButtonTip->SetParent( GetClientMode()->GetViewport() );
 }
 
 static void Replay_GotoTick( bool bConfirmed, void *pContext )

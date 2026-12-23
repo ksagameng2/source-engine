@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Physics cannon
 //
@@ -40,8 +40,6 @@
 #include "ai_interactions.h"
 #include "rumble_shared.h"
 #include "gamestats.h"
-// NVNT haptic utils
-#include "haptics/haptic_utils.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -408,7 +406,20 @@ static void ComputePlayerMatrix( CBasePlayer *pPlayer, matrix3x4_t &out )
 	if ( !pPlayer )
 		return;
 
-	QAngle angles = pPlayer->EyeAngles();
+	QAngle angles;
+
+	// TrackIR
+	if ( IsHeadTrackingEnabled() )
+	{
+		Vector vAim = pPlayer->GetAutoaimVector(AUTOAIM_5DEGREES);
+		VectorAngles(vAim, angles);
+	}
+	else
+	{
+		angles = pPlayer->EyeAngles();
+	}
+	// TrackIR
+
 	Vector origin = pPlayer->EyePosition();
 	
 	// 0-360 / -180-180
@@ -514,9 +525,6 @@ private:
 
 	bool			m_bAllowObjectOverhead; // Can the player hold this object directly overhead? (Default is NO)
 
-	// NVNT player controlling this grab controller
-	CBasePlayer*	m_pControllingPlayer;
-
 	friend class CWeaponPhysCannon;
 };
 
@@ -565,8 +573,6 @@ CGrabController::CGrabController( void )
 	m_vecPreferredCarryAngles = vec3_angle;
 	m_bHasPreferredCarryAngles = false;
 	m_flDistanceOffset = 0;
-	// NVNT constructing m_pControllingPlayer to NULL
-	m_pControllingPlayer = NULL;
 }
 
 CGrabController::~CGrabController( void )
@@ -696,7 +702,20 @@ QAngle CGrabController::TransformAnglesToPlayerSpace( const QAngle &anglesIn, CB
 	if ( m_bIgnoreRelativePitch )
 	{
 		matrix3x4_t test;
-		QAngle angleTest = pPlayer->EyeAngles();
+		QAngle angleTest;
+
+		// TrackIR
+		if ( IsHeadTrackingEnabled() )
+		{
+			Vector vAim = pPlayer->GetAutoaimVector(AUTOAIM_5DEGREES);
+			VectorAngles(vAim, angleTest);
+		}
+		else
+		{
+			angleTest = pPlayer->EyeAngles();
+		}
+		// TrackIR
+
 		angleTest.x = 0;
 		AngleMatrix( angleTest, test );
 		return TransformAnglesToLocalSpace( anglesIn, test );
@@ -709,7 +728,18 @@ QAngle CGrabController::TransformAnglesFromPlayerSpace( const QAngle &anglesIn, 
 	if ( m_bIgnoreRelativePitch )
 	{
 		matrix3x4_t test;
-		QAngle angleTest = pPlayer->EyeAngles();
+		// TrackIR
+		QAngle angleTest;
+		if ( IsHeadTrackingEnabled() )
+		{
+			Vector vAim = pPlayer->GetAutoaimVector(AUTOAIM_5DEGREES);
+			VectorAngles(vAim, angleTest);
+		}
+		else
+		{
+			angleTest = pPlayer->EyeAngles();
+		}
+		// TrackIR
 		angleTest.x = 0;
 		AngleMatrix( angleTest, test );
 		return TransformAnglesToWorldSpace( anglesIn, test );
@@ -776,9 +806,6 @@ void CGrabController::AttachEntity( CBasePlayer *pPlayer, CBaseEntity *pEntity, 
 		pList[i]->SetMass( REDUCED_CARRY_MASS / flFactor );
 		pList[i]->SetDamping( NULL, &damping );
 	}
-
-	// NVNT setting m_pControllingPlayer to the player attached
-	m_pControllingPlayer = pPlayer;
 	
 	// Give extra mass to the phys object we're actually picking up
 	pPhys->SetMass( REDUCED_CARRY_MASS );
@@ -869,8 +896,11 @@ void CGrabController::DetachEntity( bool bClearVelocity )
 	}
 
 	m_attachedEntity = NULL;
-	physenv->DestroyMotionController( m_controller );
-	m_controller = NULL;
+	if ( m_controller )
+	{
+		physenv->DestroyMotionController( m_controller );
+		m_controller = NULL;
+	}
 }
 
 static bool InContactWithHeavyObject( IPhysicsObject *pObject, float heavyMass )
@@ -1047,10 +1077,6 @@ void CPlayerPickupController::Init( CBasePlayer *pPlayer, CBaseEntity *pObject )
 	Pickup_OnPhysGunPickup( pObject, m_pPlayer, PICKED_UP_BY_PLAYER );
 	
 	m_grabController.AttachEntity( pPlayer, pObject, pPhysics, false, vec3_origin, false );
-	// NVNT apply a downward force to simulate the mass of the held object.
-#if defined( WIN32 ) && !defined( _X360 )
-	HapticSetConstantForce(m_pPlayer,clamp(m_grabController.GetLoadWeight()*0.1,1,6)*Vector(0,-1,0));
-#endif
 	
 	m_pPlayer->m_Local.m_iHideHUD |= HIDEHUD_WEAPONSELECTION;
 	m_pPlayer->SetUseEntity( this );
@@ -1072,11 +1098,7 @@ void CPlayerPickupController::Shutdown( bool bThrown )
 	}
 
 	m_grabController.DetachEntity( bClearVelocity );
-	// NVNT if we have a player, issue a zero constant force message
-#if defined( WIN32 ) && !defined( _X360 )
-	if(m_pPlayer)
-		HapticSetConstantForce(m_pPlayer,Vector(0,0,0));
-#endif
+
 	if ( pObject != NULL )
 	{
 		Pickup_OnPhysGunDrop( pObject, m_pPlayer, bThrown ? THROWN_BY_PLAYER : DROPPED_BY_PLAYER );
@@ -1144,7 +1166,17 @@ void CPlayerPickupController::Use( CBaseEntity *pActivator, CBaseEntity *pCaller
 		{
 			Shutdown( true );
 			Vector vecLaunch;
-			m_pPlayer->EyeVectors( &vecLaunch );
+			// TrackIR
+			if ( IsHeadTrackingEnabled() )
+			{
+				vecLaunch = m_pPlayer->GetAutoaimVector(AUTOAIM_5DEGREES);
+			}
+			else
+			{
+				m_pPlayer->EyeVectors( &vecLaunch );
+			}
+			// TrackIR
+
 			// JAY: Scale this with mass because some small objects really go flying
 			float massFactor = clamp( pPhys->GetMass(), 0.5, 15 );
 			massFactor = RemapVal( massFactor, 0.5, 15, 0.5, 4 );
@@ -1885,7 +1917,7 @@ void CWeaponPhysCannon::PuntVPhysics( CBaseEntity *pEntity, const Vector &vecFor
 			{
 				maxMass *= 2.5;	// 625 for vehicles
 			}
-			float mass = MIN(totalMass, maxMass); // max 250kg of additional force
+			float mass = MIN(totalMass, maxMass); // MAX 250kg of additional force
 
 			// Put some spin on the object
 			for ( i = 0; i < listCount; i++ )
@@ -2119,7 +2151,17 @@ void CWeaponPhysCannon::PrimaryAttack( void )
 	{
 		// Punch the object being held!!
 		Vector forward;
-		pOwner->EyeVectors( &forward );
+		// TrackIR
+		if ( IsHeadTrackingEnabled() )
+		{
+			forward = pOwner->GetAutoaimVector(AUTOAIM_5DEGREES);
+		}
+		else
+		{
+			pOwner->EyeVectors( &forward );
+		}
+		// TrackIR
+
 
 		// Validate the item is within punt range
 		CBaseEntity *pHeld = m_grabController.GetAttached();
@@ -2148,7 +2190,16 @@ void CWeaponPhysCannon::PrimaryAttack( void )
 	m_flNextPrimaryAttack = gpGlobals->curtime + 0.5f;
 
 	Vector forward;
-	pOwner->EyeVectors( &forward );
+	// TrackIR
+	if ( IsHeadTrackingEnabled() )
+	{
+		forward = pOwner->GetAutoaimVector(AUTOAIM_5DEGREES);
+	}
+	else
+	{
+		pOwner->EyeVectors( &forward );
+	}
+	// TrackIR
 
 	// NOTE: Notice we're *not* using the mega tracelength here
 	// when you have the mega cannon. Punting has shorter range.
@@ -2421,10 +2472,6 @@ bool CWeaponPhysCannon::AttachObject( CBaseEntity *pObject, const Vector &vPosit
 
 	if( pOwner )
 	{
-#if defined( WIN32 ) && !defined( _X360 )
-		// NVNT set the players constant force to simulate holding mass
-		HapticSetConstantForce(pOwner,clamp(m_grabController.GetLoadWeight()*0.05,1,5)*Vector(0,-1,0));
-#endif
 		pOwner->EnableSprint( false );
 
 		float	loadWeight = ( 1.0f - GetLoadPercentage() );
@@ -2470,7 +2517,16 @@ bool CWeaponPhysCannon::AttachObject( CBaseEntity *pObject, const Vector &vPosit
 void CWeaponPhysCannon::FindObjectTrace( CBasePlayer *pPlayer, trace_t *pTraceResult )
 {
 	Vector forward;
-	pPlayer->EyeVectors( &forward );
+	// TrackIR
+	if ( IsHeadTrackingEnabled() )
+	{
+		forward = pPlayer->GetAutoaimVector(AUTOAIM_5DEGREES);
+	}
+	else
+	{
+		pPlayer->EyeVectors( &forward );
+	}
+	// TrackIR
 
 	// Setup our positions
 	Vector	start = pPlayer->Weapon_ShootPosition();
@@ -2523,7 +2579,16 @@ CWeaponPhysCannon::FindObjectResult_t CWeaponPhysCannon::FindObject( void )
 	}
 	
 	Vector forward;
-	pPlayer->EyeVectors( &forward );
+	// TrackIR
+	if ( IsHeadTrackingEnabled() )
+	{
+		forward = pPlayer->GetAutoaimVector(AUTOAIM_5DEGREES);
+	}
+	else
+	{
+		pPlayer->EyeVectors( &forward );
+	}
+	// TrackIR
 
 	// Setup our positions
 	Vector	start = pPlayer->Weapon_ShootPosition();
@@ -2744,7 +2809,20 @@ bool CGrabController::UpdateObject( CBasePlayer *pPlayer, float flError )
 	}
 
 	Vector forward, right, up;
-	QAngle playerAngles = pPlayer->EyeAngles();
+	QAngle playerAngles;
+
+	// TrackIR
+	if ( IsHeadTrackingEnabled() )
+	{
+		Vector vAim = pPlayer->GetAutoaimVector(AUTOAIM_5DEGREES);
+		VectorAngles(vAim, playerAngles);
+	}
+	else
+	{
+		playerAngles = pPlayer->EyeAngles();
+	}
+	// TrackIR
+
 	AngleVectors( playerAngles, &forward, &right, &up );
 
 	if ( HL2GameRules()->MegaPhyscannonActive() )
@@ -2881,10 +2959,6 @@ void CWeaponPhysCannon::DetachObject( bool playSound, bool wasLaunched )
 		{
 			pOwner->RumbleEffect( RUMBLE_357, 0, RUMBLE_FLAG_RESTART );
 		}
-#if defined( WIN32 ) && !defined( _X360 )
-		// NVNT clear constant force
-		HapticSetConstantForce(pOwner,Vector(0,0,0));
-#endif
 	}
 
 	CBaseEntity *pObject = m_grabController.GetAttached();
@@ -3709,6 +3783,7 @@ void CWeaponPhysCannon::StopEffects( bool stopSound )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
+static ConVar physcannon_use_blue_sprite( "physcannon_use_blue_sprite", "0" );
 void CWeaponPhysCannon::StartEffects( void )
 {
 	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
@@ -3784,6 +3859,11 @@ void CWeaponPhysCannon::StartEffects( void )
 		if ( bIsMegaCannon )
 		{
 			m_hGlowSprites[i]->SetTransparency( kRenderTransAdd, 255, 255, 255, 128, kRenderFxNone );
+		}
+		// HACK: for Devil's Violin -- use a different sprite color
+		else if ( physcannon_use_blue_sprite.GetBool() )
+		{
+			m_hGlowSprites[i]->SetTransparency( kRenderTransAdd, 165, 179, 200, 64, kRenderFxNoDissipation );
 		}
 		else
 		{

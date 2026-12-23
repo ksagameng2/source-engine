@@ -1,0 +1,87 @@
+#! /usr/bin/env python
+# encoding: utf-8
+
+from waflib import Utils
+import os
+
+top = '.'
+PROJECT_NAME = 'blobulator'
+
+def options(opt):
+	return
+
+def configure(conf):
+	return
+
+def build(bld):
+	source = [
+		'util/Constants.cpp',
+		'util/fasttrunc.cpp',
+		'implicit/impparticle.cpp',
+		'implicit/hashparticlecache.cpp',
+		'implicit/hashrenderer.cpp',
+		'implicit/imptiler.cpp',
+		'implicit/imprenderer.cpp',
+		'implicit/infhashparticlecache.cpp',
+		'implicit/infhashrenderer.cpp',
+		'implicit/mcparticlecache.cpp',
+		'implicit/mcrenderer.cpp',
+		'implicit/projectingparticlecache.cpp',
+		'implicit/volumetricparticlecache.cpp',
+		'implicit/sideprojectingparticlecache.cpp',
+		'implicit/sweeprenderer.cpp',
+		'implicit/volumetricsweeprenderer.cpp',
+		'implicit/syncro.cpp',
+		'implicit/userfunctions.cpp',
+		'bucket_implementation/cbucket_blob_renderer.cpp',
+		'section_implementation/csection_blob_renderer.cpp',
+		'section_implementation/cjob_cache.cpp',
+		'section_implementation/cfragmented_vertex_buffer.cpp',
+		'section_implementation/cthread_data.cpp',
+		'job_implementation/job_csection_blob_renderer.cpp',
+		'job_implementation/job_cjob_cache.cpp',
+		'job_implementation/job_cfragmented_vertex_buffer.cpp',
+		'job_implementation/job_cthread_data.cpp',
+		'job_implementation/job_csection.cpp',
+		'light_bucket_implementation/light_csection_blob_renderer.cpp',
+		'light_bucket_implementation/light_cjob_cache.cpp',
+		'light_bucket_implementation/light_cfragmented_vertex_buffer.cpp',
+		'light_bucket_implementation/light_cthread_data.cpp',
+		'light_bucket_implementation/light_csection.cpp',
+		'physics/physparticle.cpp',
+		'physics/physparticlecache.cpp',
+		'physics/phystiler.cpp',
+		'vertexbuffers/indextristripvertexbuffer.cpp',
+		'vertexbuffers/indextrivertexbuffer.cpp',
+		'vertexbuffers/localbuffer.cpp',
+		'vertexbuffers/mtindextrivertexbuffer.cpp',
+		'vertexbuffers/sortedindextrivertexbuffer.cpp',
+		'vertexbuffers/tristripvertexbuffer.cpp',
+		'common/blobrender.cpp'
+	]
+
+	includes = [
+		'.',
+		'../public',
+		'../public/tier0',
+		'../public/tier1',
+		'../common',
+		'../game/client'
+	]
+
+	defines = ['BLOBULATOR_LIB']
+	libs = []
+
+	bld.stlib(
+		source   = source,
+		target   = PROJECT_NAME,
+		name     = PROJECT_NAME,
+		features = 'c cxx',
+		includes = includes,
+		defines  = defines,
+		cxxflags = ['-include', 'tier0/platform.h'],
+		cflags   = ['-include', 'tier0/platform.h'],
+		use      = libs,
+		subsystem = bld.env.MSVC_SUBSYSTEM,
+		idx      = bld.get_taskgen_count()
+	)

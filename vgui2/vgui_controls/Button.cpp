@@ -26,6 +26,7 @@
 
 using namespace vgui;
 
+
 // global list of all the names of all the sounds played by buttons
 CUtlSymbolTable g_ButtonSoundNames;
 
@@ -909,9 +910,9 @@ void Button::OnSetState(int state)
 //-----------------------------------------------------------------------------
 void Button::OnCursorEntered()
 {
-	if (IsEnabled() && !IsSelected() )
+	if (IsEnabled())
 	{
-		SetArmed( true );
+		NavigateTo();
 	}
 }
 
@@ -1099,4 +1100,11 @@ void Button::SizeToContents()
 	int wide, tall;
 	GetContentSize(wide, tall);
 	SetSize(wide + Label::Content, tall + Label::Content);
+}
+
+void Button::GetSizerMinimumSize(int &wide, int &tall)
+{
+	GetContentSize(wide, tall);
+	wide += Label::Content;
+	tall += Label::Content;
 }

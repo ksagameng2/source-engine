@@ -37,6 +37,7 @@ public:
 	virtual void			GetModSaveContainerNames( const char *pchModName, const wchar_t **ppchDisplayName, const char **ppchName );
 	virtual uint			GetContainerRemainingSpace( void );
 	virtual bool			DeviceCapacityAdequate( DWORD nDeviceID, const char *pModName );
+	virtual bool			DeviceCapacityAdequate( int iController, DWORD nDeviceID, const char *pModName );
 	virtual DWORD			DiscoverUserData( DWORD nUserID, const char *pModName );
 
 	// XUI
@@ -1052,6 +1053,7 @@ void			CXboxSystem::GetModSaveContainerNames( const char *pchModName, const wcha
 }
 DWORD			CXboxSystem::DiscoverUserData( DWORD nUserID, const char *pModName ) { return ((DWORD)-1); }
 bool			CXboxSystem::DeviceCapacityAdequate( DWORD nDeviceID, const char *pModName ) { return true; }
+bool			CXboxSystem::DeviceCapacityAdequate( int iController, DWORD nDeviceID, const char *pModName ) { return true; }
 uint			CXboxSystem::GetContainerRemainingSpace( void ) { return 0; }
 bool			CXboxSystem::ShowDeviceSelector( bool bForce, uint *pStorageID, AsyncHandle_t *pHandle  ) { return false; }
 void			CXboxSystem::ShowSigninUI( uint nPanes, uint nFlags ) {}

@@ -22,6 +22,7 @@
 #include "eiface.h"
 #include "server.h"
 #include "sys.h"
+#include "cl_splitscreen.h"
 #include "baseautocompletefilelist.h"
 #include "tier0/icommandline.h"
 #include "tier1/utlbuffer.h"
@@ -66,7 +67,7 @@ struct cmdalias_t
 
 static cmdalias_t	*cmd_alias = NULL;
 
-static CCommandBuffer s_CommandBuffer;
+static CCommandBuffer s_CommandBuffer[ CBUF_COUNT ];
 static CThreadFastMutex s_CommandBufferMutex;
 #define LOCK_COMMAND_BUFFER() AUTO_LOCK(s_CommandBufferMutex)
 
@@ -99,62 +100,13 @@ void Cmd_AddClientCmdCanExecuteVar( const char *pName )
 //=============================================================================
 
 static CUtlVector<int> g_ExecutionMarkers;
-static CUniformRandomStream g_ExecutionMarkerStream;
-static bool g_bExecutionMarkerStreamInitialized = false;
 
 static int CreateExecutionMarker()
 {
-	if ( !g_bExecutionMarkerStreamInitialized )
-	{
-		int iSeed;
-		if ( IsPosix() )
-		{
-			float flFloatTime = (float)Plat_FloatTime();
-			iSeed = *(int*)(&flFloatTime);
-		}
-		else
-		{
-#if defined(_WIN32) && !defined(_X360)
-			LARGE_INTEGER CurrentTime;
+	if ( g_ExecutionMarkers.Count() > 2048 )
+		g_ExecutionMarkers.Remove( 0 );
 
-			QueryPerformanceCounter( &CurrentTime );
-			iSeed = CurrentTime.LowPart ^ CurrentTime.HighPart;
-#else
-			float flFloatTime = (float)Plat_FloatTime();
-			iSeed = *(int*)(&flFloatTime);
-#endif
-		}
-
-		g_ExecutionMarkerStream.SetSeed( iSeed );
-		g_bExecutionMarkerStreamInitialized = true;
-	}
-
-	if ( g_ExecutionMarkers.Count() >= MAX_EXECUTION_MARKERS )
-	{
-		// Callers to this function should call Cbuf_HasRoomForExecutionMarkers first.
-		Host_Error( "CreateExecutionMarker called, but the max has already been reached." );
-	}
-
-	int nRandomNumber;
-	int nIndex = g_ExecutionMarkers.InvalidIndex();
-
-	// Pick a random number that doesn't already exist in the list
-	do
-	{
-		// We don't have CCrypto :(
-		// if ( CCrypto::GenerateRandomBlock( (uint8 *)&nRandomNumber, sizeof(nRandomNumber) ) )
-		// {
-		// 	nRandomNumber = nRandomNumber & 0x7FFFFFFF;
-		// }
-		// else
-		// {
-		nRandomNumber = g_ExecutionMarkerStream.RandomInt( 0, 1<<30 );
-		// }
-
-		nIndex = g_ExecutionMarkers.Find( nRandomNumber );
-	} while ( nIndex != g_ExecutionMarkers.InvalidIndex() );
-
-	int i = g_ExecutionMarkers.AddToTail( nRandomNumber );
+	int i = g_ExecutionMarkers.AddToTail( RandomInt( 0, 1<<30 ) );
 	return g_ExecutionMarkers[i];
 }
 
@@ -202,7 +154,7 @@ CON_COMMAND( BindToggle, "Performs a bind <key> \"increment var <cvar> 0 1 1\"" 
 	char newCmd[MAX_COMMAND_LENGTH];
 	Q_snprintf( newCmd, sizeof(newCmd), "bind %s \"incrementvar %s 0 1 1\"\n", args[1], args[2] );
 
-	Cbuf_InsertText( newCmd );
+	Cbuf_InsertText( Cbuf_GetCurrentPlayer(), newCmd );
 }
 
 CON_COMMAND_F( PerfMark, "inserts a telemetry marker into the stream. If args are provided, they will be included.", FCVAR_NONE )
@@ -217,30 +169,38 @@ CON_COMMAND_F( PerfMark, "inserts a telemetry marker into the stream. If args ar
 void Cbuf_Init()
 {
 	// Wait for 1 execute time
-	s_CommandBuffer.SetWaitDelayTime( 1 );
+	for ( int i = 0; i < CBUF_COUNT; ++i )
+	{
+		s_CommandBuffer[ i ].SetWaitDelayTime( 1 );
+	}
 }
 
 void Cbuf_Shutdown()
 {
 }
 
+ECommandTarget_t Cbuf_GetCurrentPlayer()
+{
+	int nSlot = GET_ACTIVE_SPLITSCREEN_SLOT();
+	return ( ECommandTarget_t )( nSlot );
+}
 
 //-----------------------------------------------------------------------------
 // Clears the command buffer
 //-----------------------------------------------------------------------------
-void Cbuf_Clear()
+void Cbuf_Clear( ECommandTarget_t eTarget )
 {
-	Cbuf_Init();
+	s_CommandBuffer[ eTarget ].SetWaitDelayTime( 1 );
 }
 
 
 //-----------------------------------------------------------------------------
 // Adds command text at the end of the buffer
 //-----------------------------------------------------------------------------
-void Cbuf_AddText( const char *pText )
+void Cbuf_AddText( ECommandTarget_t eTarget, const char *pText, int nTickDelay )
 {
 	LOCK_COMMAND_BUFFER();
-	if ( !s_CommandBuffer.AddText( pText ) )
+	if ( !s_CommandBuffer[ eTarget ].AddText( pText, nTickDelay ) )
 	{
 		ConMsg( "Cbuf_AddText: buffer overflow\n" );
 	}
@@ -282,89 +242,37 @@ bool Cbuf_EscapeCommandArg( const char *pText, char *pOut, unsigned int nOut )
 //-----------------------------------------------------------------------------
 // Adds command text at the beginning of the buffer
 //-----------------------------------------------------------------------------
-void Cbuf_InsertText( const char *pText )
+void Cbuf_InsertText( ECommandTarget_t eTarget, const char *pText, int nTickDelay )
 {
 	LOCK_COMMAND_BUFFER();
 	// NOTE: This operation is only allowed when the command buffer
 	// is in the middle of processing. If this assertion never triggers,
 	// it's safe to eliminate Cbuf_InsertText altogether.
 	// Otherwise, I have to add a feature to CCommandBuffer
-	Assert( s_CommandBuffer.IsProcessingCommands() );
-	Cbuf_AddText( pText );
+	Assert( s_CommandBuffer[ eTarget ].IsProcessingCommands() );
+	Cbuf_AddText( eTarget, pText, nTickDelay );
 }
 
 
 
-bool Cbuf_AddExecutionMarker( ECmdExecutionMarker marker, const char *pszMarkerCode )
+void Cbuf_AddExecutionMarker( ECommandTarget_t eTarget, ECmdExecutionMarker marker )
 {
-	if ( marker == eCmdExecutionMarker_Enable_FCVAR_SERVER_CAN_EXECUTE )
-	{
-		s_CommandBuffer.SetWaitEnabled( false );
-	}
-	else if ( marker == eCmdExecutionMarker_Disable_FCVAR_SERVER_CAN_EXECUTE )
-	{
-		s_CommandBuffer.SetWaitEnabled( true );
-	}
-
-	return s_CommandBuffer.AddText( pszMarkerCode );
-}
-
-
-bool Cbuf_AddTextWithMarkers( ECmdExecutionMarker markerLeft, const char *text, ECmdExecutionMarker markerRight )
-{
-	if ( !Cbuf_HasRoomForExecutionMarkers( 2 ) )
-	{
-		ConMsg( "Cbuf_AddTextWithMarkers: execution marker overflow\n" );
-		return false;
-	}
-
-	int iMarkerCodeLeft = CreateExecutionMarker();
-	int iMarkerCodeRight = CreateExecutionMarker();
-
+	int iMarkerCode = CreateExecutionMarker();
+	
 	// CMDCHAR_ADD_EXECUTION_MARKER tells us there's a special execution thing here.
 	// (char)marker tells it what to turn on
 	// iRandomCode is for security, so only our code can stuff this command into the buffer.
-	char szMarkerLeft[512], szMarkerRight[512];
-	V_sprintf_safe( szMarkerLeft, ";%s %c %d;", CMDSTR_ADD_EXECUTION_MARKER, (char)markerLeft, iMarkerCodeLeft );
-	V_sprintf_safe( szMarkerRight, ";%s %c %d;", CMDSTR_ADD_EXECUTION_MARKER, (char)markerRight, iMarkerCodeRight );
-
-	// Due to the behavior of the command buffer, we may be over-estimating the amount of space required.
-	int cTextToBeAdded = strlen( szMarkerLeft ) + strlen( szMarkerRight ) + strlen( text ) + 3;
-
-	LOCK_COMMAND_BUFFER();
-	if ( s_CommandBuffer.GetArgumentBufferSize() + cTextToBeAdded + 1 > s_CommandBuffer.GetMaxArgumentBufferSize() )
-	{
-		// cleanup
-		FindAndRemoveExecutionMarker( iMarkerCodeLeft );
-		FindAndRemoveExecutionMarker( iMarkerCodeRight );
-
-		ConMsg( "Cbuf_AddTextWithMarkers: buffer overflow\n" );
-		return false;
-	}
-
-	bool bSuccess = Cbuf_AddExecutionMarker( markerLeft, szMarkerLeft ) && 
-		s_CommandBuffer.AddText( text ) &&
-		Cbuf_AddExecutionMarker( markerRight, szMarkerRight );
-	if ( !bSuccess )
-	{
-		// If we screwed up the validation, don't allow us to get stuck in a bad state.
-		Host_Error( "Cbuf_AddTextWithMarkers: buffer overflow\n" );
-	}
-
-	return true;
-}
-
-
-bool Cbuf_HasRoomForExecutionMarkers( int cExecutionMarkers )
-{
-	return ( g_ExecutionMarkers.Count() + cExecutionMarkers ) < MAX_EXECUTION_MARKERS;
+	char str[512];
+	Q_snprintf( str, sizeof( str ), ";%s %c %d;", CMDSTR_ADD_EXECUTION_MARKER, (char)marker, iMarkerCode );
+	
+	Cbuf_AddText( eTarget, str );
 }
 
 
 //-----------------------------------------------------------------------------
 // Executes commands in the buffer
 //-----------------------------------------------------------------------------
-static void Cbuf_ExecuteCommand( const CCommand &args, cmd_source_t source )
+static void Cbuf_ExecuteCommand( ECommandTarget_t eTarget, const CCommand &args, cmd_source_t source )
 {
 	// Note: If you remove this, PerfMark needs to do the same logic--so don't do that.
 	tmMessage( TELEMETRY_LEVEL0, TMMF_SEVERITY_LOG | TMMF_ICON_NOTE, "(source/command) %s", tmDynamicString( TELEMETRY_LEVEL0, args.GetCommandString() ) );
@@ -372,7 +280,7 @@ static void Cbuf_ExecuteCommand( const CCommand &args, cmd_source_t source )
 	ETWMark( args.GetCommandString() );
 
 	// execute the command line
-	const ConCommandBase *pCmd = Cmd_ExecuteCommand( args, source );
+	const ConCommandBase *pCmd = Cmd_ExecuteCommand( eTarget, args, source );
 
 #if !defined(SWDS) && !defined(_XBOX)
 	if ( pCmd && !pCmd->IsFlagSet( FCVAR_DONTRECORD ) )
@@ -399,26 +307,42 @@ void Cbuf_Execute()
 
 	LOCK_COMMAND_BUFFER();
 
-	// If text was added with Cbuf_AddText and then Cbuf_Execute gets called from within handler, we're going
-	//  to execute the new commands anyway, so we can ignore this extra execute call here.
-	if ( s_CommandBuffer.IsProcessingCommands() )
-		return;
+	int nSaveIndex = GET_ACTIVE_SPLITSCREEN_SLOT();
+	bool bSaveResolvable = SET_LOCAL_PLAYER_RESOLVABLE( __FILE__, __LINE__, false );
 
-	// Allow/Don't allow wait commands.
-	if ( sv_allow_wait_command.GetBool() != s_CommandBuffer.IsWaitEnabled() )
+	for ( int i = 0; i < CBUF_COUNT; ++i )
 	{
-		s_CommandBuffer.SetWaitEnabled( sv_allow_wait_command.GetBool() );
+		// If text was added with Cbuf_AddText and then Cbuf_Execute gets called from within handler, we're going
+		//  to execute the new commands anyway, so we can ignore this extra execute call here.
+		if ( s_CommandBuffer[ i ].IsProcessingCommands() )
+			continue;
+
+		// For player slots, force the correct context
+		if ( i >= CBUF_FIRST_PLAYER && 
+			 i < ( CBUF_FIRST_PLAYER + host_state.max_splitscreen_players ) )
+		{
+			SET_ACTIVE_SPLIT_SCREEN_PLAYER_SLOT( i );
+			SET_LOCAL_PLAYER_RESOLVABLE( __FILE__, __LINE__, true );
+		}
+		else
+		{
+			SET_ACTIVE_SPLIT_SCREEN_PLAYER_SLOT( 0 );
+			SET_LOCAL_PLAYER_RESOLVABLE( __FILE__, __LINE__, bSaveResolvable );
+		}
+
+		// NOTE: The command buffer knows about execution time related to commands,
+		// but since HL2 doesn't, we're going to spoof the command time to simply
+		// be the the number of times Cbuf_Execute is called.
+		s_CommandBuffer[ i ].BeginProcessingCommands( 1 );
+		while ( s_CommandBuffer[ i ].DequeueNextCommand( ) )
+		{
+			Cbuf_ExecuteCommand( (ECommandTarget_t)i, s_CommandBuffer[ i ].GetCommand(), src_command );
+		}
+		s_CommandBuffer[ i ].EndProcessingCommands( );
 	}
 
-	// NOTE: The command buffer knows about execution time related to commands,
-	// but since HL2 doesn't, we're going to spoof the command time to simply
-	// be the the number of times Cbuf_Execute is called.
-	s_CommandBuffer.BeginProcessingCommands( 1 );
-	while ( s_CommandBuffer.DequeueNextCommand( ) )
-	{
-		Cbuf_ExecuteCommand( s_CommandBuffer.GetCommand(), src_command );
-	}
-	s_CommandBuffer.EndProcessingCommands( );
+	SET_ACTIVE_SPLIT_SCREEN_PLAYER_SLOT( nSaveIndex );
+	SET_LOCAL_PLAYER_RESOLVABLE( __FILE__, __LINE__, bSaveResolvable );
 }
 
 
@@ -529,7 +453,7 @@ CON_COMMAND( stuffcmds, "Parses and stuffs command line + commands to command bu
 		
 	if ( build.TellPut() > 1 )
 	{
-		Cbuf_InsertText( (char *)build.Base() );
+		Cbuf_InsertText( Cbuf_GetCurrentPlayer(), (char *)build.Base() );
 	}
 }
 
@@ -645,8 +569,28 @@ void Cmd_Exec_f( const CCommand &args )
 
 	ConDMsg( "execing %s\n", szFile );
 
+	ECommandTarget_t eTarget = CBUF_FIRST_PLAYER;
+	if ( IS_LOCAL_PLAYER_RESOLVABLE )
+	{
+		eTarget = Cbuf_GetCurrentPlayer();
+	}
+	else 
+	{
+		// A bit of hack, but find the context (probably CBUF_SERVER) who is executing commands!
+		for ( int i = 0; i < CBUF_COUNT; ++i )
+		{
+			if ( s_CommandBuffer[ i ].IsProcessingCommands() )
+			{
+				eTarget = (ECommandTarget_t)i;
+				break;
+			}
+		}
+	}
+
+	CCommandBuffer &rCommandBuffer = s_CommandBuffer[ eTarget ];
+
 	// check to make sure we're not going to overflow the cmd_text buffer
-	CommandHandle_t hCommand = s_CommandBuffer.GetNextCommandHandle();
+	int hCommand = rCommandBuffer.GetNextCommandHandle();
 
 	// Execute each command immediately
 	const char *pszDataPtr = f;
@@ -659,14 +603,14 @@ void Cmd_Exec_f( const CCommand &args )
 		if ( Q_strlen( com_token ) <= 0 )
 			break;
 
-		Cbuf_InsertText( com_token );
+		Cbuf_InsertText( eTarget, com_token );
 
 		// Execute all commands provoked by the current line read from the file
-		while ( s_CommandBuffer.GetNextCommandHandle() != hCommand )
+		while ( rCommandBuffer.GetNextCommandHandle() != hCommand )
 		{
-			if( s_CommandBuffer.DequeueNextCommand( ) )
+			if( rCommandBuffer.DequeueNextCommand( ) )
 			{
-				Cbuf_ExecuteCommand( s_CommandBuffer.GetCommand(), src_command );
+				Cbuf_ExecuteCommand( eTarget, rCommandBuffer.GetCommand(), src_command );
 			}
 			else
 			{
@@ -928,7 +872,7 @@ static bool ShouldPreventClientCommand( const ConCommandBase *pCommand )
 // A complete command line has been parsed, so try to execute it
 // FIXME: lookupnoadd the token to speed search?
 //-----------------------------------------------------------------------------
-const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t src, int nClientSlot )
+const ConCommandBase *Cmd_ExecuteCommand( ECommandTarget_t eTarget, const CCommand &command, cmd_source_t src, int nClientSlot )
 {	
 	// execute the command line
 	if ( !command.ArgC() )
@@ -955,7 +899,7 @@ const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t 
 	{
 		if ( !Q_strcasecmp( command[0], a->name ) )
 		{
-			Cbuf_InsertText( a->value );
+			Cbuf_InsertText( Cbuf_GetCurrentPlayer(), a->value );
 			return NULL;
 		}
 	}
@@ -986,13 +930,20 @@ const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t 
 				// We're actually the server, so set it up locally
 				if ( sv.IsActive() )
 				{
-					g_pServerPluginHandler->SetCommandClient( cmd_source == src_client ? nClientSlot : -1 );
-
-#ifndef SWDS
+					g_pServerPluginHandler->SetCommandClient( -1 );
+							
+#ifndef DEDICATED
 					// Special processing for listen server player
 					if ( isServerCommand )
 					{
-						g_pServerPluginHandler->SetCommandClient( cl.m_nPlayerSlot );
+						if ( splitscreen->IsLocalPlayerResolvable() )
+						{
+							g_pServerPluginHandler->SetCommandClient( GetLocalClient().m_nPlayerSlot );
+						}
+						else
+						{
+							g_pServerPluginHandler->SetCommandClient( GetBaseLocalClient().m_nPlayerSlot );
+						}
 					}
 #endif
 				}
@@ -1002,28 +953,41 @@ const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t 
 				// Otherwise, things like "say" won't work unless you quit and restart
 				else if ( isServerCommand )
 				{
-					if ( cl.IsConnected() )
+#ifndef DEDICATED
+					if ( GetBaseLocalClient().IsConnected() )
 					{
 						Cmd_ForwardToServer( command );
 						return NULL;
 					}
-
+#endif
 					// It's a server command, but we're not connected to a server.  Don't try to execute it.
 					return NULL;
 				}
 			}
 
-			// Allow cheat commands in singleplayer, debug, or multiplayer with sv_cheats on
+			// Allow cheat commands in debug, or multiplayer with sv_cheats on
 			if ( pCommand->IsFlagSet( FCVAR_CHEAT ) )
 			{
-				if ( !Host_IsSinglePlayerGame() && !CanCheat() )
+				if ( !CanCheat() )
 				{
 					// But.. if the server is allowed to run this command and the server DID run this command, then let it through.
 					// (used by soundscape_flush)
 					if ( g_iFilterCommandsByServerCanExecute == 0 || !pCommand->IsFlagSet( FCVAR_SERVER_CAN_EXECUTE ) )
 					{
-						Msg( "Can't use cheat command %s in multiplayer, unless the server has sv_cheats set to 1.\n", pCommand->GetName() );
-						return NULL;
+						if ( Host_IsSinglePlayerGame() )
+						{
+							static ConVarRef sv_bonus_challenge( "sv_bonus_challenge" );
+							if ( sv_bonus_challenge.IsValid() && sv_bonus_challenge.GetBool() )	// only detect SP cheats in challenge mode
+							{
+								Msg( "This game doesn't allow cheat command %s in challenge mode, unless you have sv_cheats set to 1.\n", pCommand->GetName() );
+								return NULL;
+							}
+						}
+						else
+						{
+							Msg( "Can't use cheat command %s in multiplayer, unless the server has sv_cheats set to 1.\n", pCommand->GetName() );
+							return NULL;
+						}
 					}
 				}
 			}
@@ -1059,15 +1023,17 @@ const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t 
 	if ( cv->IsCommand( command ) )
 		return pCommand;
 
+#ifndef DEDICATED
 	// forward the command line to the server, so the entity DLL can parse it
 	if ( cmd_source == src_command )
 	{
-		if ( cl.IsConnected() )
+		if ( GetBaseLocalClient().IsConnected() )
 		{
 			Cmd_ForwardToServer( command );
 			return NULL;
 		}
 	}
+#endif
 	
 	Msg( "Unknown command \"%s\"\n", command[0] );
 	return NULL;
@@ -1100,6 +1066,6 @@ void Cmd_ForwardToServer( const CCommand &args, bool bReliable )
 		Q_strncat( str, args.ArgS(), sizeof( str ), COPY_ALL_CHARACTERS );
 	}
 	
-	cl.SendStringCmd( str );
+	GetLocalClient().SendStringCmd( str );
 #endif
 }

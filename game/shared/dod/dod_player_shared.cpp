@@ -1256,11 +1256,11 @@ void CDODPlayerShared::SetCPIndex( int index )
 		if ( index == -1 )
 		{
 			// just left an area
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence( "ObjectiveIconShrink" ); 
+			GetClientMode()->GetViewportAnimationController()->StartAnimationSequence( "ObjectiveIconShrink" ); 
 		}
 		else
 		{
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence( "ObjectiveIconGrow" ); 
+			GetClientMode()->GetViewportAnimationController()->StartAnimationSequence( "ObjectiveIconGrow" ); 
 		}
 	}
 

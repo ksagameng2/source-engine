@@ -8,6 +8,8 @@
 
 #include "basetypes.h"
 #include "snd_fixedint.h"
+#include "snd_audio_source.h"
+#include "sound.h"
 
 #ifndef SOUND_PRIVATE_H
 #define SOUND_PRIVATE_H
@@ -29,7 +31,7 @@ class IAudioDevice;
 void S_Startup (void);
 void S_FlushSoundData(int rate);
 
-CAudioSource *S_LoadSound( CSfxTable *s, channel_t *ch );
+CAudioSource *S_LoadSound( CSfxTable *s, channel_t *ch, SoundError &soundError );
 void S_TouchSound (char *sample);
 CSfxTable *S_FindName (const char *name, int *pfInCache);
 
@@ -44,11 +46,11 @@ void SNDDMA_Shutdown(void);
 // User-setable variables
 // ====================================================================
 
-extern int g_paintedtime;
+extern int64 g_paintedtime;
 
 extern bool	snd_initialized;
 
-extern class Vector listener_origin;
+extern class Vector listener_origin[ MAX_SPLITSCREEN_CLIENTS ];
 
 void S_LocalSound (char *s);
 
@@ -70,7 +72,7 @@ extern IAudioDevice *g_AudioDevice;
 extern "C" {
 #endif // __cplusplus
 
-void S_TransferStereo16 (void *pOutput, const portable_samplepair_t *pfront, int lpaintedtime, int endtime);
+void S_TransferStereo16 (void *pOutput, const portable_samplepair_t *pfront, int64 lpaintedtime, int64 endtime);
 void S_TransferPaintBuffer(void *pOutput, const portable_samplepair_t *pfront, int lpaintedtime, int endtime);
 void S_MixBufferUpsample2x( int count, portable_samplepair_t *pbuffer, portable_samplepair_t *pfiltermem, int cfltmem, int filtertype );
 
@@ -80,15 +82,15 @@ extern void Mix16MonoWavtype( channel_t *pChannel, portable_samplepair_t *pOutpu
 extern void Mix16StereoWavtype( channel_t *pChannel, portable_samplepair_t *pOutput, int *volume, short *pData, int inputOffset, fixedint rateScaleFix, int outCount );
 
 extern void SND_MoveMouth8(channel_t *pChannel, CAudioSource *pSource, int count);
+extern void SND_MouthEnvelopeFollower( channel_t *pChannel, char *pData, int count );
 extern void SND_CloseMouth(channel_t *pChannel);
 extern void SND_InitMouth( channel_t *pChannel );
-extern void SND_UpdateMouth( channel_t *pChannel );
 extern void SND_ClearMouth( channel_t *pChannel );
-extern bool SND_IsMouth( channel_t *pChannel );
 extern bool SND_ShouldPause( channel_t *pChannel );
 extern bool SND_IsRecording();
+extern void SND_MouthUpdateAll();
 
-void MIX_PaintChannels( int endtime, bool bIsUnderwater );
+void MIX_PaintChannels( int64 endtime, bool bIsUnderwater );
 // Play a big of zeroed out sound
 void MIX_PaintNullChannels( int endtime );
 
@@ -108,6 +110,7 @@ extern int idsp_speaker;
 extern int idsp_spatial;
 
 extern float g_DuckScale;
+extern int g_DuckScaleInt256;
 
 // Legacy DSP Routines
 

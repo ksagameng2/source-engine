@@ -34,6 +34,14 @@ struct Shader_VertexArrayData_t;
 struct ShaderRenderState_t;
 class KeyValues;
 
+struct tokencache_t
+{
+	unsigned short symbol;
+	unsigned char varIndex;
+	unsigned char cached : 1;
+	unsigned char subrect : 1;
+};
+
 //-----------------------------------------------------------------------------
 // Interface for materials used only within the material system
 //-----------------------------------------------------------------------------
@@ -63,7 +71,7 @@ public:
 	virtual void	Uncache( bool bPreserveVars = false ) = 0;
 	virtual void	Precache() = 0;
 	// If supplied, pKeyValues and pPatchKeyValues should come from LoadVMTFile()
-	virtual bool	PrecacheVars( KeyValues *pKeyValues = NULL, KeyValues *pPatchKeyValues = NULL, CUtlVector<FileNameHandle_t> *pIncludes = NULL, int nFindContext = MATERIAL_FINDCONTEXT_NONE ) = 0;
+	virtual bool	PrecacheVars( KeyValues *pKeyValues = NULL, KeyValues *pPatchKeyValues = NULL, CUtlVector<FileNameHandle_t> *pIncludes = NULL ) = 0;
 
 	// reload all textures used by this materals
 	virtual void	ReloadTextures() = 0;
@@ -81,7 +89,7 @@ public:
 	virtual bool	IsPrecachedVars() const = 0;
 
 	// main draw method
-	virtual void	DrawMesh( VertexCompressionType_t vertexCompression ) = 0;
+	virtual void	DrawMesh( VertexCompressionType_t vertexCompression, bool bIsAlphaModulating, bool bUsingPreTessPatches ) = 0;
 
 	// Gets the vertex format
 	virtual VertexFormat_t GetVertexFormat() const = 0;
@@ -148,14 +156,19 @@ public:
 	// These are used when a new whitelist is passed in. First materials to be reloaded are flagged, then they are reloaded.
 	virtual void DecideShouldReloadFromWhitelist( IFileList *pFileList ) = 0;
 	virtual void ReloadFromWhitelistIfMarked() = 0;
+
+	virtual void CompactMaterialVars() = 0;
 };
 
-extern void InsertKeyValues( KeyValues& dst, KeyValues& src, bool bCheckForExistence, bool bRecursive = false );
+extern void InsertKeyValues( KeyValues& dst, KeyValues& src, bool bCheckForExistence );
 extern void WriteKeyValuesToFile( const char *pFileName, KeyValues& keyValues );
 extern void ExpandPatchFile( KeyValues& keyValues, KeyValues &patchKeyValues );
 // patchKeyValues accumulates keys applied by VMT patch files (this is necessary to make $fallbackmaterial
 // work properly - the patch keys need to be reapplied when the fallback VMT is loaded). It may contain
 // previously accumulated patch keys on entry, and may contain more encountered patch keys on exit.
 extern bool LoadVMTFile( KeyValues &vmtKeyValues, KeyValues &patchKeyValues, const char *pMaterialName, bool bUsesUNCFilename, CUtlVector<FileNameHandle_t> *pIncludes  );
+
+extern void CompactMaterialVars( IMaterialVar **ppMaterialVars, int nVars );
+extern void CompactMaterialVarHeap();
 
 #endif // IMATERIALINTERNAL_H

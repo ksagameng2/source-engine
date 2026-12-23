@@ -30,6 +30,7 @@
 #include "precache.h"
 #include "baseclientstate.h"
 #include "clientframe.h"
+#include "netmessages.h"
 
 
 
@@ -53,6 +54,19 @@ struct AddAngle
 // Purpose: CClientState should hold all pieces of the client state
 //   The client_state_t structure is wiped completely at every server signon
 //-----------------------------------------------------------------------------
+class CQueuedEntityMessage
+{
+public:
+	bool operator==( const CQueuedEntityMessage &val ) const
+	{
+		return this->m_iEntity == val.m_iEntity;
+	}
+
+	SVC_EntityMessage m_msg;
+	byte m_entityData[ MAX_ENTITY_MSG_DATA ];
+	int m_iEntity;
+};
+
 class CClientState : public CBaseClientState, public CClientFrameManager
 {
 	typedef struct CustomFile_s
@@ -84,6 +98,7 @@ public: // CBaseClientState overrides:
 	const char *GetCDKeyHash( void );
 	void SetFriendsID( uint friendsID, const char *friendsName );
 	void SendClientInfo( void );
+	void SendLoadingProgress( int nProgress );
 	void SendServerCmdKeyValues( KeyValues *pKeyValues );
 	void InstallStringTableCallback( char const *tableName );
 	bool HookClientStringTable( char const *tableName );
@@ -101,6 +116,9 @@ public: // CBaseClientState overrides:
 	void ReadDeltaEnt( CEntityReadInfo &u );
 	void ReadPreserveEnt( CEntityReadInfo &u );
 	void ReadDeletions( CEntityReadInfo &u );
+
+	void SendQueuedEntityMessage( int iEntity );
+	void RemoveQueuedMessageForEntity( int iEntity );
 
 	// In case the client DLL is using the old interface to set area bits,
 	// copy what they've passed to us into the m_chAreaBits array (and 0xFF-out the m_chAreaPortalBits array).
@@ -130,6 +148,7 @@ public: // IServerMessageHandlers
 	PROCESS_SVC_MESSAGE( TempEntities );
 	PROCESS_SVC_MESSAGE( Prefetch );
 	PROCESS_SVC_MESSAGE( SetPauseTimed );
+	PROCESS_SVC_MESSAGE( PaintmapData );
 
 public:
 
@@ -143,8 +162,10 @@ public:
 	int			lastoutgoingcommand;// Sequence number of last outgoing command
 	int			chokedcommands;		// number of choked commands
 	int			last_command_ack;	// last command sequence number acknowledged by server
+	int			last_server_tick;	// same update pattern as last_command_ack, but with server ticks
 	int			command_ack;		// current command sequence acknowledged by server
 	int			m_nSoundSequence;	// current processed reliable sound sequence number
+	int			m_nLastProgressPercent;	// last progress percent sent to server
 	
 	//
 	// information that is static for the entire time connected to a server
@@ -178,6 +199,7 @@ public:
 // demo loop control
 	int			demonum;		                  // -1 = don't play demos
 	CUtlString	demos[MAX_DEMOS];				  // when not playing
+	CUtlVector< CQueuedEntityMessage >	queuedmessage;
 
 public:
 
@@ -271,9 +293,13 @@ private:
 	bool		m_bMarkedCRCsUnverified;
 };  //CClientState
 
-extern	CClientState	cl;
-
 #ifndef SWDS
+extern	CClientState	&GetLocalClient( int nSlot = -1 );
+extern CClientState		&GetBaseLocalClient(); // The player in the first slot (all split users depend on this one)
+#endif
+
+
+#ifndef DEDICATED
 extern CGlobalVarsBase g_ClientGlobalVariables;
 #endif
 

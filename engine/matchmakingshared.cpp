@@ -1660,7 +1660,7 @@ bool CMatchmaking::ProcessCheckpoint( MM_Checkpoint *pMsg )
 		{
 			char cmd[MAX_PATH];
 			Q_snprintf( cmd, sizeof( cmd ), "connect %d.%d.%d.%d", m_Host.m_adr.ip[0], m_Host.m_adr.ip[1], m_Host.m_adr.ip[2], m_Host.m_adr.ip[3] );		
-			Cbuf_AddText( cmd );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), cmd );
 
 			SessionNotification( SESSION_NOTIFY_CONNECTED_TOSERVER );
 		}

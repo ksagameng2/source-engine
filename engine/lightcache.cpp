@@ -90,6 +90,11 @@ ConVar r_ambientlightingonly(
 
 ConVar r_oldlightselection("r_oldlightselection", "0", FCVAR_CHEAT, "Set this to revert to HL2's method of selecting lights"); 
 
+// global ambient term test convars
+ConVar mat_ambient_light_r( "mat_ambient_light_r", "0.0" );
+ConVar mat_ambient_light_g( "mat_ambient_light_g", "0.0" );
+ConVar mat_ambient_light_b( "mat_ambient_light_b", "0.0" );
+
 static void ComputeAmbientFromSphericalSamples( const Vector& start, 
 						Vector* lightBoxColor );
 
@@ -255,8 +260,13 @@ public:
 	}
 };
 
-
-ConVar r_worldlights	("r_worldlights", "4", 0, "number of world lights to use per vertex" );
+// NOTE!  Changed from 4 to 3 for L4D!  May or may not want to merge this to main.
+#if defined( POSIX ) && !defined( LINUX )
+ConVar r_worldlights	("r_worldlights", "2", 0, "number of world lights to use per vertex" );
+// JasonM GL - capping at 2 world lights at the moment
+#else
+ConVar r_worldlights	("r_worldlights", "3", 0, "number of world lights to use per vertex" );
+#endif
 ConVar r_radiosity		("r_radiosity", "4", FCVAR_CHEAT, "0: no radiosity\n1: radiosity with ambient cube (6 samples)\n2: radiosity with 162 samples\n3: 162 samples for static props, 6 samples for everything else" );
 ConVar r_worldlightmin	("r_worldlightmin", "0.0002" );
 ConVar r_avglight		("r_avglight", "1", FCVAR_CHEAT);
@@ -1298,10 +1308,11 @@ static void	AddWorldLightToLightCube( dworldlight_t* pWorldLight,
 //-----------------------------------------------------------------------------
 // Adds a world light to the ambient cube
 //-----------------------------------------------------------------------------
-void AddWorldLightToAmbientCube( dworldlight_t* pWorldLight, const Vector &vecLightingOrigin, AmbientCube_t &ambientCube )
+void AddWorldLightToAmbientCube( dworldlight_t* pWorldLight, const Vector &vecLightingOrigin, AmbientCube_t &ambientCube, bool bNoLightCull )
 {
+	int nFlags = bNoLightCull ? ( LIGHT_NO_RADIUS_CHECK | LIGHT_NO_OCCLUSION_CHECK ) : 0;
 	Vector vecDirection;
-	float ratio = LightIntensityAndDirectionAtPoint( pWorldLight, NULL, vecLightingOrigin, 0, NULL, &vecDirection );
+	float ratio = LightIntensityAndDirectionAtPoint( pWorldLight, NULL, vecLightingOrigin, nFlags, NULL, &vecDirection );
 	float angularRatio = Engine_WorldLightAngle( pWorldLight, pWorldLight->normal, vecDirection, vecDirection );
 	AddWorldLightToLightCube( pWorldLight, ambientCube, vecDirection, ratio * angularRatio );
 }
@@ -1570,8 +1581,11 @@ static void AddLightStylesForStaticProp( PropLightcache_t *pcache, LightingState
 static dworldlight_t s_pDynamicLight[MAX_DLIGHTS + MAX_ELIGHTS];
 
 static const byte* AddDLights( LightingStateInfo_t& info, LightingState_t& lightingState, 
-			const Vector& origin, int leaf, const byte* pVis )
+			const Vector& origin, int leaf, const byte* pVis, const IClientRenderable* pRenderable )
 {
+	// NOTE: g_bActiveDLights, g_nNumActiveDLights, et al. are updated in CL_UpdateDAndELights() which is expected to have
+	// been called this frame before we get here.
+
 	if ( !g_bActiveDlights )
 		return pVis;
 
@@ -1580,9 +1594,14 @@ static const byte* AddDLights( LightingStateInfo_t& info, LightingState_t& light
 
 	// Next, add each world light with a lightstyle into the lighting state,
 	// ejecting less relevant local lights + folding them into the ambient cube
-	dlight_t* dl = cl_dlights;
-	for ( int i=0; i<MAX_DLIGHTS; ++i, ++dl )
+	dlight_t* RESTRICT dl;
+	for ( int i=0; i<g_nNumActiveDLights; ++i, ++dl )
 	{
+		dl = &(cl_dlights[ g_ActiveDLightIndex[i] ]);
+
+		if ( dl->m_pExclusiveLightReceiver != pRenderable )
+			continue;
+
 		// If the light's not active, then continue
 		if ( (r_dlightactive & (1 << i)) == 0 )
 			continue;
@@ -1611,33 +1630,53 @@ static const byte* AddDLights( LightingStateInfo_t& info, LightingState_t& light
 }
 
 static const byte* AddELights( LightingStateInfo_t& info, LightingState_t& lightingState, 
-			const Vector& origin, int leaf, const byte* pVis )
+			const Vector& origin, int leaf, const byte* pVis, const IClientRenderable* pRenderable )
 {
+	// NOTE: g_bActiveELights, g_nNumActiveELights, et al. are updated in CL_UpdateDAndELights() which is expected to have
+	// been called this frame before we get here.
+
 	if ( !g_bActiveElights )
 		return pVis;
 	
-	const bool bIgnoreVis = false;
 	const bool bIgnoreVisTest = true;
 	
 	// Next, add each world light with a lightstyle into the lighting state,
 	// ejecting less relevant local lights + folding them into the ambient cube
-	dlight_t* dl = cl_elights;
-	for ( int i=0; i<MAX_ELIGHTS; ++i, ++dl )
+	dlight_t* RESTRICT dl;
+	for ( int i=0; i<g_nNumActiveELights; ++i )
 	{
-		// If the light's not active, then continue
-		if ( !dl->IsRadiusGreaterThanZero() )
+		dl = &(cl_elights[ g_ActiveELightIndex[i] ]);
+
+		if ( dl->m_pExclusiveLightReceiver != pRenderable )
 			continue;
 
 		// If the light doesn't affect models, then continue
 		if (dl->flags & (DLIGHT_NO_MODEL_ILLUMINATION | DLIGHT_DISPLACEMENT_MASK))
 			continue;
 
-		// Fast reject. If we can reject it here, then we don't have to call WorldLightFromDynamicLight..
-		bool bReject;
-		int lightCluster = CM_LeafCluster( g_ELightLeafAccessors[i].GetLeaf( dl->origin ) );
-		pVis = FastRejectLightSource( bIgnoreVis, pVis, origin, emit_point, lightCluster, bReject );
-		if ( bReject )
-			continue;
+		bool bExclusiveLight = ( dl->m_pExclusiveLightReceiver != NULL );
+		bool bIgnoreVis = false;
+
+		if ( !bExclusiveLight )
+		{
+			// 2.25 multiplier scales cull radius for lights by 1.5. The elight radius doesn't actually specify the distance where the light
+			// falls off to 0, so culling at that radius limits the light influence too much. Scaling by 1.5 seems reasonable based on visual
+			// inspection.
+			if ( dl->GetRadiusSquared() * 2.25f < origin.DistToSqr( dl->origin ) )
+				continue;
+
+			// Fast reject. If we can reject it here, then we don't have to call WorldLightFromDynamicLight..
+			bool bReject;
+			int lightCluster = CM_LeafCluster( g_ELightLeafAccessors[i].GetLeaf( dl->origin ) );
+			pVis = FastRejectLightSource( bIgnoreVis, pVis, origin, emit_point, lightCluster, bReject );
+			if ( bReject )
+				continue;
+		}
+		else
+		{
+			// Exclusive lights always get applied
+			bIgnoreVis = true;
+		}
 
 		// Construct a world light representing the dynamic light
 		// we're making a static list here because the lighting state
@@ -1668,11 +1707,10 @@ static const byte *ComputeDynamicLighting( lightcache_t* pCache, LightingState_t
 		pCache->m_DynamicLightingState.ZeroLightingState();
 
 		// Next, add each dlight one at a time 
-		pVis = AddDLights( info, pCache->m_DynamicLightingState, origin, leaf, pVis );
+		pVis = AddDLights( info, pCache->m_DynamicLightingState, origin, leaf, pVis, NULL );
 
 		// Finally, add in elights
-		// FIXME: Do we actually use these?
- 		pVis = AddELights( info, pCache->m_DynamicLightingState, origin, leaf, pVis );
+ 		pVis = AddELights( info, pCache->m_DynamicLightingState, origin, leaf, pVis, NULL );
 
 		pCache->m_LastFrameUpdated_DynamicLighting = r_framecount;
 	}
@@ -1817,7 +1855,7 @@ static void AddDLightsForStaticProps( LightingStateInfo_t& info, LightingState_t
 //-----------------------------------------------------------------------------
 
 
-ConVar r_lightcache_zbuffercache( "r_lightcache_zbuffercache", "0", FCVAR_ALLOWED_IN_COMPETITIVE );
+ConVar r_lightcache_zbuffercache( "r_lightcache_zbuffercache", "0", FCVAR_NONE );
 
 static void AddStaticLighting( 
 	CBaseLightCache* pCache, 
@@ -2605,9 +2643,13 @@ lightcache_t *FindNearestCache( int x, int y, int z, int leafIndex )
 	return pBest;
 }
 
+//declared later
+static const byte *ComputeExclusiveDynamicLighting( LightingState_t& lightingState, const Vector& origin,
+												   int leaf, const IClientRenderable* pRenderable, const byte* pVis );
 
 ITexture *LightcacheGetDynamic( const Vector& origin, LightingState_t& lightingState, 
-							   LightcacheGetDynamic_Stats &stats, unsigned int flags, bool bDebugModel )
+							   LightcacheGetDynamic_Stats &stats, const IClientRenderable* pRenderable,
+							   unsigned int flags, bool bDebugModel )
 {
 	VPROF_BUDGET( "LightcacheGet", VPROF_BUDGETGROUP_LIGHTCACHE );
 
@@ -2664,6 +2706,8 @@ ITexture *LightcacheGetDynamic( const Vector& origin, LightingState_t& lightingS
 		pCache->y    = y;
 		pCache->z    = z;
 		pCache->leaf = originLeaf;
+		pCache->m_LastFrameUpdated_DynamicLighting = -1;
+		pCache->m_LastFrameUpdated_LightStyles = -1;
 
 		if ( r_lightcachecenter.GetBool() )
 		{
@@ -2724,8 +2768,31 @@ ITexture *LightcacheGetDynamic( const Vector& origin, LightingState_t& lightingS
 	
 	if ( flags & LIGHTCACHEFLAGS_DYNAMIC )
 	{
+		// Compute all dynamic lights that only affect a specific renderable. These can't be in the cache because the cache is
+		// shared between different intities.
+		LightingState_t exclDynamicLightingState;
+		pVis = ComputeExclusiveDynamicLighting( exclDynamicLightingState, pCache->m_LightingOrigin, originLeaf, pRenderable, pVis );
+
+		// Add shared dynamic lights
 		pVis = AddLightingState( lightingState, pCache->m_DynamicLightingState, info, pCache->m_LightingOrigin, pVis,
 			true /*bDynamic*/, false /*bIgnoreVis*/ );
+		// Add exclusive dynamic lights
+		pVis = AddLightingState( lightingState, exclDynamicLightingState, info, pCache->m_LightingOrigin, pVis,
+			true /*bDynamic*/, true /*bIgnoreVis*/ );
+	}
+	
+
+	// Add global ambient light to ambient cube here.
+	float fAmbientR, fAmbientG, fAmbientB;
+	fAmbientR = mat_ambient_light_r.GetFloat();
+	fAmbientG = mat_ambient_light_g.GetFloat();
+	fAmbientB = mat_ambient_light_b.GetFloat();
+
+	for ( int i = 0; i < 6; i++ )
+	{
+		lightingState.r_boxcolor[i].x += fAmbientR;
+		lightingState.r_boxcolor[i].y += fAmbientG;
+		lightingState.r_boxcolor[i].z += fAmbientB;
 	}
 	
 	if ( r_drawlightcache.GetBool() )
@@ -2837,11 +2904,11 @@ static bool IsDynamicLight( dworldlight_t *pWorldLight )
 //-----------------------------------------------------------------------------
 // Computes an average color (of sorts) at a particular point + optional normal
 //-----------------------------------------------------------------------------
-void ComputeLighting( const Vector& pt, const Vector* pNormal, bool bClamp, Vector& color, Vector *pBoxColors )
+void ComputeLighting( const Vector& pt, const Vector* pNormal, bool bClamp, bool bAddDynamicLightsToBox, Vector& color, Vector *pBoxColors )
 {
 	LightingState_t lightingState;
 	LightcacheGetDynamic_Stats stats;
-	LightcacheGetDynamic( pt, lightingState, stats, LIGHTCACHEFLAGS_STATIC|LIGHTCACHEFLAGS_DYNAMIC|LIGHTCACHEFLAGS_LIGHTSTYLE|LIGHTCACHEFLAGS_ALLOWFAST );
+	LightcacheGetDynamic( pt, lightingState, stats, NULL, LIGHTCACHEFLAGS_STATIC|LIGHTCACHEFLAGS_DYNAMIC|LIGHTCACHEFLAGS_LIGHTSTYLE|LIGHTCACHEFLAGS_ALLOWFAST );
 	int i;
 	if ( pNormal )
 	{
@@ -2863,7 +2930,7 @@ void ComputeLighting( const Vector& pt, const Vector* pNormal, bool bClamp, Vect
 
 		for ( i = 0; i < lightingState.numlights; ++i )
 		{
-			if ( IsDynamicLight( lightingState.locallight[i] ) )
+			if ( !bAddDynamicLightsToBox && IsDynamicLight( lightingState.locallight[i] ) )
 				continue;
 
 			float ratio = LightIntensityAndDirectionAtPoint( lightingState.locallight[i], NULL, pt, LIGHT_NO_OCCLUSION_CHECK, NULL, &direction );
@@ -2887,15 +2954,20 @@ void ComputeLighting( const Vector& pt, const Vector* pNormal, bool bClamp, Vect
 
 	if (bClamp)
 	{
+#if 1
+		color.x = fpmin( color.x, 1.0f ); // if (color.x > 1.0f)	color.x = 1.0f;
+		color.y = fpmin( color.y, 1.0f ); // if (color.y > 1.0f)	color.y = 1.0f;
+		color.z = fpmin( color.z, 1.0f ); // if (color.z > 1.0f)	color.z = 1.0f;
+#else
 		if (color.x > 1.0f)
 			color.x = 1.0f;
 		if (color.y > 1.0f)
 			color.y = 1.0f;
 		if (color.z > 1.0f)
 			color.z = 1.0f;
+#endif
 	}
 }
-
 
 static const byte *s_pDLightVis = NULL;
 
@@ -2955,6 +3027,21 @@ private:
 	int m_nLightID;
 };
 
+//----------------------------------------------------------------------------------
+// Add all dynamic lights exclusive to a particular renderable into a lighting state
+//--------------------------------------------------=====---------------------------
+static const byte *ComputeExclusiveDynamicLighting( LightingState_t& lightingState, const Vector& origin,
+												   int leaf, const IClientRenderable* pRenderable, const byte* pVis = 0 )
+{
+	LightingStateInfo_t info;
+
+	lightingState.ZeroLightingState();
+	pVis = AddDLights( info, lightingState, origin, leaf, pVis, pRenderable );
+	pVis = AddELights( info, lightingState, origin, leaf, pVis, pRenderable );
+	Assert( lightingState.numlights >= 0 && lightingState.numlights <= MAXLOCALLIGHTS );
+	return pVis;
+}
+
 static MarkStaticPropLightsEmumerator s_MarkStaticPropLightsEnumerator;
 
 void MarkDLightsOnStaticProps( void )
@@ -2967,7 +3054,7 @@ void MarkDLightsOnStaticProps( void )
 	{
 		if (l->flags & (DLIGHT_NO_MODEL_ILLUMINATION | DLIGHT_DISPLACEMENT_MASK))
 			continue;
-		if (l->die < cl.GetTime() || !l->IsRadiusGreaterThanZero() )
+		if (l->die < GetBaseLocalClient().GetTime() || !l->IsRadiusGreaterThanZero() )
 			continue;
 		// If the light's not active, then continue
 		if ( (r_dlightactive & (1 << i)) == 0 )

@@ -17,6 +17,36 @@
 class IServer;
 class INetMessage;
 
+enum CrossPlayPlatform_t : int
+{
+	CROSSPLAYPLATFORM_UNKNOWN = 0,
+	CROSSPLAYPLATFORM_PC,
+	CROSSPLAYPLATFORM_X360,
+	CROSSPLAYPLATFORM_PS3,
+
+	CROSSPLAYPLATFORM_LAST = CROSSPLAYPLATFORM_PS3,
+};
+
+inline bool IsCrossPlayPlatformAConsole( CrossPlayPlatform_t platform )
+{
+	return (platform == CROSSPLAYPLATFORM_X360) || (platform == CROSSPLAYPLATFORM_PS3);
+}
+
+//provide the compiled code's platform for convenience
+#if defined( _GAMECONSOLE )
+#	if defined( PLATFORM_X360 )
+#		define CROSSPLAYPLATFORM_THISPLATFORM CROSSPLAYPLATFORM_X360
+#	elif defined( PLATFORM_PS3 )
+#		define CROSSPLAYPLATFORM_THISPLATFORM CROSSPLAYPLATFORM_PS3
+#	else
+#pragma message( "Unknown console, please update this platform definition" )
+#		define CROSSPLAYPLATFORM_THISPLATFORM CROSSPLAYPLATFORM_UNKNOWN
+#	endif
+#else
+#	define CROSSPLAYPLATFORM_THISPLATFORM CROSSPLAYPLATFORM_PC
+#endif
+
+
 abstract_class IClient : public INetChannelHandler
 {
 public:
@@ -87,6 +117,18 @@ public:
 	virtual bool	IsProximityHearingClient(int index) const = 0;
 
 	virtual void	SetMaxRoutablePayloadSize( int nMaxRoutablePayloadSize ) = 0;
+
+	// returns true, if client is a split screen user
+	virtual bool	IsSplitScreenUser( void ) const = 0;
+
+	virtual bool	CheckConnect( void ) = 0;
+
+	virtual IClient	*GetSplitScreenOwner() = 0;
+
+	// get the number of players on this client's machine
+	virtual int		GetNumPlayers() = 0;
+
+	virtual bool	IsHumanPlayer() const = 0;
 };
 
 #endif // ICLIENT_H

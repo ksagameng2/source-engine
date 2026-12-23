@@ -394,8 +394,8 @@ void CHostState::State_LoadGame()
 	{
 		// On the 360 we need to return to the background map
 		g_ServerGlobalVariables.bMapLoadFailed = true;
-		Cbuf_Clear();
-		Cbuf_AddText( "startupmenu force" );
+		//Cbuf_Clear();
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "startupmenu force" );
 		Cbuf_Execute();
 	}
 }
@@ -446,7 +446,7 @@ void CHostState::State_ChangeLevelSP()
 static bool IsClientActive()
 {
 	if ( !sv.IsActive() )
-		return cl.IsActive();
+		return GetBaseLocalClient().IsActive();
 
 	for ( int i = 0; i < sv.GetClientCount(); i++ )
 	{
@@ -460,7 +460,7 @@ static bool IsClientActive()
 static bool IsClientConnected()
 {
 	if ( !sv.IsActive() )
-		return cl.IsConnected();
+		return GetBaseLocalClient().IsConnected();
 
 	for ( int i = 0; i < sv.GetClientCount(); i++ )
 	{
@@ -517,7 +517,7 @@ void CHostState::State_Run( float frameTime )
 	case HS_LOAD_GAME:
 	case HS_NEW_GAME:
 #if !defined( SWDS )
-		SCR_BeginLoadingPlaque();
+		SCR_BeginLoadingPlaque( m_levelName );
 #endif
 		// FALL THROUGH INTENTIONALLY TO SHUTDOWN
 
@@ -694,7 +694,7 @@ void CHostState::RememberLocation()
 	m_vecLocation = MainViewOrigin();
 	VectorAngles( MainViewForward(), m_angLocation );
 
-	IClientEntity *localPlayer = entitylist ? entitylist->GetClientEntity( cl.m_nPlayerSlot + 1 ) : NULL;
+	IClientEntity *localPlayer = entitylist ? entitylist->GetClientEntity( GetBaseLocalClient().m_nPlayerSlot + 1 ) : NULL;
 	if ( localPlayer )
 	{
 		m_vecLocation = localPlayer->GetAbsOrigin();
@@ -713,8 +713,8 @@ void CHostState::OnClientConnected()
 	if ( m_bRememberLocation )
 	{
 		m_bRememberLocation = false;
-		Cbuf_AddText( va( "setpos_exact %f %f %f\n", m_vecLocation.x, m_vecLocation.y, m_vecLocation.z ) ); 
-		Cbuf_AddText( va( "setang_exact %f %f %f\n", m_angLocation.x, m_angLocation.y, m_angLocation.z ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "setpos_exact %f %f %f\n", m_vecLocation.x, m_vecLocation.y, m_vecLocation.z ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "setang_exact %f %f %f\n", m_angLocation.x, m_angLocation.y, m_angLocation.z ) );
 	}
 
 #if !defined( SWDS )
@@ -722,7 +722,7 @@ void CHostState::OnClientConnected()
 	{
 		// building cubemaps requires the materials to reload after map
 		reload_materials.SetValue( 0 );
-		Cbuf_AddText( "mat_reloadallmaterials\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "mat_reloadallmaterials\n" );
 	}
 
 	// Spew global texture memory usage if asked to
@@ -763,7 +763,7 @@ void CHostState::OnClientConnected()
 #endif
 		g_pFileSystem->FPrintf( fp, "---------------------------------\n" );
 		g_pFileSystem->Close( fp );
-		Cbuf_AddText( "quit\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "quit\n" );
 	}
 #endif
 }
@@ -797,3 +797,15 @@ static bool Host_ValidGame( void )
 	return false;
 }
 
+bool HostState_IsTransitioningToLoad()
+{
+	if ( g_HostState.m_nextState == HS_NEW_GAME ||
+		g_HostState.m_nextState == HS_LOAD_GAME ||
+		g_HostState.m_nextState == HS_CHANGE_LEVEL_SP ||
+		g_HostState.m_nextState == HS_CHANGE_LEVEL_MP )
+	{
+		return true;
+	}
+
+	return false;
+}

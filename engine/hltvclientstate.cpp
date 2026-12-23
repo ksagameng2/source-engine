@@ -136,7 +136,7 @@ void CHLTVClientState::CopyNewEntity(
 	
 	// decode basline, is compressed against zero values 
 	int nChangedProps = RecvTable_MergeDeltas( pClientClass->m_pRecvTable, &fromBuf, 
-		u.m_pBuf, &writeBuf, -1, changedProps );
+		u.m_pBuf, &writeBuf, -1, false, changedProps );
 
 	// update change tick in ChangeFrameList
 	if ( pChangeFrame )
@@ -161,7 +161,7 @@ static inline void HLTV_CopyExitingEnt( CEntityReadInfo &u )
 {
 	if ( !u.m_bAsDelta )  // Should never happen on a full update.
 	{
-		Assert(0); // cl.validsequence = 0;
+		Assert(0); // GetBaseLocalClient().validsequence = 0;
 		ConMsg( "WARNING: CopyExitingEnt on full update.\n" );
 		u.m_UpdateType = Failed;	// break out
 		return;
@@ -219,7 +219,7 @@ bool CHLTVClientState::SetSignonState ( int state, int count )
 											Host_BuildConVarUpdateMessage( &convars, FCVAR_USERINFO, false );
 
 											// let server know that we are a proxy server:
-											NET_SetConVar::cvar_t acvar;
+											cvar_t acvar;
 											V_strcpy_safe( acvar.name, "tv_relay" );
 											V_strcpy_safe( acvar.value, "1" );
 											convars.m_ConVars.AddToTail( acvar );
@@ -669,6 +669,13 @@ bool CHLTVClientState::ProcessTempEntities( SVC_TempEntities *msg )
 	return m_pHLTV->SendNetMsg( *msg ); // relay to server
 }
 
+
+bool CHLTVClientState::ProcessPaintmapData( SVC_PaintmapData *msg )
+{
+	return m_pHLTV->SendNetMsg( *msg );
+}
+
+
 void CHLTVClientState::ReadEnterPVS( CEntityReadInfo &u )
 {
 	int iClass = u.m_pBuf->ReadUBitLong( m_nServerClassBits );
@@ -749,7 +756,7 @@ void CHLTVClientState::ReadDeltaEnt( CEntityReadInfo &u )
 	
 	// decode baseline, is compressed against zero values 
 	int nChangedProps = RecvTable_MergeDeltas( pToPackedEntity->m_pClientClass->m_pRecvTable,
-		&fromBuf, u.m_pBuf, &writeBuf, -1, changedProps, false );
+		&fromBuf, u.m_pBuf, &writeBuf, -1, false, changedProps );
 
 	// update change tick in ChangeFrameList
 	if ( pChangeFrame )
@@ -838,7 +845,7 @@ void CHLTVClientState::ConnectionCrashed(const char *reason)
 
 	if ( tv_autoretry.GetBool() && m_szRetryAddress[0] )
 	{
-		Cbuf_AddText( va( "tv_relay %s\n", m_szRetryAddress ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "tv_relay %s\n", m_szRetryAddress ) );
 	}
 }
 
@@ -848,7 +855,7 @@ void CHLTVClientState::ConnectionClosing( const char *reason )
 
 	if ( tv_autoretry.GetBool() && m_szRetryAddress[0] )
 	{
-		Cbuf_AddText( va( "tv_relay %s\n", m_szRetryAddress ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "tv_relay %s\n", m_szRetryAddress ) );
 	}
 }
 
@@ -888,7 +895,7 @@ void CHLTVClientState::UpdateStats()
 	clients += m_pHLTV->GetNumClients(); // add own clients
 
 	NET_SetConVar conVars;
-	NET_SetConVar::cvar_t acvar;
+	cvar_t acvar;
 
 	Q_strncpy( acvar.name, "hltv_proxies", sizeof(acvar.name) );
 	Q_snprintf( acvar.value, sizeof(acvar.value), "%d", proxies  );

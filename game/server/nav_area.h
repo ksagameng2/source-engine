@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -20,8 +20,6 @@ enum { MAX_NAV_TEAMS = 2 };
 
 
 class CFuncElevator;
-class CFuncNavPrerequisite;
-class CFuncNavCost;
 
 class CNavVectorNoEditAllocator
 {
@@ -40,7 +38,7 @@ private:
 	static int m_nBytesCurrent;
 };
 
-#if !defined(_X360)
+#if !defined(_GAMECONSOLE)
 typedef CUtlVectorUltraConservativeAllocator CNavVectorAllocator;
 #else
 typedef CNavVectorNoEditAllocator CNavVectorAllocator;
@@ -304,7 +302,6 @@ public:
 	void MarkAsBlocked( int teamID, CBaseEntity *blocker, bool bGenerateEvent = true );	// An entity can force a nav area to be blocked
 	virtual void UpdateBlocked( bool force = false, int teamID = TEAM_ANY );		// Updates the (un)blocked status of the nav area (throttled)
 	virtual bool IsBlocked( int teamID, bool ignoreNavBlockers = false ) const;
-	void UnblockArea( int teamID = TEAM_ANY );					// clear blocked status for the given team(s)
 
 	void CheckFloor( CBaseEntity *ignore );						// Checks if there is a floor under the nav area, in case a breakable floor is gone
 
@@ -312,19 +309,6 @@ public:
 	void UpdateAvoidanceObstacles( void );
 	bool HasAvoidanceObstacle( float maxObstructionHeight = StepHeight ) const; // is there a large, immobile object obstructing this area
 	float GetAvoidanceObstacleHeight( void ) const; // returns the maximum height of the obstruction above the ground
-
-#ifdef NEXT_BOT
-	bool HasPrerequisite( CBaseCombatCharacter *actor = NULL ) const;							// return true if this area has a prerequisite that applies to the given actor
-	const CUtlVector< CHandle< CFuncNavPrerequisite > > &GetPrerequisiteVector( void ) const;	// return vector of prerequisites that must be met before this area can be traversed
-	void RemoveAllPrerequisites( void );
-	void AddPrerequisite( CFuncNavPrerequisite *prereq );
-#endif
-
-	void ClearAllNavCostEntities( void );							// clear set of func_nav_cost entities that affect this area
-	void AddFuncNavCostEntity( CFuncNavCost *cost );				// add the given func_nav_cost entity to the cost of this area
-	float ComputeFuncNavCost( CBaseCombatCharacter *who ) const;	// return the cost multiplier of this area's func_nav_cost entities for the given actor
-	bool HasFuncNavAvoid( void ) const;
-	bool HasFuncNavPrefer( void ) const;
 
 	void CheckWaterLevel( void );
 	bool IsUnderwater( void ) const		{ return m_isUnderwater; }
@@ -334,8 +318,8 @@ public:
 	bool IsOverlapping( const Extent &extent ) const;			// return true if 'extent' overlaps our 2D extents
 	bool IsOverlappingX( const CNavArea *area ) const;			// return true if 'area' overlaps our X extent
 	bool IsOverlappingY( const CNavArea *area ) const;			// return true if 'area' overlaps our Y extent
-	inline float GetZ( const Vector * RESTRICT pPos ) const ;			// return Z of area at (x,y) of 'pos'
-	inline float GetZ( const Vector &pos ) const;						// return Z of area at (x,y) of 'pos'
+	inline float GetZ( const Vector * RESTRICT pPos ) const RESTRICT;			// return Z of area at (x,y) of 'pos'
+	inline float GetZ( const Vector &pos ) const RESTRICT;						// return Z of area at (x,y) of 'pos'
 	float GetZ( float x, float y ) const RESTRICT;				// return Z of area at (x,y) of 'pos'
 	bool Contains( const Vector &pos ) const;					// return true if given point is on or above this area, but no others
 	bool Contains( const CNavArea *area ) const;	
@@ -363,7 +347,6 @@ public:
 	int GetAdjacentCount( NavDirType dir ) const	{ return m_connect[ dir ].Count(); }	// return number of connected areas in given direction
 	CNavArea *GetAdjacentArea( NavDirType dir, int i ) const;	// return the i'th adjacent area in the given direction
 	CNavArea *GetRandomAdjacentArea( NavDirType dir ) const;
-	void CollectAdjacentAreas( CUtlVector< CNavArea * > *adjVector ) const;	// build a vector of all adjacent areas
 
 	const NavConnectVector *GetAdjacentAreas( NavDirType dir ) const	{ return &m_connect[dir]; }
 	bool IsConnected( const CNavArea *area, NavDirType dir ) const;	// return true if given area is connected in given direction
@@ -639,10 +622,12 @@ public:
 	}
 
 
+protected:
+	void UnblockArea( void );
+
 private:
 	friend class CNavMesh;
 	friend class CNavLadder;
-	friend class CCSNavArea;									// allow CS load code to complete replace our default load behavior
 
 	static bool m_isReset;										// if true, don't bother cleaning up in destructor since everything is going away
 
@@ -724,10 +709,6 @@ private:
 
 	void CalcDebugID();
 
-#ifdef NEXT_BOT
-	CUtlVector< CHandle< CFuncNavPrerequisite > > m_prerequisiteVector;		// list of prerequisites that must be met before this area can be traversed
-#endif
-
 	CNavArea *m_prevHash, *m_nextHash;							// for hash table in CNavMesh
 
 	void ConnectElevators( void );								// find elevator connections between areas
@@ -740,7 +721,7 @@ private:
 	void ResetPotentiallyVisibleAreas();
 	static void ComputeVisToArea( CNavArea *&pOtherArea );
 
-#ifndef _X360
+#ifndef _GAMECONSOLE
 	typedef CUtlVectorConservative<AreaBindInfo> CAreaBindInfoArray; // shaves 8 bytes off structure caused by need to support editing
 #else
 	typedef CUtlVector<AreaBindInfo> CAreaBindInfoArray; // Need to use this on 360 to support external allocation pattern
@@ -754,8 +735,6 @@ private:
 
 	uint32 m_nVisTestCounter;
 	static uint32 s_nCurrVisTestCounter;
-
-	CUtlVector< CHandle< CFuncNavCost > > m_funcNavCostVector;	// active, overlapping cost entities
 };
 
 typedef CUtlVector< CNavArea * > NavAreaVector;
@@ -767,36 +746,6 @@ extern NavAreaVector TheNavAreas;
 //
 // Inlines
 //
-
-#ifdef NEXT_BOT
-
-//--------------------------------------------------------------------------------------------------------------
-inline bool CNavArea::HasPrerequisite( CBaseCombatCharacter *actor ) const
-{
-	return m_prerequisiteVector.Count() > 0;
-}
-
-//--------------------------------------------------------------------------------------------------------------
-inline const CUtlVector< CHandle< CFuncNavPrerequisite > > &CNavArea::GetPrerequisiteVector( void ) const
-{
-	return m_prerequisiteVector;
-}
-
-//--------------------------------------------------------------------------------------------------------------
-inline void CNavArea::RemoveAllPrerequisites( void )
-{
-	m_prerequisiteVector.RemoveAll();
-}
-
-//--------------------------------------------------------------------------------------------------------------
-inline void CNavArea::AddPrerequisite( CFuncNavPrerequisite *prereq )
-{
-	if ( m_prerequisiteVector.Find( prereq ) == m_prerequisiteVector.InvalidIndex() )
-	{
-		m_prerequisiteVector.AddToTail( prereq );
-	}
-}
-#endif
 
 //--------------------------------------------------------------------------------------------------------------
 inline float CNavArea::GetDangerDecayRate( void ) const

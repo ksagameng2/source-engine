@@ -61,7 +61,7 @@ public:
 	virtual void OLD_OnConnectToServer( const char *game, int IP, int port );	// OLD: use OnConnectToServer2
 	virtual void OnConnectToServer2( const char *game, int IP, int connectionPort, int queryPort );
 	virtual void OnDisconnectFromServer( uint8 eSteamLoginFailure );
-	virtual void OnLevelLoadingStarted( bool bShowProgressDialog );
+	virtual void OnLevelLoadingStarted( const char *levelName, bool bShowProgressDialog );
 	virtual void OnLevelLoadingFinished( bool bError, const char *failureReason, const char *extendedReason );
 	virtual void OnDisconnectFromServer_OLD( uint8 eSteamLoginFailure, const char *username ) { OnDisconnectFromServer( eSteamLoginFailure ); }
 
@@ -69,6 +69,12 @@ public:
 	virtual bool UpdateProgressBar(float progress, const char *statusText);
 	// Shows progress desc, returns previous setting... (used with custom progress bars )
 	virtual bool SetShowProgressText( bool show );
+	virtual void SetProgressLevelName( const char *levelName );
+	virtual void NeedConnectionProblemWaitScreen();
+	virtual void ShowPasswordUI( char const *pchCurrentPW );
+	virtual bool LoadingProgressWantsIsolatedRender( bool bContextValid );
+	virtual bool IsPlayingFullScreenVideo();
+	virtual bool IsTransitionEffectEnabled();
 
 	// brings up the new game dialog
 	virtual void ShowNewGameDialog( int chapter );

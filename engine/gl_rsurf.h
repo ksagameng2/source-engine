@@ -93,6 +93,18 @@ void R_DrawBrushModel(
 	const QAngle& angles, 
 	ERenderDepthMode DepthMode, bool bDrawOpaque, bool bDrawTranslucent );
 
+// Draws arrays of brush models
+void R_DrawBrushModelArray( IMatRenderContext* pRenderContext, int nCount,
+	const BrushArrayInstanceData_t *pInstanceData, int nModelTypeFlags );
+
+// Draws arrays of brush models (this version is used by queued render contexts)
+inline void R_DrawBrushModelArray( int nCount,
+	const BrushArrayInstanceData_t *pInstanceData, int nModelTypeFlags )
+{
+	CMatRenderContextPtr pRenderContext( g_pMaterialSystem );
+	R_DrawBrushModelArray( pRenderContext, nCount, pInstanceData, nModelTypeFlags );
+}
+
 void R_DrawBrushModelShadow( IClientRenderable* pRender );
 void R_BrushBatchInit( void );
 
@@ -139,6 +151,46 @@ inline void BuildIndicesForSurface( CMeshBuilder &meshBuilder, SurfaceHandle_t s
 		}
 		break;
 	}
+}
+
+void Shader_GetSurfVertexAndIndexCount( SurfaceHandle_t surfaceHandle, int *pVertexCount, int *pIndexCount );
+
+inline int BuildIndicesForSurface( CIndexBuilder &indexBuilder, SurfaceHandle_t surfID )
+{
+	int nSurfTriangleCount = MSurf_VertCount( surfID ) - 2;
+	unsigned short startVert = MSurf_VertBufferIndex( surfID );
+	Assert(startVert!=0xFFFF);
+
+	switch (nSurfTriangleCount)
+	{
+	case 1:
+		indexBuilder.FastIndex( startVert );
+		indexBuilder.FastIndex( startVert + 1 );
+		indexBuilder.FastIndex( startVert + 2 );
+		break;
+
+	case 2:
+		indexBuilder.FastIndex( startVert );
+		indexBuilder.FastIndex( startVert + 1 );
+		indexBuilder.FastIndex( startVert + 2 );
+		indexBuilder.FastIndex( startVert );
+		indexBuilder.FastIndex( startVert + 2 );
+		indexBuilder.FastIndex( startVert + 3 );
+		break;
+
+	default:
+		{
+			for ( unsigned short v = 0; v < nSurfTriangleCount; ++v )
+			{
+				indexBuilder.FastIndex( startVert );
+				indexBuilder.FastIndex( startVert + v + 1 );
+				indexBuilder.FastIndex( startVert + v + 2 );
+			}
+		}
+		break;
+	}
+
+	return nSurfTriangleCount;
 }
 
 inline void BuildIndicesForWorldSurface( CMeshBuilder &meshBuilder, SurfaceHandle_t surfID, worldbrushdata_t *pData )

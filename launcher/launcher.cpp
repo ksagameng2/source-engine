@@ -45,9 +45,11 @@
 #include "datacache/idatacache.h"
 #include "datacache/imdlcache.h"
 #include "vphysics_interface.h"
+#include "SoundEmitterSystem/isoundemittersystembase.h"
 #include "filesystem_init.h"
 #include "vstdlib/iprocessutils.h"
 #include "video/ivideoservices.h"
+#include "avi/ibik.h"
 #include "tier1/tier1.h"
 #include "tier2/tier2.h"
 #include "tier3/tier3.h"
@@ -57,6 +59,7 @@
 #include "reslistgenerator.h"
 #include "tier1/fmtstr.h"
 #include "sourcevr/isourcevirtualreality.h"
+#include "vscript/ivscript.h"
 
 #define VERSION_SAFE_STEAM_API_INTERFACES
 #include "steam/steam_api.h"
@@ -675,7 +678,9 @@ bool CSourceAppSystemGroup::Create()
 		{ "datacache" DLL_EXT_STRING,		MDLCACHE_INTERFACE_VERSION },
 		{ "datacache" DLL_EXT_STRING,		STUDIO_DATA_CACHE_INTERFACE_VERSION },
 		{ "studiorender" DLL_EXT_STRING,	STUDIO_RENDER_INTERFACE_VERSION },
+		{ "soundemittersystem" DLL_EXT_STRING,	SOUNDEMITTERSYSTEM_INTERFACE_VERSION },
 		{ "vphysics" DLL_EXT_STRING,		VPHYSICS_INTERFACE_VERSION },
+		{ "vscript" DLL_EXT_STRING,			VSCRIPT_INTERFACE_VERSION },
 		{ "video_services" DLL_EXT_STRING,  VIDEO_SERVICES_INTERFACE_VERSION },
   
 		// NOTE: This has to occur before vgui2.dll so it replaces vgui2's surface implementation
@@ -693,6 +698,12 @@ bool CSourceAppSystemGroup::Create()
 	if ( !AddSystems( appSystems ) ) 
 		return false;
 	
+	AppModule_t videoBinkModule = LoadModule( "video_bink" DLL_EXT_STRING );
+	if ( videoBinkModule != APP_MODULE_INVALID )
+	{
+		AddSystem( videoBinkModule, BIK_INTERFACE_VERSION );
+	}
+
 	// This will be NULL for games that don't support VR. That's ok. Just don't load the DLL
 	AppModule_t sourceVRModule = LoadModule( "sourcevr" DLL_EXT_STRING );
 	if( sourceVRModule != APP_MODULE_INVALID )
@@ -1269,6 +1280,9 @@ DLL_EXPORT int LauncherMain( int argc, char **argv )
 #else
 	CommandLine()->CreateCmdLine( argc, argv );
 #endif
+
+	if ( !CommandLine()->FindParm( "-game" ) && !CommandLine()->FindParm( "-defaultgamedir" ) )
+		CommandLine()->AppendParm( "-game", "portal2" ); //this is the portal 2 branch
 
 	// No -dxlevel or +mat_hdr_level allowed on POSIX
 #ifdef POSIX	

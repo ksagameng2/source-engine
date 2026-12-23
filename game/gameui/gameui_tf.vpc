@@ -1,0 +1,35 @@
+//-----------------------------------------------------------------------------
+//	GAMEUI_TF.VPC
+//
+//	Project Script
+//-----------------------------------------------------------------------------
+
+$Macro SRCDIR		"..\.."
+$Macro GAMENAME 	"tf"
+
+$Include "$SRCDIR\game\gameui\gameui_base.vpc"
+
+$Configuration
+{
+	$Compiler
+	{
+		$AdditionalIncludeDirectories	"$BASE;$SRCDIR\game\gameui\tf"
+		$PreprocessorDefinitions	"$BASE;TF_CLIENT_DLL;USES_PERSISTENT_ITEMS;DEMOPOLISH_ENABLED"
+	}
+}
+
+$Project "GameUI (TF)"
+{
+	$Folder	"TF"
+	{
+		$Folder	"Source Files"
+		{
+			$File   "tf/tfbasepanel.cpp"
+		}
+
+		$Folder	"Header Files"
+		{
+			$File   "tf/tfbasepanel.h"
+		}
+	}
+}

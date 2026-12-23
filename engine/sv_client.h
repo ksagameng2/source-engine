@@ -119,7 +119,6 @@ public:
 	void	GetReplayData( int& ticks, int& entity);
 	bool	IgnoreTempEntity( CEventInfo *event );
 	const CCheckTransmitInfo* GetPrevPackInfo();
-			
 
 private:
 	bool	IsEngineClientCommand( const CCommand &args ) const;

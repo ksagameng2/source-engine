@@ -1,11 +1,15 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2007, Valve Corporation, All rights reserved. ============//
 
-#include "BaseVSShader.h"
+#include "basevsshader.h"
 #include "shaderlib/cshader.h"
 
 #include "debugtextureview_vs20.inc"
 #include "debugtextureview_ps20.inc"
 #include "debugtextureview_ps20b.inc"
+
+// NOTE: This has to be the last file included!
+#include "tier0/memdbgon.h"
+
 
 DEFINE_FALLBACK_SHADER( DebugTextureView, DebugTextureView_dx9 )
 BEGIN_VS_SHADER( DebugTextureView_dx9, "Help for DebugTextureView" )
@@ -23,10 +27,6 @@ BEGIN_VS_SHADER( DebugTextureView_dx9, "Help for DebugTextureView" )
 	
 	SHADER_FALLBACK
 	{
-		if ( g_pHardwareConfig->GetDXSupportLevel() < 90 )
-		{
-			return "UnlitGeneric";
-		}
 		return 0;
 	}
 
@@ -64,7 +64,7 @@ BEGIN_VS_SHADER( DebugTextureView_dx9, "Help for DebugTextureView" )
 
 		DYNAMIC_STATE
 		{
-			BindTexture( SHADER_SAMPLER0, BASETEXTURE, FRAME );
+			BindTexture( SHADER_SAMPLER0, TEXTURE_BINDFLAGS_NONE, BASETEXTURE, FRAME );
 			//pShaderAPI->BindStandardTexture( SHADER_SAMPLER1, TEXTURE_LIGHTMAP );
 
 			ITexture *pTexture = params[BASETEXTURE]->GetTextureValue();

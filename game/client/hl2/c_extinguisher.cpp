@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -16,9 +16,9 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-CLIENTEFFECT_REGISTER_BEGIN( PrecacheExtinguisher )
-CLIENTEFFECT_MATERIAL( "particle/particle_smokegrenade" )
-CLIENTEFFECT_REGISTER_END()
+PRECACHE_REGISTER_BEGIN( GLOBAL, PrecacheExtinguisher )
+PRECACHE( MATERIAL, "particle/particle_smokegrenade" )
+PRECACHE_REGISTER_END()
 
 class C_ExtinguisherJet : public C_BaseEntity
 {
@@ -32,7 +32,7 @@ public:
 	void	OnDataChanged( DataUpdateType_t updateType );
 	void	Update( float fTimeDelta );
 	void	Start( void );
-	int		DrawModel( int flags );
+	int		DrawModel( int flags, const RenderableInstance_t &instance );
 	bool	ShouldDraw( void ) { return m_bEmit; }
 
 protected:
@@ -402,7 +402,7 @@ void C_ExtinguisherJet::Update( float fTimeDelta )
 // Purpose: 
 // Input  : flags - 
 //-----------------------------------------------------------------------------
-int C_ExtinguisherJet::DrawModel( int flags )
+int C_ExtinguisherJet::DrawModel( int flags, const RenderableInstance_t &instance )
 {
 	if ( m_bEmit == false )
 		return 1;

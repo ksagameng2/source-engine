@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -8,8 +8,9 @@
 #include "igamesystem.h"
 #include "utlsymbol.h"
 #include "utldict.h"
-#include "KeyValues.h"
+#include "keyvalues.h"
 #include "filesystem.h"
+#include <ctype.h>
 
 #ifdef CLIENT_DLL
 #include "iefx.h"
@@ -38,7 +39,6 @@ public:
 
 	// Public interface
 	virtual int			GetDecalIndexForName( char const *decalname );
-	virtual const char *GetDecalNameForIndex( int nIndex );
 	virtual char const *TranslateDecalForGameMaterial( char const *decalName, unsigned char gamematerial );
 
 private:
@@ -62,7 +62,9 @@ private:
 
 	struct DecalEntry
 	{
-		DecalEntry() = default;
+		DecalEntry()
+		{
+		}
 
 		DecalEntry( const DecalEntry& src )
 		{
@@ -144,19 +146,6 @@ int CDecalEmitterSystem::GetDecalIndexForName( char const *decalname )
 	return m_AllDecals[ slot ].precache_index;
 }
 
-const char *CDecalEmitterSystem::GetDecalNameForIndex( int nIndex )
-{
-	for ( int nDecal = 0; nDecal < m_AllDecals.Count(); ++nDecal )
-	{
-		if ( m_AllDecals[ nDecal ].precache_index == nIndex )
-		{
-			return m_DecalFileNames.String( m_AllDecals[ nDecal ].name );
-		}
-	}
-
-	return "";
-}
-
 //-----------------------------------------------------------------------------
 // Purpose: 
 // Output : Returns true on success, false on failure.
@@ -196,11 +185,7 @@ void CDecalEmitterSystem::LoadDecalsFromScript( char const *filename )
 	if ( kv )
 	{
 		KeyValues *translation = NULL;
-#ifndef _XBOX
 		if ( kv->LoadFromFile( filesystem, filename ) )
-#else
-		if ( kv->LoadFromFile( filesystem, filename, "GAME" ) )
-#endif
 		{
 			KeyValues *p = kv;
 			while ( p )
@@ -263,7 +248,21 @@ void CDecalEmitterSystem::LoadDecalsFromScript( char const *filename )
 				int idx = m_Decals.Find( sub->GetString() );
 				if ( idx != m_Decals.InvalidIndex() )
 				{
-					m_GameMaterialTranslation.Insert( sub->GetName(), idx );
+					const char *value = sub->GetName();
+					int gameMaterial;
+					if ( !isdigit( value[0]) )
+					{
+						gameMaterial = toupper( value[0] );
+					}
+					else
+					{
+						gameMaterial = atoi( value );
+					}
+
+					char gm[ 2 ];
+					gm[0] = gameMaterial;
+					gm[1] = 0;
+					m_GameMaterialTranslation.Insert( gm, idx );
 				}
 				else
 				{

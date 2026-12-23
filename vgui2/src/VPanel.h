@@ -98,6 +98,10 @@ namespace vgui
 		virtual bool IsTopmostPopup() const;
 		virtual void SetTopmostPopup( bool bEnable );
 
+		virtual void SetMessageContextId( int nContextId );
+		virtual int GetMessageContextId();
+
+		//virtual void OnUnserialized( CDmxElement *pElement );
 		// sibling pins
 		virtual void SetSiblingPin(VPanel *newSibling, byte iMyCornerToPin = 0, byte iSiblingCornerToPinTo = 0 );
 

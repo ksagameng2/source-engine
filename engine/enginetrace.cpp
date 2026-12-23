@@ -72,8 +72,8 @@ abstract_class CEngineTrace : public IEngineTrace
 public:
 	CEngineTrace() { m_pRootMoveParent = NULL; }
 	// Returns the contents mask at a particular world-space position
-	virtual int		GetPointContents( const Vector &vecAbsPosition, IHandleEntity** ppEntity );
-
+	virtual int		GetPointContents( const Vector &vecAbsPosition, int contentsMask, IHandleEntity** ppEntity );
+	virtual int		GetPointContents_WorldOnly( const Vector &vecAbsPosition, int contentsMask );
 	virtual int		GetPointContents_Collideable( ICollideable *pCollide, const Vector &vecAbsPosition );
 
 	// Traces a ray against a particular edict
@@ -83,9 +83,9 @@ public:
 	virtual void	TraceRay( const Ray_t &ray, unsigned int fMask, ITraceFilter *pTraceFilter, trace_t *pTrace );
 
 	// A version that sets up the leaf and entity lists and allows you to pass those in for collision.
-	virtual void	SetupLeafAndEntityListRay( const Ray_t &ray, CTraceListData &traceData );
-	virtual void    SetupLeafAndEntityListBox( const Vector &vecBoxMin, const Vector &vecBoxMax, CTraceListData &traceData );
-	virtual void	TraceRayAgainstLeafAndEntityList( const Ray_t &ray, CTraceListData &traceData, unsigned int fMask, ITraceFilter *pTraceFilter, trace_t *pTrace );
+	virtual void	SetupLeafAndEntityListRay( const Ray_t &ray, ITraceListData *pTraceData );
+	virtual void    SetupLeafAndEntityListBox( const Vector &vecBoxMin, const Vector &vecBoxMax, ITraceListData *pTraceData );
+	virtual void	TraceRayAgainstLeafAndEntityList( const Ray_t &ray, ITraceListData *pTraceData, unsigned int fMask, ITraceFilter *pTraceFilter, trace_t *pTrace );
 
 	// A version that sweeps a collideable through the world
 	// abs start + abs end represents the collision origins you want to sweep the collideable through
@@ -111,19 +111,24 @@ public:
 	virtual int GetStatByIndex( int index, bool bClear );
 
 	//finds brushes in an AABB, prone to some false positives
-	virtual void GetBrushesInAABB( const Vector &vMins, const Vector &vMaxs, CUtlVector<int> *pOutput, int iContentsMask = 0xFFFFFFFF );
+	virtual void GetBrushesInAABB( const Vector &vMins, const Vector &vMaxs, CBrushQuery &BrushQuery, int iContentsMask = 0xFFFFFFFF, int cmodelIndex = 0 );
+	virtual void GetBrushesInCollideable( ICollideable *pCollideable, CBrushQuery &BrushQuery );
 
 	//Creates a CPhysCollide out of all displacements wholly or partially contained in the specified AABB
 	virtual CPhysCollide* GetCollidableFromDisplacementsInAABB( const Vector& vMins, const Vector& vMaxs );
+	virtual int GetMeshesFromDisplacementsInAABB( const Vector& vMins, const Vector& vMaxs, virtualmeshlist_t *pOutputMeshes, int iMaxOutputMeshes );
 
-	//retrieve brush planes and contents, returns true if data is being returned in the output pointers, false if the brush doesn't exist
-	virtual bool GetBrushInfo( int iBrush, CUtlVector<Vector4D> *pPlanesOut, int *pContentsOut );
+	//retrieve brush planes and contents, returns zero if the brush doesn't exist,
+	//returns positive number of sides filled out if the array can hold them all, negative number of slots needed to hold info if the array is too small
+	virtual int GetBrushInfo( int iBrush, int &ContentsOut, BrushSideInfo_t *pBrushSideInfoOut, int iBrushSideInfoArraySize );
 
 	virtual bool PointOutsideWorld( const Vector &ptTest ); //Tests a point to see if it's outside any playable area
 
 
 	// Walks bsp to find the leaf containing the specified point
 	virtual int GetLeafContainingPoint( const Vector &ptTest );
+	virtual ITraceListData *AllocTraceListData() { return new CTraceListData; }
+	virtual void FreeTraceListData(ITraceListData *pTraceListData) { delete pTraceListData; }
 
 private:
 	// FIXME: Different versions for client + server. Eventually we need to make these go away
@@ -277,7 +282,7 @@ int CEngineTraceServer::SpatialPartitionTriggerMask() const
 class CPointContentsEnum : public IPartitionEnumerator
 {
 public:
-	CPointContentsEnum( CEngineTrace *pEngineTrace, const Vector &pos ) : m_Contents(CONTENTS_EMPTY) 
+	CPointContentsEnum( CEngineTrace *pEngineTrace, const Vector &pos, int contentsMask ) : m_Contents(CONTENTS_EMPTY), m_validMask(contentsMask)
 	{
 		m_pEngineTrace = pEngineTrace;
 		m_Pos = pos; 
@@ -288,13 +293,15 @@ public:
 		CEngineTrace *pEngineTrace,
 		ICollideable *pCollide, 
 		const Vector &vPos, 
+		int validMask,
 		int *pContents, 
 		ICollideable **pWorldCollideable )
 	{
 		// Deal with static props
 		// NOTE: I could have added static props to a different list and
 		// enumerated them separately, but that would have been less efficient
-		if ( StaticPropMgr()->IsStaticProp( pCollide->GetEntityHandle() ) )
+
+		if ( (validMask & CONTENTS_SOLID) && StaticPropMgr()->IsStaticProp( pCollide->GetEntityHandle() ) )
 		{
 			Ray_t ray;
 			trace_t trace;
@@ -323,7 +330,7 @@ public:
 			int contents = CM_TransformedPointContents( vPos, nHeadNode, 
 				pCollide->GetCollisionOrigin(), pCollide->GetCollisionAngles() );
 
-			if (contents != CONTENTS_EMPTY)
+			if (contents & validMask)
 			{
 				// Return the contents of the first thing we hit
 				*pContents = contents;
@@ -343,7 +350,7 @@ public:
 		if (!pCollide)
 			return ITERATION_CONTINUE;
 
-		if ( CPointContentsEnum::TestEntity( m_pEngineTrace, pCollide, m_Pos, &m_Contents, &m_pCollide ) )
+		if ( CPointContentsEnum::TestEntity( m_pEngineTrace, pCollide, m_Pos, m_validMask, &m_Contents, &m_pCollide ) )
 			return ITERATION_STOP;
 		else
 			return ITERATION_CONTINUE;
@@ -373,34 +380,40 @@ public:
 private:
 	CEngineTrace *m_pEngineTrace;
 	Vector m_Pos;
+	int m_validMask;
 };
+
+
+//-----------------------------------------------------------------------------
+// Returns the world contents
+//-----------------------------------------------------------------------------
+int	CEngineTrace::GetPointContents_WorldOnly( const Vector &vecAbsPosition, int contentsMask )
+{
+	int nContents = CM_PointContents( vecAbsPosition, 0 ) & contentsMask;
+
+	return nContents;
+}
 
 
 //-----------------------------------------------------------------------------
 // Returns the contents mask at a particular world-space position
 //-----------------------------------------------------------------------------
-int	CEngineTrace::GetPointContents( const Vector &vecAbsPosition, IHandleEntity** ppEntity )
+int	CEngineTrace::GetPointContents( const Vector &vecAbsPosition, int contentsMask, IHandleEntity** ppEntity )
 {
 	VPROF( "CEngineTrace_GetPointContents" );
 //	VPROF_BUDGET( "CEngineTrace_GetPointContents", "CEngineTrace_GetPointContents" );
 	
 	m_traceStatCounters[TRACE_STAT_COUNTER_POINTCONTENTS]++;
 	// First check the collision model
-	int nContents = CM_PointContents( vecAbsPosition, 0 );
-	if ( nContents & MASK_CURRENT )
-	{
-		nContents = CONTENTS_WATER;
-	}
+	int nContents = CM_PointContents( vecAbsPosition, 0 ) & contentsMask;
 	
 	if ( nContents != CONTENTS_SOLID )
 	{
-		CPointContentsEnum contentsEnum(this, vecAbsPosition);
+		CPointContentsEnum contentsEnum(this, vecAbsPosition, contentsMask);
 		SpatialPartition()->EnumerateElementsAtPoint( SpatialPartitionMask(),
 			vecAbsPosition, false, &contentsEnum );
 
 		int nEntityContents = contentsEnum.m_Contents;
-		if ( nEntityContents & MASK_CURRENT )
-			nContents = CONTENTS_WATER;
 		if ( nEntityContents != CONTENTS_EMPTY )
 		{
 			if (ppEntity)
@@ -424,8 +437,8 @@ int	CEngineTrace::GetPointContents( const Vector &vecAbsPosition, IHandleEntity*
 int CEngineTrace::GetPointContents_Collideable( ICollideable *pCollide, const Vector &vecAbsPosition )
 {
 	int contents = CONTENTS_EMPTY;
-	ICollideable *pDummy;
-	CPointContentsEnum::TestEntity( this, pCollide, vecAbsPosition, &contents, &pDummy );
+	ICollideable *pDummy = NULL;
+	CPointContentsEnum::TestEntity( this, pCollide, vecAbsPosition, MASK_ALL, &contents, &pDummy );
 	return contents;
 }
 
@@ -572,28 +585,176 @@ static void FASTCALL GetBrushesInAABB_ParseLeaf( const Vector *pExtents, CCollis
 }
 
 
-void CEngineTrace::GetBrushesInAABB( const Vector &vMins, const Vector &vMaxs, CUtlVector<int> *pOutput, int iContentsMask )
+void CEngineTrace::GetBrushesInAABB( const Vector &vMins, const Vector &vMaxs, CBrushQuery &BrushQuery, int nContentsMask, int nCModelIndex )
 {
-	if( pOutput == NULL ) return;
+	BrushQuery.ReleasePrivateData();
+
+	//similar to CM_BoxTraceAgainstLeafList() but tracking every brush we intersect
+	TraceInfo_t *pTraceInfo = BeginTrace();
+
+	Vector vCenter = (vMins + vMaxs) * 0.5f;
+	Vector vExtents = vMaxs - vCenter;
+
+	CM_ClearTrace( &pTraceInfo->m_trace );
+	// Setup global trace data.
+	pTraceInfo->m_bDispHit = false;
+	pTraceInfo->m_DispStabDir.Init();
+	pTraceInfo->m_contents = nContentsMask;
+	VectorCopy( vCenter, pTraceInfo->m_start );
+	VectorCopy( vCenter, pTraceInfo->m_end );
+	VectorMultiply( vExtents, -1.0f, pTraceInfo->m_mins );
+	VectorCopy( vExtents, pTraceInfo->m_maxs );
+	VectorCopy( vExtents, pTraceInfo->m_extents );
+	pTraceInfo->m_delta = vec3_origin;
+	pTraceInfo->m_invDelta = vec3_origin;
+	pTraceInfo->m_ispoint = false;
+	pTraceInfo->m_isswept = false;
+
+	CCollisionBSPData *pBSPData = pTraceInfo->m_pBSPData;
+	int *pLeafList = (int *)stackalloc( pBSPData->numleafs * sizeof( int ) );
+	int iNumLeafs = CM_BoxLeafnums( vMins, vMaxs, pLeafList, pBSPData->numleafs, NULL, nCModelIndex );
+
+	CUtlVector<byte> visitedBrushes;
+	visitedBrushes.SetCount( pBSPData->numbrushes );
+	memset( visitedBrushes.Base(), 0, pBSPData->numbrushes );
+
+	BrushQuery.m_Storage.RemoveAll();
+	int iMaxBrushSides = 0;
+
+	for ( int iLeaf = 0; iLeaf != iNumLeafs; ++iLeaf )
+	{
+		cleaf_t *pLeaf = &pBSPData->map_leafs[pLeafList[iLeaf]];
+		for ( int iBrushCounter = 0; iBrushCounter != pLeaf->numleafbrushes; ++iBrushCounter )
+		{
+			int iBrushNumber = pBSPData->map_leafbrushes[pLeaf->firstleafbrush + iBrushCounter];
+
+			if ( visitedBrushes[iBrushNumber] > 0 )
+				continue;
+
+			visitedBrushes[iBrushNumber] = 1;
+
+			cbrush_t *pBrush = &pBSPData->map_brushes[iBrushNumber];
+
+			if ( !( pBrush->contents & nContentsMask ) )
+				continue;
+
+			CM_TestBoxInBrush( pTraceInfo, pBrush );
+
+			if ( pTraceInfo->m_trace.allsolid )
+			{
+				BrushQuery.m_Storage.AddToTail( (uint32)iBrushNumber );
+
+				int iSideCount = pBrush->IsBox() ? 6 : pBrush->numsides;
+				if ( iSideCount > iMaxBrushSides )
+				{
+					iMaxBrushSides = iSideCount;
+				}
+
+				pTraceInfo->m_trace.allsolid = false; // clear the flag for re-use
+			}
+		}
+	}
+
+	EndTrace( pTraceInfo );
+	BrushQuery.SetFromStorage( iMaxBrushSides );
+}
+
+static void GetBrushesInCollideable_r( CCollisionBSPData *pBSPData, CUtlVector<byte> &visitedBrushes, CUtlVector<uint32> &keepBrushes, int node )
+{
+	if ( node < 0 )
+	{
+		int leafIndex = -1 - node;
+		const cleaf_t &leaf = pBSPData->map_leafs[leafIndex];
+		for ( int i = 0; i < leaf.numleafbrushes; i++ )
+		{
+			int brushIndex = pBSPData->map_leafbrushes[leaf.firstleafbrush + i];
+			if ( visitedBrushes[brushIndex] == 0 )
+			{
+				visitedBrushes[brushIndex] = 1;
+				keepBrushes.AddToTail( (uint32)brushIndex );
+			}
+		}
+	}
+	else
+	{
+		cnode_t *pnode = &pBSPData->map_nodes[node];
+		GetBrushesInCollideable_r( pBSPData, visitedBrushes, keepBrushes, pnode->children[0] );
+		GetBrushesInCollideable_r( pBSPData, visitedBrushes, keepBrushes, pnode->children[1] );
+	}
+}
+
+void CEngineTrace::GetBrushesInCollideable( ICollideable *pCollideable, CBrushQuery &BrushQuery )
+{
+	BrushQuery.ReleasePrivateData();
+	if ( !pCollideable )
+		return;
+
+	int nModelIndex = pCollideable->GetCollisionModelIndex();
+	cmodel_t *pCModel = CM_InlineModelNumber( nModelIndex - 1 );
+	if ( pCModel == NULL )
+		return;
+
+	CCollisionBSPData *pBSPData = GetCollisionBSPData();
+	CUtlVector<byte> visitedBrushes;
+	visitedBrushes.SetCount( pBSPData->numbrushes );
+	memset( visitedBrushes.Base(), 0, pBSPData->numbrushes );
+
+	BrushQuery.m_Storage.RemoveAll();
+	GetBrushesInCollideable_r( pBSPData, visitedBrushes, BrushQuery.m_Storage, pCModel->headnode );
+
+	int iMaxBrushSides = 0;
+	for ( int i = 0; i < BrushQuery.m_Storage.Count(); ++i )
+	{
+		cbrush_t *pBrush = &pBSPData->map_brushes[BrushQuery.m_Storage[i]];
+		int iSideCount = pBrush->IsBox() ? 6 : pBrush->numsides;
+		if ( iSideCount > iMaxBrushSides )
+			iMaxBrushSides = iSideCount;
+	}
+
+	BrushQuery.SetFromStorage( iMaxBrushSides );
+}
+
+int CEngineTrace::GetMeshesFromDisplacementsInAABB( const Vector& vMins, const Vector& vMaxs, virtualmeshlist_t *pOutputMeshes, int iMaxOutputMeshes )
+{
+	if ( !pOutputMeshes || iMaxOutputMeshes <= 0 )
+		return 0;
+
+	int iMeshesWritten = 0;
 	CCollisionBSPData *pBSPData = GetCollisionBSPData();
 
-	Vector ptBBoxExtents[8]; //for fast plane checking
-	for( int i = 0; i != 8; ++i )
+	int *pLeafList = (int *)stackalloc( pBSPData->numleafs * sizeof( int ) );
+	int iLeafCount = CM_BoxLeafnums( vMins, vMaxs, pLeafList, pBSPData->numleafs, NULL );
+
+	TraceInfo_t *pTraceInfo = BeginTrace();
+	TraceCounter_t *pCounters = pTraceInfo->GetDispCounters();
+	int count = pTraceInfo->GetCount();
+
+	for ( int i = 0; i < iLeafCount; ++i )
 	{
-		//set these up to be opposite that of cplane_t's signbits for it's normal
-		ptBBoxExtents[i].x = (i & (1<<0)) ? (vMaxs.x) : (vMins.x);
-		ptBBoxExtents[i].y = (i & (1<<1)) ? (vMaxs.y) : (vMins.y);
-		ptBBoxExtents[i].z = (i & (1<<2)) ? (vMaxs.z) : (vMins.z);
-	}	
+		cleaf_t curLeaf = pBSPData->map_leafs[ pLeafList[i] ];
+		for ( int j = 0; j < curLeaf.dispCount; j++ )
+		{
+			int dispIndex = pBSPData->map_dispList[curLeaf.dispListStart + j];
+			CDispCollTree *pDispTree = &g_pDispCollTrees[dispIndex];
 
-	int *pLeafList = (int *)stackalloc( pBSPData->numleafs * 2 * sizeof( int ) ); // *2 just in case
-	int iNumLeafs = CM_BoxLeafnums( vMins, vMaxs, pLeafList, pBSPData->numleafs * 2, NULL );
+			if ( !pTraceInfo->Visit( pDispTree->m_iCounter, count, pCounters ) )
+				continue;
 
-	CUtlVector<int> counters;
-	counters.SetSize( pBSPData->numbrushes );
-	memset( counters.Base(), 0, pBSPData->numbrushes * sizeof(int) );
-	for( int i = 0; i != iNumLeafs; ++i )
-		GetBrushesInAABB_ParseLeaf( ptBBoxExtents, pBSPData, &pBSPData->map_leafs[pLeafList[i]], pOutput, iContentsMask, counters.Base() );
+			if ( !IsBoxIntersectingBox( vMins, vMaxs, pDispTree->m_mins, pDispTree->m_maxs ) )
+				continue;
+
+			pDispTree->GetVirtualMeshList( &pOutputMeshes[iMeshesWritten] );
+			++iMeshesWritten;
+			if ( iMeshesWritten == iMaxOutputMeshes )
+			{
+				EndTrace( pTraceInfo );
+				return iMeshesWritten;
+			}
+		}
+	}
+
+	EndTrace( pTraceInfo );
+	return iMeshesWritten;
 }
 
 
@@ -717,56 +878,59 @@ CPhysCollide* CEngineTrace::GetCollidableFromDisplacementsInAABB( const Vector& 
 	return pCollide;
 }
 
-bool CEngineTrace::GetBrushInfo( int iBrush, CUtlVector<Vector4D> *pPlanesOut, int *pContentsOut )
+int CEngineTrace::GetBrushInfo( int iBrush, int &ContentsOut, BrushSideInfo_t *pBrushSideInfoOut, int iBrushSideInfoArraySize )
 {
 	CCollisionBSPData *pBSPData = GetCollisionBSPData();
 
-	if( iBrush < 0 || iBrush >= pBSPData->numbrushes )
-		return false;
+	if ( iBrush < 0 || iBrush >= pBSPData->numbrushes )
+		return 0;
 
 	cbrush_t *pBrush = &pBSPData->map_brushes[iBrush];
+	ContentsOut = pBrush->contents;
 
-	if( pPlanesOut )
+	if ( pBrush->IsBox() )
 	{
-		pPlanesOut->RemoveAll();
-		Vector4D p;
-		if ( pBrush->IsBox() )
-		{
-			cboxbrush_t *pBox = &pBSPData->map_boxbrushes[pBrush->GetBox()];
+		if ( !pBrushSideInfoOut || ( iBrushSideInfoArraySize < 6 ) )
+			return -6;
 
-			for ( int i = 0; i < 6; i++ )
-			{
-				p.Init(0,0,0,0);
-				if ( i < 3 )
-				{
-					p[i] = 1.0f;
-					p[3] = pBox->maxs[i];
-				}
-				else
-				{
-					p[i-3] = -1.0f;
-					p[3] = -pBox->mins[i-3];
-				}
-				pPlanesOut->AddToTail( p );
-			}
-		}
-		else
+		cboxbrush_t *pBox = &pBSPData->map_boxbrushes[pBrush->GetBox()];
+		for ( int i = 0; i < 6; i++ )
 		{
-			cbrushside_t *stopside = &pBSPData->map_brushsides[pBrush->firstbrushside];
-			// Note:  Don't do this in the [] since the final one on the last brushside will be past the end of the array end by one index
-			stopside += pBrush->numsides;
-			for( cbrushside_t *side = &pBSPData->map_brushsides[pBrush->firstbrushside]; side != stopside; ++side )
+			V_memset( &pBrushSideInfoOut[i].plane, 0, sizeof( pBrushSideInfoOut[i].plane ) );
+			int maskIndex = i;
+			if ( i < 3 )
 			{
-				Vector4D pVec( side->plane->normal.x, side->plane->normal.y, side->plane->normal.z, side->plane->dist );
-				pPlanesOut->AddToTail( pVec );
+				pBrushSideInfoOut[i].plane.normal[i] = 1.0f;
+				pBrushSideInfoOut[i].plane.dist = pBox->maxs[i];
+				maskIndex += 3;
 			}
+			else
+			{
+				pBrushSideInfoOut[i].plane.normal[i-3] = -1.0f;
+				pBrushSideInfoOut[i].plane.dist = -pBox->mins[i-3];
+			}
+			pBrushSideInfoOut[i].bevel = 0;
+			pBrushSideInfoOut[i].thin = ( pBox->thinMask & ( 1 << maskIndex ) ) ? 1 : 0;
 		}
+		return 6;
 	}
+	else
+	{
+		if ( !pBrushSideInfoOut || ( iBrushSideInfoArraySize < pBrush->numsides ) )
+			return -pBrush->numsides;
 
-	if( pContentsOut )
-		*pContentsOut = pBrush->contents;
-
-	return true;
+		cbrushside_t *stopside = &pBSPData->map_brushsides[pBrush->firstbrushside];
+		// Note: Don't do this in the [] since the final one on the last brushside will be past the end of the array end by one index
+		stopside += pBrush->numsides;
+		for ( cbrushside_t *side = &pBSPData->map_brushsides[pBrush->firstbrushside]; side != stopside; ++side )
+		{
+			pBrushSideInfoOut->plane = *side->plane;
+			pBrushSideInfoOut->bevel = side->bBevel;
+			pBrushSideInfoOut->thin = side->bThin;
+			++pBrushSideInfoOut;
+		}
+		return pBrush->numsides;
+	}
 }
 
 //Tests a point to see if it's outside any playable area
@@ -851,9 +1015,27 @@ bool CEngineTrace::ClipRayToVPhysics( const Ray_t &ray, unsigned int fMask, ICol
 
 	// use the vphysics model for rotated brushes and vphysics simulated objects
 	const model_t *pModel = pEntity->GetCollisionModel();
-
 	if ( !pModel )
+	{
+		IPhysicsObject *pPhysics = pEntity->GetVPhysicsObject();
+		if ( pPhysics )
+		{
+			const CPhysCollide *pSolid = pPhysics->GetCollide();
+			if ( pSolid )
+			{
+				physcollision->TraceBox(
+					ray,
+					fMask,
+					NULL,
+					pSolid,
+					pEntity->GetCollisionOrigin(),
+					pEntity->GetCollisionAngles(),
+					pTrace );
+				return true;
+			}
+		}
 		return false;
+	}
 
 	if ( pStudioHdr )
 	{
@@ -1376,14 +1558,15 @@ void EngineTraceRenderRayCasts()
 //-----------------------------------------------------------------------------
 // Purpose:
 //-----------------------------------------------------------------------------
-void CEngineTrace::SetupLeafAndEntityListRay( const Ray_t &ray, CTraceListData &traceData )
+void CEngineTrace::SetupLeafAndEntityListRay( const Ray_t &ray, ITraceListData *pTraceData )
 {
+	CTraceListData &traceData = *static_cast<CTraceListData *>(pTraceData);
 	if ( !ray.m_IsSwept )
 	{
 		Vector vecMin, vecMax;
 		VectorSubtract( ray.m_Start, ray.m_Extents, vecMin );
 		VectorAdd( ray.m_Start, ray.m_Extents, vecMax );
-		SetupLeafAndEntityListBox( vecMin, vecMax, traceData );
+		SetupLeafAndEntityListBox( vecMin, vecMax, pTraceData );
 		return;
 	}
 
@@ -1399,8 +1582,9 @@ void CEngineTrace::SetupLeafAndEntityListRay( const Ray_t &ray, CTraceListData &
 //-----------------------------------------------------------------------------
 // Purpose: Gives an AABB and returns a leaf and entity list.
 //-----------------------------------------------------------------------------
-void CEngineTrace::SetupLeafAndEntityListBox( const Vector &vecBoxMin, const Vector &vecBoxMax, CTraceListData &traceData )
+void CEngineTrace::SetupLeafAndEntityListBox( const Vector &vecBoxMin, const Vector &vecBoxMax, ITraceListData *pTraceData )
 {
+	CTraceListData &traceData = *static_cast<CTraceListData *>(pTraceData);
 	// Get the leaves that intersect this box.
 	int iTopNode = -1;
 	traceData.LeafCountReset();
@@ -1415,9 +1599,10 @@ void CEngineTrace::SetupLeafAndEntityListBox( const Vector &vecBoxMin, const Vec
 // Purpose:
 // NOTE: the fMask is redundant with the stuff below, what do I want to do???
 //-----------------------------------------------------------------------------
-void CEngineTrace::TraceRayAgainstLeafAndEntityList( const Ray_t &ray, CTraceListData &traceData,
+void CEngineTrace::TraceRayAgainstLeafAndEntityList( const Ray_t &ray, ITraceListData *pTraceData,
 										             unsigned int fMask, ITraceFilter *pTraceFilter, trace_t *pTrace )
 {
+	CTraceListData &traceData = *static_cast<CTraceListData *>(pTraceData);
 	// Setup the trace data.
 	CM_ClearTrace ( pTrace );
 
@@ -1460,11 +1645,22 @@ void CEngineTrace::TraceRayAgainstLeafAndEntityList( const Ray_t &ray, CTraceLis
 
 	// Create a ray that extends only until we hit the world and adjust the trace accordingly
 	Ray_t entityRay = ray;
-	VectorScale( entityRay.m_Delta, pTrace->fraction, entityRay.m_Delta );
-
-	// We know this is safe because if pTrace->fraction == 0, we would have exited above.
-	pTrace->fractionleftsolid /= pTrace->fraction;
- 	pTrace->fraction = 1.0;
+	if ( pTrace->fraction == 0.0f )
+	{
+		entityRay.m_Delta.Init();
+		pTrace->fractionleftsolid = 1.0f;
+		pTrace->fraction = 1.0f;
+	}
+	else
+	{
+		// Explicitly compute end so that this computation happens at the quantization of
+		// the output (endpos).
+		Vector end;
+		VectorMA( entityRay.m_Start, pTrace->fraction, entityRay.m_Delta, end );
+		VectorSubtract( end, entityRay.m_Start, entityRay.m_Delta );
+		pTrace->fractionleftsolid /= pTrace->fraction;
+		pTrace->fraction = 1.0f;
+	}
 
 	// Collide with entities.
 	bool bNoStaticProps = pTraceFilter->GetTraceType() == TRACE_ENTITIES_ONLY;

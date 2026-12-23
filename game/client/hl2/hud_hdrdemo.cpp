@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -60,7 +60,7 @@ DECLARE_HUDELEMENT( CHudHDRDemo );
 //-----------------------------------------------------------------------------
 CHudHDRDemo::CHudHDRDemo( const char *name ) : vgui::Panel( NULL, "HudHDRDemo" ), CHudElement( name )
 {
-	vgui::Panel *pParent = g_pClientMode->GetViewport();
+	vgui::Panel *pParent = GetClientMode()->GetViewport();
 	SetParent( pParent );
 
 	SetPaintBorderEnabled( false );
@@ -171,4 +171,4 @@ void mat_show_ab_hdr_hudelement_changed( IConVar *pConVar, const char *pOldStrin
 		pHudDemo->SetHDRDemoActive( var.GetBool() );
 	}
 }
-ConVar mat_show_ab_hdr_hudelement( "mat_show_ab_hdr_hudelement", "0", FCVAR_CHEAT, "HDR Demo HUD Element toggle.", mat_show_ab_hdr_hudelement_changed );
+ConVar mat_show_ab_hdr_hudelement( "mat_show_ab_hdr_hudelement", "0", FCVAR_NONE, "HDR Demo HUD Element toggle.", mat_show_ab_hdr_hudelement_changed );

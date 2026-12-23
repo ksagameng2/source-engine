@@ -7,6 +7,7 @@
 
 #include "tier2/beamsegdraw.h"
 #include "materialsystem/imaterialvar.h"
+#include "convar.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -24,6 +25,8 @@ void CBeamSegDraw::Start( IMatRenderContext *pRenderContext, int nSegs, IMateria
 
 	m_nSegsDrawn = 0;
 	m_nTotalSegs = nSegs;
+
+	m_pRenderContext->GetWorldSpaceCameraPosition( &m_vecCameraPos );
 
 	if ( pMeshBuilder )
 	{
@@ -73,7 +76,7 @@ inline void CBeamSegDraw::SpecifySeg( const Vector &vecCameraPos, const Vector &
 	{
 		// Specify the points.
 		m_pMeshBuilder->Position3fv( vPoint1.Base() );
-		m_pMeshBuilder->Color4f( VectorExpand( m_Seg.m_vColor ), m_Seg.m_flAlpha );
+		m_pMeshBuilder->Color4ubv( (const unsigned char *) &m_Seg.m_color );
 		m_pMeshBuilder->TexCoord2f( 0, 0, m_Seg.m_flTexCoord );
 		m_pMeshBuilder->TexCoord2f( 1, 0, m_Seg.m_flTexCoord );
 		m_pMeshBuilder->TangentS3fv( vNormal.Base() );
@@ -81,7 +84,7 @@ inline void CBeamSegDraw::SpecifySeg( const Vector &vecCameraPos, const Vector &
 		m_pMeshBuilder->AdvanceVertex();
 		
 		m_pMeshBuilder->Position3fv( vPoint2.Base() );
-		m_pMeshBuilder->Color4f( VectorExpand( m_Seg.m_vColor ), m_Seg.m_flAlpha );
+		m_pMeshBuilder->Color4ubv( (const unsigned char *) &m_Seg.m_color );
 		m_pMeshBuilder->TexCoord2f( 0, 1, m_Seg.m_flTexCoord );
 		m_pMeshBuilder->TexCoord2f( 1, 1, m_Seg.m_flTexCoord );
 		m_pMeshBuilder->TangentS3fv( vNormal.Base() );
@@ -104,7 +107,7 @@ inline void CBeamSegDraw::SpecifySeg( const Vector &vecCameraPos, const Vector &
 	{
 		// Specify the points.
 		m_Mesh.Position3fv( vPoint1.Base() );
-		m_Mesh.Color4f( VectorExpand( m_Seg.m_vColor ), m_Seg.m_flAlpha );
+		m_Mesh.Color4ubv( (const unsigned char *)  &m_Seg.m_color );
 		m_Mesh.TexCoord2f( 0, 0, m_Seg.m_flTexCoord );
 		m_Mesh.TexCoord2f( 1, 0, m_Seg.m_flTexCoord );
 		m_Mesh.TangentS3fv( vNormal.Base() );
@@ -112,7 +115,7 @@ inline void CBeamSegDraw::SpecifySeg( const Vector &vecCameraPos, const Vector &
 		m_Mesh.AdvanceVertex();
 		
 		m_Mesh.Position3fv( vPoint2.Base() );
-		m_Mesh.Color4f( VectorExpand( m_Seg.m_vColor ), m_Seg.m_flAlpha );
+		m_Mesh.Color4ubv( (const unsigned char *)  &m_Seg.m_color );
 		m_Mesh.TexCoord2f( 0, 1, m_Seg.m_flTexCoord );
 		m_Mesh.TexCoord2f( 1, 1, m_Seg.m_flTexCoord );
 		m_Mesh.TangentS3fv( vNormal.Base() );
@@ -123,15 +126,12 @@ inline void CBeamSegDraw::SpecifySeg( const Vector &vecCameraPos, const Vector &
 
 void CBeamSegDraw::NextSeg( BeamSeg_t *pSeg )
 {
-	Vector vecCameraPos;
-	m_pRenderContext->GetWorldSpaceCameraPosition( &vecCameraPos );
-
  	if ( m_nSegsDrawn > 0 )
 	{
 		// Get a vector that is perpendicular to us and perpendicular to the beam.
 		// This is used to fatten the beam.
 		Vector vNormal, vAveNormal;
-		ComputeNormal( vecCameraPos, m_Seg.m_vPos, pSeg->m_vPos, &vNormal );
+		ComputeNormal( m_vecCameraPos, m_Seg.m_vPos, pSeg->m_vPos, &vNormal );
 
 		if ( m_nSegsDrawn > 1 )
 		{
@@ -146,7 +146,7 @@ void CBeamSegDraw::NextSeg( BeamSeg_t *pSeg )
 		}
 
 		m_vNormalLast = vNormal;
-		SpecifySeg( vecCameraPos, vAveNormal );
+		SpecifySeg( m_vecCameraPos, vAveNormal );
 	}
 
 	m_Seg = *pSeg;
@@ -154,9 +154,128 @@ void CBeamSegDraw::NextSeg( BeamSeg_t *pSeg )
 
  	if( m_nSegsDrawn == m_nTotalSegs )
 	{
-		SpecifySeg( vecCameraPos, m_vNormalLast );
+		SpecifySeg( m_vecCameraPos, m_vNormalLast );
 	}
 }
+
+void CBeamSegDraw::LoadSIMDData( FourVectors * RESTRICT pV4StartPos, FourVectors * RESTRICT pV4EndPos, FourVectors * RESTRICT pV4HalfWidth, int nV4SegCount, const BeamSeg_t *  pSegs )
+{
+	const BeamSeg_t *RESTRICT pCurSeg = pSegs;
+	for ( int i = 0; i < nV4SegCount; ++i, pCurSeg+= 4 )
+	{
+		pV4StartPos[i].LoadAndSwizzleAligned( pCurSeg[0].m_vPos, pCurSeg[1].m_vPos, pCurSeg[2].m_vPos, pCurSeg[3].m_vPos );
+		pV4EndPos[i].LoadAndSwizzleAligned( pCurSeg[1].m_vPos, pCurSeg[2].m_vPos, pCurSeg[3].m_vPos, pCurSeg[4].m_vPos );
+		// load and broadcast the halfwidths
+		// if you load from values in memory (rather than computed values in registers),
+		// .Load is faster.
+		pV4HalfWidth[i].Load( pCurSeg[0].m_flWidth , pCurSeg[1].m_flWidth , pCurSeg[2].m_flWidth , pCurSeg[3].m_flWidth  );
+		pV4HalfWidth[i] *= Four_PointFives;
+	}
+}
+
+
+void CBeamSegDraw::ComputeRenderInfo( BeamSegRenderInfo_t * pRenderInfo, const Vector &vecCameraPos, int nSegCount, const BeamSeg_t *pSrcSegs ) RESTRICT
+{
+	int nPaddedSegCount = ( ( nSegCount + 3 ) >> 2 ) << 2;
+
+	// FIXME: Can we figure out a way of avoiding this extra copy?
+	// NOTE: We need an extra one since LoadSIMDData will load off the end
+	BeamSeg_t *pSegs = (BeamSeg_t*)stackalloc( ( nPaddedSegCount + 1 ) * sizeof(BeamSeg_t) );
+	memcpy( pSegs, pSrcSegs, nSegCount * sizeof(BeamSeg_t) );
+	int nEndSegCount = ( nPaddedSegCount - nSegCount + 1 );
+	BeamSeg_t endCap = pSrcSegs[nSegCount-1];
+	endCap.m_vPos += pSrcSegs[nSegCount-1].m_vPos - pSrcSegs[nSegCount-2].m_vPos;
+	for ( int i = 0; i < nEndSegCount; ++i )
+	{
+		memcpy( &pSegs[nSegCount+i], &endCap, sizeof(BeamSeg_t) );
+	}
+
+	FourVectors v4CameraPos;
+	v4CameraPos.LoadAndSwizzle( vecCameraPos );
+
+	int nV4SegCount = nPaddedSegCount >> 2;
+	FourVectors *pV4StartPos = (FourVectors*)stackalloc( nV4SegCount * sizeof(FourVectors) );
+	FourVectors *pV4EndPos = (FourVectors*)stackalloc( nV4SegCount * sizeof(FourVectors) );
+	FourVectors *pV4HalfWidth = (FourVectors*)stackalloc( nV4SegCount * sizeof(FourVectors) );
+	FourVectors *pV4AveNormals = (FourVectors*)stackalloc( ( nV4SegCount + 2 ) * sizeof(FourVectors) );
+	CBeamSegDraw::LoadSIMDData( pV4StartPos, pV4EndPos, pV4HalfWidth, nV4SegCount, pSegs );
+
+	fltx4 v4LMask =		{ 0.25f, 0.25f, 0.25f,  0.0f };
+	fltx4 v4LPrevMask = {  0.0f,  0.0f,  0.0f, 0.25f };
+	fltx4 v4RMask =		{  0.0f, 0.25f, 0.25f, 0.25f };
+	fltx4 v4RNextMask = { 0.25f,  0.0f,  0.0f,  0.0f };
+	fltx4 v4AveFactor = {  0.5f,  0.5f,  0.5f,  0.5f };
+
+	// This is the only ones that need initial data are the first two
+	memset( pV4AveNormals, 0, 2 * sizeof(FourVectors) );
+
+	// Yes, that 1 is correct. We're going to write bogus crap on either end
+	FourVectors eps( FLT_EPSILON );
+	FourVectors *pV4CurAveNormal = &pV4AveNormals[1];
+	for ( int i = 0; i < nV4SegCount; ++i, ++pV4CurAveNormal )
+	{
+		// prefetch
+		PREFETCH360( pRenderInfo + (i << 2), 0 );
+		PREFETCH360( pRenderInfo + (i << 2) + 1, 0 );
+		FourVectors v4TangentY = pV4StartPos[i] - pV4EndPos[i];
+		FourVectors v4CameraToStart = pV4StartPos[i] - v4CameraPos;
+		FourVectors v4Normal = v4TangentY ^ v4CameraToStart;
+		v4Normal += eps;
+		v4Normal = VectorNormalizeFast( v4Normal );
+		FourVectors v4LNormal = RotateLeft( v4Normal );
+		FourVectors v4RNormal = RotateRight( v4Normal );
+		pV4CurAveNormal[0] = Madd( v4Normal, v4AveFactor, pV4CurAveNormal[0] );
+		pV4CurAveNormal[0] = Madd( v4LNormal, v4LMask, pV4CurAveNormal[0] );
+		pV4CurAveNormal[0] = Madd( v4RNormal, v4RMask, pV4CurAveNormal[0] );
+		pV4CurAveNormal[-1] = Madd( v4LNormal, v4LPrevMask, pV4CurAveNormal[-1] );
+		pV4CurAveNormal[1] = Mul( v4RNormal, v4RNextMask );
+	}
+
+	// FIXME: Do I need to fixup the endpoints, to clamp their normals to the unsmoothed value?
+	// Maybe I can get away with not doing that.
+	FourVectors *pV4Normals	= &pV4AveNormals[1];
+	FourVectors *pV4TangentY = (FourVectors*)stackalloc( nV4SegCount * sizeof(FourVectors) );
+	FourVectors *pV4Point1 = (FourVectors*)stackalloc( nV4SegCount * sizeof(FourVectors) );
+	FourVectors *pV4Point2 = (FourVectors*)stackalloc( nV4SegCount * sizeof(FourVectors) );
+	for ( int i = 0; i < nV4SegCount; ++i )
+	{
+		// prefetch
+		// (write top half rows)
+		PREFETCH360( pRenderInfo + (i << 2) + 2, 0 );
+		PREFETCH360( pRenderInfo + (i << 2) + 3, 0 );
+
+		FourVectors v4Normal = VectorNormalizeFast( pV4Normals[i] );
+		FourVectors v4CameraToStart = pV4StartPos[i] - v4CameraPos;
+		FourVectors v4TangentY = v4CameraToStart ^ v4Normal;
+		pV4Normals[i] = v4Normal;
+		v4TangentY += eps;
+		pV4TangentY[i] = VectorNormalizeFast( v4TangentY );
+		FourVectors v4Offset = Mul( v4Normal, pV4HalfWidth[i] );
+		pV4Point1[i] = pV4StartPos[i] + v4Offset;
+		pV4Point2[i] = pV4StartPos[i] - v4Offset;
+	}
+
+	const BeamSeg_t * RESTRICT pSeg = pSrcSegs;
+	// The code below has a few load-hit-stores (due to the
+	// transform to vector for store). For an alternate 
+	// pathway that does the same thing without the LHS,
+	// see changelist 588032. It was more complicated, but
+	// didn't profile to actually be any faster, so it
+	// was taken back out.
+	for ( int i = 0 ; i < nSegCount; ++i, ++pRenderInfo, ++pSeg )
+	{
+		int nIndex = ( i >> 2 );
+		int j = ( i & 0x3 );
+		pRenderInfo->m_vecCenter = pV4StartPos[nIndex].Vec( j ); 
+		pRenderInfo->m_vecPoint1 = pV4Point1[nIndex].Vec( j );
+		pRenderInfo->m_vecPoint2 = pV4Point2[nIndex].Vec( j );
+		pRenderInfo->m_vecTangentS = pV4Normals[nIndex].Vec( j );
+		pRenderInfo->m_vecTangentT = pV4TangentY[nIndex].Vec( j );
+		pRenderInfo->m_flTexCoord = pSeg->m_flTexCoord;
+		pRenderInfo->m_color = pSeg->m_color;
+	}
+}
+
 
 void CBeamSegDraw::End()
 {
@@ -212,23 +331,14 @@ void CBeamSegDrawArbitrary::SpecifySeg( const Vector &vNormal )
 	VectorAdd( m_Seg.m_vPos, vDelta, vPoint1 );
 	VectorSubtract( m_Seg.m_vPos, vDelta, vPoint2 );
 
-	// Specify the points.
-	Assert( IsFinite(m_Seg.m_vColor.x) && IsFinite(m_Seg.m_vColor.y) && IsFinite(m_Seg.m_vColor.z) && IsFinite(m_Seg.m_flAlpha) );
-	Assert( (m_Seg.m_vColor.x >= 0.0) && (m_Seg.m_vColor.y >= 0.0) && (m_Seg.m_vColor.z >= 0.0) && (m_Seg.m_flAlpha >= 0.0) );
-	Assert( (m_Seg.m_vColor.x <= 1.0) && (m_Seg.m_vColor.y <= 1.0) && (m_Seg.m_vColor.z <= 1.0) && (m_Seg.m_flAlpha <= 1.0) );
-
-	unsigned char r = FastFToC( m_Seg.m_vColor.x );
-	unsigned char g = FastFToC( m_Seg.m_vColor.y );
-	unsigned char b = FastFToC( m_Seg.m_vColor.z );
-	unsigned char a = FastFToC( m_Seg.m_flAlpha );
 	m_Mesh.Position3fv( vPoint1.Base() );
-	m_Mesh.Color4ub( r, g, b, a );
+	m_Mesh.Color4ub( m_Seg.m_color.r, m_Seg.m_color.g, m_Seg.m_color.b, m_Seg.m_color.a );
 	m_Mesh.TexCoord2f( 0, 0, m_Seg.m_flTexCoord );
 	m_Mesh.TexCoord2f( 1, 0, m_Seg.m_flTexCoord );
 	m_Mesh.AdvanceVertex();
 	
 	m_Mesh.Position3fv( vPoint2.Base() );
-	m_Mesh.Color4ub( r, g, b, a );
+	m_Mesh.Color4ub( m_Seg.m_color.r, m_Seg.m_color.g, m_Seg.m_color.b, m_Seg.m_color.a );
 	m_Mesh.TexCoord2f( 0, 1, m_Seg.m_flTexCoord );
 	m_Mesh.TexCoord2f( 1, 1, m_Seg.m_flTexCoord );
 	m_Mesh.AdvanceVertex();

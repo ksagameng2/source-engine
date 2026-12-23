@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose:
 //
@@ -25,18 +25,15 @@ extern ConVar cam_idealdist;
 extern ConVar cam_idealdistright;
 extern ConVar cam_idealdistup;
 
-void CAM_ToThirdPerson(void);
-void CAM_ToFirstPerson(void);
-
 void ToggleThirdPerson( bool bValue )
 {
 	if ( bValue == true )
 	{
-		CAM_ToThirdPerson();
+		input->CAM_ToThirdPerson();
 	}
 	else
 	{
-		CAM_ToFirstPerson();
+		input->CAM_ToFirstPerson();
 	}
 }
 
@@ -51,10 +48,15 @@ ConVar cl_thirdperson( "cl_thirdperson", "0", FCVAR_NOT_CONNECTED | FCVAR_USERIN
 
 #endif
 
+CThirdPersonManager::CThirdPersonManager( void )
+{
+}
+
 void CThirdPersonManager::Init( void )
 {
+	m_bUseCameraOffsets = false;
+
 	m_bOverrideThirdPerson = false;
-	m_bForced = false;
 	m_flUpFraction = 0.0f;
 	m_flFraction = 1.0f;
 
@@ -81,7 +83,7 @@ void CThirdPersonManager::Update( void )
 	// If cheats have been disabled, pull us back out of third-person view.
 	if ( sv_cheats && !sv_cheats->GetBool() && GameRules() && GameRules()->AllowThirdPersonCamera() == false )
 	{
-		if ( (bool)input->CAM_IsThirdPerson() == true )
+		if ( input->CAM_IsThirdPerson() )
 		{
 			input->CAM_ToFirstPerson();
 		}
@@ -90,9 +92,9 @@ void CThirdPersonManager::Update( void )
 
 	if ( IsOverridingThirdPerson() == false )
 	{
-		if ( (bool)input->CAM_IsThirdPerson() != ( cl_thirdperson.GetBool() || m_bForced ) && GameRules() && GameRules()->AllowThirdPersonCamera() == true )
+		if ( input->CAM_IsThirdPerson() != cl_thirdperson.GetInt() && GameRules() && GameRules()->AllowThirdPersonCamera() == true )
 		{
-			ToggleThirdPerson( m_bForced || cl_thirdperson.GetBool() );
+			ToggleThirdPerson( cl_thirdperson.GetBool() );
 		}
 	}
 #endif

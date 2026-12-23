@@ -125,6 +125,7 @@ public:
 	virtual int		GetSurfaceIndex( const char *pPropertyName ) const;
 	virtual void	GetPhysicsProperties( int surfaceDataIndex, float *density, float *thickness, float *friction, float *elasticity ) const;
 	virtual void	GetPhysicsParameters( int surfaceDataIndex, surfacephysicsparams_t *pParamsOut ) const;
+	virtual ISaveRestoreOps *GetMaterialIndexDataOps() const { return MaterialIndexDataOps(); }
 	virtual surfacedata_t *GetSurfaceData( int surfaceDataIndex );
 	virtual const char *GetString( unsigned short stringTableIndex ) const;
 	virtual const char *GetPropName( int surfaceDataIndex ) const;
@@ -505,11 +506,31 @@ int CPhysicsSurfaceProps::ParseSurfaceData( const char *pFileName, const char *p
 				// sound names
 				else if ( !strcmpi( key, "stepleft" ) )
 				{
-					prop.data.sounds.stepleft = m_strings.AddString( value );
+					unsigned short idx = m_strings.AddString( value );
+					prop.data.sounds.walkStepLeft = idx;
+					prop.data.sounds.runStepLeft = idx;
 				}
 				else if ( !strcmpi( key, "stepright" ) )
 				{
-					prop.data.sounds.stepright = m_strings.AddString( value );
+					unsigned short idx = m_strings.AddString( value );
+					prop.data.sounds.walkStepRight = idx;
+					prop.data.sounds.runStepRight = idx;
+				}
+				else if ( !strcmpi( key, "walkstepleft" ) )
+				{
+					prop.data.sounds.walkStepLeft = m_strings.AddString( value );
+				}
+				else if ( !strcmpi( key, "walkstepright" ) )
+				{
+					prop.data.sounds.walkStepRight = m_strings.AddString( value );
+				}
+				else if ( !strcmpi( key, "runstepleft" ) )
+				{
+					prop.data.sounds.runStepLeft = m_strings.AddString( value );
+				}
+				else if ( !strcmpi( key, "runstepright" ) )
+				{
+					prop.data.sounds.runStepRight = m_strings.AddString( value );
 				}
 				else if ( !strcmpi( key, "impactsoft" ) )
 				{

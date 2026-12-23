@@ -168,7 +168,7 @@ CStandardSendProxiesV1::CStandardSendProxiesV1()
 CStandardSendProxies::CStandardSendProxies()
 {	
 	m_DataTableToDataTable = SendProxy_DataTableToDataTable;
-	m_SendLocalDataTable = SendProxy_SendLocalDataTable;
+	m_SendLocalDataTable = NULL;
 	m_ppNonModifiedPointerProxies = &s_pNonModifiedPointerProxyHead;
 	
 }
@@ -302,11 +302,7 @@ static void SendProxy_Empty( const SendProp *pProp, const void *pStruct, const v
 //			objectID - 
 //-----------------------------------------------------------------------------
 
-void* SendProxy_SendLocalDataTable( const SendProp *pProp, const void *pStruct, const void *pVarData, CSendProxyRecipients *pRecipients, int objectID )
-{
-	pRecipients->SetOnly( objectID - 1 );
-	return ( void * )pVarData;
-}
+// SendProxy_SendLocalDataTable moved to game/server/player.cpp
 
 
 
@@ -370,7 +366,8 @@ SendProp SendPropFloat(
 	int flags,
 	float fLowValue,		// For floating point, low and high values.
 	float fHighValue,		// High value. If HIGH_DEFAULT, it's (1<<nBits).
-	SendVarProxyFn varProxy
+	SendVarProxyFn varProxy,
+	byte priority
 	)
 {
 	SendProp ret;
@@ -420,7 +417,8 @@ SendProp SendPropVector(
 	int flags,
 	float fLowValue,			// For floating point, low and high values.
 	float fHighValue,			// High value. If HIGH_DEFAULT, it's (1<<nBits).
-	SendVarProxyFn varProxy
+	SendVarProxyFn varProxy,
+	byte priority
 	)
 {
 	SendProp ret;
@@ -456,7 +454,8 @@ SendProp SendPropVectorXY(
 	int flags,
 	float fLowValue,			// For floating point, low and high values.
 	float fHighValue,			// High value. If HIGH_DEFAULT, it's (1<<nBits).
-	SendVarProxyFn varProxy
+	SendVarProxyFn varProxy,
+	byte priority
 	)
 {
 	SendProp ret;
@@ -493,7 +492,8 @@ SendProp SendPropQuaternion(
 	int flags,
 	float fLowValue,			// For floating point, low and high values.
 	float fHighValue,			// High value. If HIGH_DEFAULT, it's (1<<nBits).
-	SendVarProxyFn varProxy
+	SendVarProxyFn varProxy,
+	byte priority
 	)
 {
 	SendProp ret;
@@ -528,7 +528,8 @@ SendProp SendPropAngle(
 	int sizeofVar,
 	int nBits,
 	int flags,
-	SendVarProxyFn varProxy
+	SendVarProxyFn varProxy,
+	byte priority
 	)
 {
 	SendProp ret;
@@ -561,7 +562,8 @@ SendProp SendPropQAngles(
 	int sizeofVar,
 	int nBits,
 	int flags,
-	SendVarProxyFn varProxy
+	SendVarProxyFn varProxy,
+	byte priority
 	)
 {
 	SendProp ret;
@@ -594,7 +596,8 @@ SendProp SendPropInt(
 	int sizeofVar,
 	int nBits,
 	int flags,
-	SendVarProxyFn varProxy
+	SendVarProxyFn varProxy,
+	byte priority
 	)
 {
 	SendProp ret;
@@ -820,6 +823,7 @@ SendProp::SendProp()
 
 	m_fLowValue = 0.0f;
 	m_fHighValue = 0.0f;
+	m_priority = SENDPROP_DEFAULT_PRIORITY;
 	m_pArrayProp = 0;
 	m_ArrayLengthProxy = 0;
 	m_nElements = 1;

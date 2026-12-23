@@ -30,7 +30,7 @@ DECLARE_HUDELEMENT( CReplayReminderPanel );
 //-----------------------------------------------------------------------------
 
 CReplayReminderPanel::CReplayReminderPanel( const char *pElementName )
-:	EditablePanel( g_pClientMode->GetViewport(), "ReplayReminder" ),
+:	EditablePanel( GetClientMode()->GetViewport(), "ReplayReminder" ),
 	CHudElement( pElementName )
 {
 	SetScheme( "ClientScheme" );
@@ -83,7 +83,7 @@ void CReplayReminderPanel::Show()
 {
 	m_flShowTime = gpGlobals->curtime;
 	SetVisible( true );
-	g_pClientMode->GetViewportAnimationController()->StartAnimationSequence( GetParent(), "HudReplayReminderIn" );
+	GetClientMode()->GetViewportAnimationController()->StartAnimationSequence( GetParent(), "HudReplayReminderIn" );
 }
 
 //-----------------------------------------------------------------------------

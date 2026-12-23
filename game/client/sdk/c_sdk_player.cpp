@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -82,7 +82,7 @@ public:
 	int GetPlayerEntIndex() const;
 	IRagdoll* GetIRagdoll() const;
 
-	void ImpactTrace( trace_t *pTrace, int iDamageType, const char *pCustomImpactName );
+	void ImpactTrace( trace_t *pTrace, int iDamageType, char *pCustomImpactName );
 
 private:
 
@@ -145,7 +145,7 @@ void C_SDKRagdoll::Interp_Copy( C_BaseAnimatingOverlay *pSourceEntity )
 	}
 }
 
-void C_SDKRagdoll::ImpactTrace( trace_t *pTrace, int iDamageType, const char *pCustomImpactName )
+void C_SDKRagdoll::ImpactTrace( trace_t *pTrace, int iDamageType, char *pCustomImpactName )
 {
 	IPhysicsObject *pPhysicsObject = VPhysicsGetObject();
 
@@ -199,7 +199,7 @@ void C_SDKRagdoll::CreateRagdoll()
 			Interp_Copy( pPlayer );
 
 			SetAbsAngles( pPlayer->GetRenderAngles() );
-			GetRotationInterpolator().Reset();
+			GetRotationInterpolator().Reset( gpGlobals->curtime );
 
 			m_flAnimTime = pPlayer->m_flAnimTime;
 			SetSequence( pPlayer->GetSequence() );
@@ -227,6 +227,7 @@ void C_SDKRagdoll::CreateRagdoll()
 
 			Interp_Reset( varMap );
 		}		
+		CopySequenceTransitions(pPlayer);
 	}
 	else
 	{
@@ -244,11 +245,11 @@ void C_SDKRagdoll::CreateRagdoll()
 	SetModelIndex( m_nModelIndex );
 
 	// Make us a ragdoll..
-	m_nRenderFX = kRenderFxRagdoll;
+	m_bClientSideRagdoll = true;
 
-	matrix3x4_t boneDelta0[MAXSTUDIOBONES];
-	matrix3x4_t boneDelta1[MAXSTUDIOBONES];
-	matrix3x4_t currentBones[MAXSTUDIOBONES];
+	matrix3x4a_t boneDelta0[MAXSTUDIOBONES];
+	matrix3x4a_t boneDelta1[MAXSTUDIOBONES];
+	matrix3x4a_t currentBones[MAXSTUDIOBONES];
 	const float boneDt = 0.05f;
 
 	if ( pPlayer && !pPlayer->IsDormant() )
@@ -395,7 +396,7 @@ bool C_SDKPlayer::ShouldDraw( void )
 	if( GetTeamNumber() == TEAM_SPECTATOR )
 		return false;
 
-	if( IsLocalPlayer() && IsRagdoll() )
+	if( IsLocalPlayer( this ) && IsRagdoll() )
 		return true;
 
 	return BaseClass::ShouldDraw();

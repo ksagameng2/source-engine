@@ -42,6 +42,8 @@
 	#undef _XBOX
 #endif
 
+#define NO_STEAM
+
 #define __STDC_LIMIT_MACROS
 #include <stdint.h>
 
@@ -154,6 +156,14 @@
 	#define IsConsole() false
 	#define IsX360() false
 	#define IsPS3() false
+	#define IsPlatformX360()		0
+	#define IsPlatformPS3()			0
+	#define IsPlatformPS3_PPU()		0
+	#define IsPlatformPS3_SPU()		0
+	#define IsPlatformWindowsPC()	0
+	#define IsPlatformWindowsPC64()	0
+	#define IsPlatformWindowsPC32()	0
+	#define IsPlatformPosix()		1
 	#if defined( LINUX )
 		#define IsLinux() true
 	#else
@@ -162,8 +172,21 @@
 	
 	#if defined( OSX )
 		#define IsOSX() true
+		#if defined( DX_TO_GL_ABSTRACTION )
+			#define IsOSXOpenGL() 1
+		#else
+			#define IsOSXOpenGL() 0
+		#endif
+	#elif defined( IOS )
+		#define IsOSX() false
+		#if defined( DX_TO_GL_ABSTRACTION )
+			#define IsOSXOpenGL() 1
+		#else
+			#define IsOSXOpenGL() 0
+		#endif
 	#else
 		#define IsOSX() false
+		#define IsOSXOpenGL() 0
 	#endif
 
 	#ifdef PLATFORM_BSD
@@ -273,18 +296,17 @@ typedef signed char int8;
 
 #ifdef _ANDROID
 	#define IsAndroid() true
-	#define IsMobile() true
 #else
 	#define IsAndroid()	false
 #endif
 
 #if _IOS
 	#define IsIOS() true
-	#define IsMobile() true
 #else
 	#define IsIOS() false
-	#define IsMobile() false
 #endif
+
+inline bool IsMobile() { return IsAndroid() || IsIOS(); };
 // From steam/steamtypes.h
 // RTime32
 // We use this 32 bit time representing real world time.
@@ -1086,6 +1108,24 @@ inline T QWordSwapC( T dw )
 #define	VALVE_BIG_ENDIAN 1
 #endif
 
+// Platform-specific file extension used when cooking content.
+#if defined( _X360 )
+#define PLATFORM_EXT ".360"
+#elif defined( _PS3 ) || defined( PLATFORM_PS3 )
+#define PLATFORM_EXT ".ps3"
+#else
+#define PLATFORM_EXT ""
+#endif
+
+// Some Source branches (including Portal 2) spell the endianness macros PLAT_*.
+// Provide them here so headers from those branches keep working everywhere.
+#if defined( VALVE_LITTLE_ENDIAN ) && !defined( PLAT_LITTLE_ENDIAN )
+#define PLAT_LITTLE_ENDIAN 1
+#endif
+#if defined( VALVE_BIG_ENDIAN ) && !defined( PLAT_BIG_ENDIAN )
+#define PLAT_BIG_ENDIAN 1
+#endif
+
 // If a swapped float passes through the fpu, the bytes may get changed.
 // Prevent this by swapping floats as DWORDs.
 #define SafeSwapFloat( pOut, pIn )	(*((uint*)pOut) = DWordSwap( *((uint*)pIn) ))
@@ -1236,6 +1276,16 @@ PLATFORM_INTERFACE void				Plat_SetExitProcessWithErrorCB( ExitProcessWithErrorC
 PLATFORM_INTERFACE struct tm *		Plat_gmtime( const time_t *timep, struct tm *result );
 PLATFORM_INTERFACE time_t			Plat_timegm( struct tm *timeptr );
 PLATFORM_INTERFACE struct tm *		Plat_localtime( const time_t *timep, struct tm *result );
+
+// Get the local calendar time.
+// Same as time() followed by localtime(), but non-crash-prone and threadsafe.
+PLATFORM_INTERFACE void				Plat_GetLocalTime( struct tm *pNow );
+
+// Convert a time_t (specified in nTime - seconds since Jan 1, 1970 UTC) to a local calendar time in a threadsafe and non-crash-prone way.
+PLATFORM_INTERFACE void				Plat_ConvertToLocalTime( uint64 nTime, struct tm *pNow );
+
+// Get a time string (same as asctime, but threadsafe).
+PLATFORM_INTERFACE void				Plat_GetTimeString( struct tm *pTime, char *pOut, int nMaxBytes );
 
 #if defined( _WIN32 ) && defined( _MSC_VER ) && ( _MSC_VER >= 1400 )
 	extern "C" unsigned __int64 __rdtsc();
@@ -1776,5 +1826,150 @@ extern "C" int V_tier0_stricmp(const char *s1, const char *s2 );
 #define strcmpi(s1,s2) V_tier0_stricmp( s1, s2 )
 #endif
 
+//-----------------------------------------------------------------------------
+// Various compiler-specific keywords
+//-----------------------------------------------------------------------------
+#ifdef COMPILER_MSVC
+
+	#ifdef FORCEINLINE
+		#undef FORCEINLINE
+	#endif
+	#define STDCALL					__stdcall
+	#ifndef FASTCALL
+		#define  FASTCALL			__fastcall
+	#endif
+	#define FORCEINLINE				__forceinline
+	#define FORCEINLINE_TEMPLATE	__forceinline
+	#define NULLTERMINATED			__nullterminated
+
+	// This can be used to ensure the size of pointers to members when declaring
+	// a pointer type for a class that has only been forward declared
+	#define SINGLE_INHERITANCE		__single_inheritance
+	#define MULTIPLE_INHERITANCE	__multiple_inheritance
+	#define EXPLICIT				explicit
+	#define NO_VTABLE				__declspec( novtable )
+
+	// gcc doesn't allow storage specifiers on explicit template instatiation, but visual studio needs them to avoid link errors.
+	#define TEMPLATE_STATIC			static
+
+	// Used for dll exporting and importing
+	#define DLL_EXPORT				extern "C" __declspec( dllexport )
+	#define DLL_IMPORT				extern "C" __declspec( dllimport )
+
+	// Can't use extern "C" when DLL exporting a class
+	#define DLL_CLASS_EXPORT		__declspec( dllexport )
+	#define DLL_CLASS_IMPORT		__declspec( dllimport )
+
+	// Can't use extern "C" when DLL exporting a global
+	#define DLL_GLOBAL_EXPORT		extern __declspec( dllexport )
+	#define DLL_GLOBAL_IMPORT		extern __declspec( dllimport )
+
+	// Pass hints to the compiler to prevent it from generating unnessecary / stupid code
+	// in certain situations.  Several compilers other than MSVC also have an equivilent
+	// construct.
+	//
+	// Essentially the 'Hint' is that the condition specified is assumed to be true at
+	// that point in the compilation.  If '0' is passed, then the compiler assumes that
+	// any subsequent code in the same 'basic block' is unreachable, and thus usually
+	// removed.
+	#define HINT(THE_HINT)			__assume((THE_HINT))
+
+	// decls for aligning data
+	#define DECL_ALIGN(x)			__declspec( align( x ) )
+
+	// GCC had a few areas where it didn't construct objects in the same order 
+	// that Windows does. So when CVProfile::CVProfile() would access g_pMemAlloc,
+	// it would crash because the allocator wasn't initalized yet.
+	#define CONSTRUCT_EARLY
+
+	#define SELECTANY				__declspec(selectany)
+
+	#define RESTRICT				__restrict
+	#define RESTRICT_FUNC			__declspec(restrict)
+	#define FMTFUNCTION( a, b )
+	#define NOINLINE
+
+#if !defined( NO_THREAD_LOCAL )
+	#define DECL_THREAD_LOCAL		__declspec(thread)
+#endif 
+
+	#define DISABLE_VC_WARNING( x ) __pragma(warning(disable:4310) )
+	#define DEFAULT_VC_WARNING( x ) __pragma(warning(default:4310) )
+
+
+#elif defined ( COMPILER_GCC ) || defined( COMPILER_SNC )
+
+	#if defined( COMPILER_SNC )
+		#define  STDCALL
+		#define  __stdcall
+	#elif (CROSS_PLATFORM_VERSION >= 1) && !defined( PLATFORM_64BITS ) && !defined( COMPILER_PS3 )
+		#define  STDCALL			__attribute__ ((__stdcall__))
+	#else
+		#define  STDCALL
+	#endif
+
+	#define  FASTCALL
+	#ifdef _LINUX_DEBUGGABLE
+		#define  FORCEINLINE
+	#else
+		#ifdef _PS3
+			// [IESTYN 7/29/2010] As of SDK 3.4.0, this causes bad code generation in NET_Tick::ReadFromBuffer in netmessages.cpp,
+			//                    which caused (seeming) random network packet corruption. It probably causes other bugs too.
+			#define  FORCEINLINE inline /* __attribute__ ((always_inline)) */
+		#else
+			#define  FORCEINLINE inline __attribute__ ((always_inline))
+		#endif
+	#endif
+
+	// GCC 3.4.1 has a bug in supporting forced inline of templated functions
+	// this macro lets us not force inlining in that case
+	#define FORCEINLINE_TEMPLATE	inline
+	#define SINGLE_INHERITANCE
+	#define MULTIPLE_INHERITANCE
+	#define EXPLICIT
+	#define NO_VTABLE
+
+	#define NULLTERMINATED			
+
+#if defined( COMPILER_SNC )
+	#define TEMPLATE_STATIC static
+#else
+	#define TEMPLATE_STATIC
+#endif
+
+	// Used for dll exporting and importing
+	#ifdef COMPILER_SNC
+		#define DLL_DECLARATION_DEFAULT_VISIBILITY 
+	#else
+		#define DLL_DECLARATION_DEFAULT_VISIBILITY __attribute__ ((visibility("default")))
+	#endif
+	#define DLL_EXPORT				extern "C" DLL_DECLARATION_DEFAULT_VISIBILITY 
+
+	// Can't use extern "C" when DLL exporting a class
+#ifndef _PS3
+	#define  __stdcall			__attribute__ ((__stdcall__))
+#endif
+	#define DLL_CLASS_IMPORT
+
+	// Can't use extern "C" when DLL exporting a global
+	#define DLL_GLOBAL_IMPORT		extern
+
+	#define CONSTRUCT_EARLY			__attribute__((init_priority(101)))
+	#define SELECTANY				__attribute__((weak))
+	#define NOINLINE				__attribute__ ((noinline))
+
+#if !defined( NO_THREAD_LOCAL )
+	#define DECL_THREAD_LOCAL		__thread
+#endif
+
+	#define DISABLE_VC_WARNING( x )
+	#define DEFAULT_VC_WARNING( x )
+
+#else
+
+	#define DECL_ALIGN(x)			/* */
+	#define SELECTANY				static
+
+#endif
 
 #endif /* PLATFORM_H */

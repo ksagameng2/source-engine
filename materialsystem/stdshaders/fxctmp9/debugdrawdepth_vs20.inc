@@ -1,8 +1,11 @@
+// ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
 #include "shaderlib/cshader.h"
 class debugdrawdepth_vs20_Static_Index
 {
 public:
-	debugdrawdepth_vs20_Static_Index( )
+	// CONSTRUCTOR
+	debugdrawdepth_vs20_Static_Index( IShaderShadow *pShaderShadow, IMaterialVar **params )
 	{
 	}
 	int GetIndex()
@@ -33,6 +36,7 @@ public:
 	}
 	void SetCOMPRESSED_VERTS( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nCOMPRESSED_VERTS = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bCOMPRESSED_VERTS = true;
@@ -54,13 +58,15 @@ public:
 	}
 	void SetSKINNING( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nSKINNING = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bSKINNING = true;
 #endif
 	}
 public:
-	debugdrawdepth_vs20_Dynamic_Index()
+	// CONSTRUCTOR
+	debugdrawdepth_vs20_Dynamic_Index( IShaderDynamicAPI *pShaderAPI )
 	{
 #ifdef _DEBUG
 		m_bCOMPRESSED_VERTS = false;
@@ -83,3 +89,24 @@ public:
 	}
 };
 #define shaderDynamicTest_debugdrawdepth_vs20 vsh_forgot_to_set_dynamic_COMPRESSED_VERTS + vsh_forgot_to_set_dynamic_SKINNING + 0
+
+static const ShaderComboInformation_t s_DynamicComboArray_debugdrawdepth_vs20[2] = 
+{
+	{ "COMPRESSED_VERTS", 0, 1 },
+	{ "SKINNING", 0, 1 },
+};
+static const ShaderComboSemantics_t debugdrawdepth_vs20_combos =
+{
+	"debugdrawdepth_vs20", s_DynamicComboArray_debugdrawdepth_vs20, 2, NULL, 0 
+};
+
+class ConstructMe_debugdrawdepth_vs20
+{
+public:
+	ConstructMe_debugdrawdepth_vs20()
+	{
+		GetShaderDLL()->AddShaderComboInformation( &debugdrawdepth_vs20_combos );
+	}
+};
+
+static ConstructMe_debugdrawdepth_vs20 s_ConstructMe_debugdrawdepth_vs20;

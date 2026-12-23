@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: The downtrodden citizens of City 17.
 //
@@ -32,7 +32,7 @@
 #include "ai_interactions.h"
 #include "ai_looktarget.h"
 #include "sceneentity.h"
-#include "tier0/icommandline.h"
+#include "tier0/ICommandLine.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -456,11 +456,6 @@ void CNPC_Citizen::PrecacheAllOfType( CitizenType_t type )
 void CNPC_Citizen::Spawn()
 {
 	BaseClass::Spawn();
-
-#ifdef _XBOX
-	// Always fade the corpse
-	AddSpawnFlags( SF_NPC_FADE_CORPSE );
-#endif // _XBOX
 
 	if ( ShouldAutosquad() )
 	{
@@ -1859,7 +1854,9 @@ Activity CNPC_Citizen::NPC_TranslateActivity( Activity activity )
 //------------------------------------------------------------------------------
 void CNPC_Citizen::HandleAnimEvent( animevent_t *pEvent )
 {
-	if ( pEvent->event == AE_CITIZEN_GET_PACKAGE )
+	int nEvent = pEvent->Event();
+
+	if ( nEvent == AE_CITIZEN_GET_PACKAGE )
 	{
 		// Give the citizen a package
 		CBaseCombatWeapon *pWeapon = Weapon_Create( "weapon_citizenpackage" );
@@ -1874,7 +1871,7 @@ void CNPC_Citizen::HandleAnimEvent( animevent_t *pEvent )
 		}
 		return;
 	}
-	else if ( pEvent->event == AE_CITIZEN_HEAL )
+	else if ( nEvent == AE_CITIZEN_HEAL )
 	{
 		// Heal my target (if within range)
 #if HL2_EPISODIC
@@ -1898,7 +1895,7 @@ void CNPC_Citizen::HandleAnimEvent( animevent_t *pEvent )
 		return;
 	}
 
-	switch( pEvent->event )
+	switch( nEvent )
 	{
 	case NPC_EVENT_LEFTFOOT:
 		{
@@ -2184,7 +2181,7 @@ bool CNPC_Citizen::ShouldLookForBetterWeapon()
 			return false;
 		}
 
-#ifdef DBGFLAG_ASSERT
+#ifdef DEBUG
 		// Cached off to make sure you change this if you ask the code to defer.
 		float flOldWeaponSearchTime = m_flNextWeaponSearchTime;
 #endif
@@ -2902,7 +2899,7 @@ void CNPC_Citizen::UpdatePlayerSquad()
 				if ( bShouldAdd )
 				{
 					// @TODO (toml 05-25-04): probably everyone in a squad should be a candidate if one of them sees the player
-					AI_Waypoint_t *pPathToPlayer = pCitizen->GetPathfinder()->BuildRoute( pCitizen->GetAbsOrigin(), vPlayerPos, pPlayer, 5*12, NAV_NONE, true );
+					AI_Waypoint_t *pPathToPlayer = pCitizen->GetPathfinder()->BuildRoute( pCitizen->GetAbsOrigin(), vPlayerPos, pPlayer, 5*12, NAV_NONE, bits_BUILD_GET_CLOSE );
 					GetPathfinder()->UnlockRouteNodes( pPathToPlayer );
 
 					if ( !pPathToPlayer )
@@ -3489,7 +3486,7 @@ bool CNPC_Citizen::ShouldHealTarget( CBaseEntity *pTarget, bool bActiveUse )
 			else
 			{
 				// Does the player need the ammo we can give him?
-				int iMax = GetAmmoDef()->MaxCarry(iAmmoType);
+				int iMax = GetAmmoDef()->MaxCarry(iAmmoType,this);
 				int iCount = ((CBasePlayer*)pTarget)->GetAmmoCount(iAmmoType);
 				if ( !iCount || ((iMax - iCount) >= m_iAmmoAmount) )
 				{

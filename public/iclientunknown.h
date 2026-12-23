@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -21,6 +21,8 @@ class IClientRenderable;
 class ICollideable;
 class IClientEntity;
 class IClientThinkable;
+class IClientModelRenderable;
+class IClientAlphaProperty;
 
 
 
@@ -35,6 +37,7 @@ public:
 	virtual IClientEntity*		GetIClientEntity() = 0;
 	virtual C_BaseEntity*		GetBaseEntity() = 0;
 	virtual IClientThinkable*	GetClientThinkable() = 0;
+	virtual IClientAlphaProperty*	GetClientAlphaProperty() { return NULL; }
 };
 
 

@@ -631,7 +631,7 @@ static bool SaveTextureImage( char const *szTextureName )
 	V_FileBase( szTextureName, baseName, ARRAYSIZE( baseName ) );
 	Q_snprintf( fileName, ARRAYSIZE( fileName ), "//MOD/tex_%s.tga", baseName );
 
-	bRet = pMatTexture->SaveToFile( fileName );
+// 	bRet = pMatTexture->SaveToFile( fileName );
 
 	Msg( "SaveTextureImage( '%s' ): %s\n", fileName, bRet ? "succeeded" : "failed" );
 	return bRet;
@@ -1443,7 +1443,7 @@ void CRenderTextureEditor::OnCommand( const char *command )
 			bufCommand.Printf( "\"\n" );
 			bufCommand.PutChar( 0 );
 
-			Cbuf_AddText( ( char const * ) bufCommand.Base() );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), ( char const * ) bufCommand.Base() );
 			bufCommand.Clear();
 			Cbuf_Execute();
 		}
@@ -2969,21 +2969,21 @@ void CTextureListPanel::OnCommand( const char *command )
 
 	if ( !Q_stricmp( command, "ReloadAllMaterials" ) )
 	{
-		Cbuf_AddText( "mat_reloadallmaterials" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "mat_reloadallmaterials" );
 		Cbuf_Execute();
 		return;
 	}
 
 	if ( !Q_stricmp( command, "CommitChanges" ) )
 	{
-		Cbuf_AddText( "mat_texture_list_txlod_sync save" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "mat_texture_list_txlod_sync save" );
 		Cbuf_Execute();
 		return;
 	}
 
 	if ( !Q_stricmp( command, "DiscardChanges" ) )
 	{
-		Cbuf_AddText( "mat_texture_list_txlod_sync reset" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "mat_texture_list_txlod_sync reset" );
 		Cbuf_Execute();
 		return;
 	}

@@ -49,6 +49,7 @@ static ConVar	sv_allowdownload ("sv_allowdownload", "1", 0, "Allow clients to do
 static ConVar	sv_allowupload ("sv_allowupload", "1", 0, "Allow clients to upload customizations files");
 	   ConVar	sv_sendtables ( "sv_sendtables", "0", FCVAR_DEVELOPMENTONLY, "Force full sendtable sending path." );
 	   
+static ConVar	ss_voice_hearpartner( "ss_voice_hearpartner", "0", 0, "Route voice between splitscreen players on same system." );
 
 extern ConVar sv_maxreplay;
 extern ConVar tv_snapshotrate;
@@ -74,6 +75,8 @@ static const char * s_clcommands[] =
 	"rpt_screenshot",
 	"rpt_download_log",
 #endif
+	"ss_connect",
+	"ss_disconnect",
 	NULL,
 };
 
@@ -162,11 +165,11 @@ bool CGameClient::ProcessMove(CLC_Move *msg)
 
 	m_LastMovementTick = sv.m_nTickCount; 
 
-
-	int totalcmds =msg->m_nBackupCommands + msg->m_nNewCommands;
+	INetChannel *netchan = sv.GetBaseUserForSplitClient( this )->m_NetChannel;
+	int totalcmds = msg->m_nBackupCommands + msg->m_nNewCommands;
 
 	// Decrement drop count by held back packet count
-	int netdrop = m_NetChannel->GetDropNumber();
+	int netdrop = netchan->GetDropNumber();
 
 	bool ignore = !sv.IsActive();
 #ifdef SWDS
@@ -580,8 +583,16 @@ bool CGameClient::IsHearingClient( int index ) const
 
 	if ( index == GetPlayerSlot() )
 		return m_bVoiceLoopback;
-	
+
 	CGameClient *pClient = sv.Client( index );
+
+	// Don't send voice from one splitscreen partner to another on the same box
+	if ( !ss_voice_hearpartner.GetBool() && 
+		IsSplitScreenPartner( pClient ) )
+	{
+		return false;
+	}
+
 	return pClient->m_VoiceStreams.Get( GetPlayerSlot() ) != 0;
 }
 
@@ -1053,11 +1064,13 @@ void CGameClient::WriteViewAngleUpdate()
 
 	Assert( serverGameClients );
 	CPlayerState *pl = serverGameClients->GetPlayerState( edict );
-	Assert( pl );
+	Assert( pl || IsSplitScreenUser() );
+	if ( !pl )
+		return;
 
-	if ( pl && pl->fixangle != FIXANGLE_NONE	 )
+	if ( pl->fixangle != FIXANGLE_NONE )
 	{
-		if ( pl->fixangle == FIXANGLE_RELATIVE		 )
+		if ( pl->fixangle == FIXANGLE_RELATIVE )
 		{
 			SVC_FixAngle fixAngle( true, pl->anglechange );
 			m_NetChannel->SendNetMsg( fixAngle );
@@ -1129,7 +1142,7 @@ bool CGameClient::ExecuteStringCommand( const char *pCommandString )
 
 	if ( IsEngineClientCommand( args ) )
 	{
-		Cmd_ExecuteCommand( args, src_client, m_nClientSlot );
+		Cmd_ExecuteCommand( CBUF_SERVER, args, src_client, m_nClientSlot );
 		return true;
 	}
 	
@@ -1330,6 +1343,14 @@ void CGameClient::FileSent( const char *fileName, unsigned int transferID )
 
 void CGameClient::PacketStart(int incoming_sequence, int outgoing_acknowledged)
 {
+	for ( int i = 1; i < host_state.max_splitscreen_players; ++i )
+	{
+		if ( !m_SplitScreenUsers[ i ] )
+			continue;
+
+		m_SplitScreenUsers[ i ]->PacketStart( incoming_sequence, outgoing_acknowledged );
+	}
+
 	// make sure m_LastMovementTick != sv.tickcount
 	m_LastMovementTick = ( sv.m_nTickCount - 1 );
 

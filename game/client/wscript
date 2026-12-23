@@ -1,12 +1,72 @@
 #! /usr/bin/env python
 # encoding: utf-8
 
-from waflib import Utils
+from waflib import Utils, Task
+from waflib.TaskGen import extension, after_method
 import os
 import vpc_parser
 
 top = '.'
 PROJECT_NAME = 'client'
+
+def _resolve_src_path(bld, node):
+    # If node is already on disk, use it directly
+    p = node.abspath()
+    if os.path.exists(p):
+        return p
+    # If node was declared under build/, map its relative path back to srcnode
+    rel = node.path_from(bld.bldnode)
+    src_node = bld.srcnode.find_node(rel)
+    if src_node:
+        return src_node.abspath()
+    return p
+
+class nut_to_header(Task.Task):
+    color = 'YELLOW'
+
+    def sig_explicit_deps(self):
+        bld = self.generator.bld
+        for x in self.inputs:
+            self.m.update(Utils.h_file(_resolve_src_path(bld, x)))
+
+    def run(self):
+        bld = self.generator.bld
+        src_path = _resolve_src_path(bld, self.inputs[0])
+        dst_node = self.outputs[0]
+        dst_node.parent.mkdir()
+
+        perl = self.env.PERL or 'perl'
+        script_node = bld.srcnode.find_node('devtools/bin/texttoarray.pl')
+        if not script_node:
+            bld.fatal('Could not find devtools/bin/texttoarray.pl')
+
+        array_name = f'g_Script_{self.inputs[0].change_ext("").name}'
+        cmd = [perl, script_node.abspath(), src_path, array_name]
+
+        out_txt = bld.cmd_and_log(cmd)
+        data = out_txt.encode('utf-8') if isinstance(out_txt, str) else out_txt
+        with open(dst_node.abspath(), 'wb') as f:
+            f.write(data)
+        return 0
+
+@extension('.nut')
+def process_nut(self, node):
+    bld = self.bld
+    src_path = _resolve_src_path(bld, node)
+    src_node = bld.root.find_node(src_path) or node
+
+    base_bld_node = src_node.get_bld().change_ext('')
+    out_node = base_bld_node.parent.make_node(f'{base_bld_node.name}_nut.h')
+
+    tsk = self.create_task('nut_to_header', src_node, out_node)
+
+    inc_dir = out_node.parent.abspath()
+    if inc_dir not in Utils.to_list(getattr(self, 'includes', [])):
+        self.includes = Utils.to_list(getattr(self, 'includes', [])) + [inc_dir]
+
+    for c_task in getattr(self, 'compiled_tasks', []):
+        c_task.set_run_after(tsk)
+    return tsk
 
 def options(opt):
 	return
@@ -19,14 +79,15 @@ games = {
 	'portal': ['client_base.vpc', 'client_portal.vpc'],
 	'hl1mp': ['client_base.vpc', 'client_hl1mp.vpc'],
 	'cstrike': ['client_base.vpc', 'client_cstrike.vpc'],
-	'dod': ['client_base.vpc', 'client_dod.vpc']
+	'dod': ['client_base.vpc', 'client_dod.vpc'],
+	'portal2': ['client_base.vpc', 'client_portal2.vpc', 'client_portal_base.vpc']
 }
 
 def configure(conf):
 	game = conf.options.GAMES
 	conf.env.GAMES = game
 
-	conf.env.append_unique('DEFINES', ['DISABLE_STEAM=1'])
+	conf.env.append_unique('DEFINES', ['DISABLE_STEAM=1', 'NO_STEAM=1'])
 
 	if game not in games.keys():
 		conf.fatal("Couldn't find game: ", game)
@@ -37,13 +98,17 @@ def build(bld):
 	includes = [
 		'.',
 		'game_controls',
+		'econ',
 		'../../common',
 		'../../public',
 		'../../public/tier0',
 		'../../public/tier1',
 		'../../vgui2/include',
 		'../../vgui2/controls',
-		'../shared'
+		'../shared',
+		'../shared/econ',
+		'../../thirdparty/protobuf-2.6.1/src',
+		bld.bldnode.make_node('genproto').abspath()
 	]
 
 	libs = [
@@ -61,23 +126,100 @@ def build(bld):
 		'steam_api',
 		'bitmap',
 		'vtf',
+		'bonesetup',
+		'meshutils',
+		'blobulator',
+		'raytrace',
+		'vpklib',
+		'videocfg',
 		'RT',
-		'ZLIB'
+		'ZLIB',
+		'JPEG'
 	]
 
 	install_path = bld.env.PREFIX
 	if bld.env.DEST_OS != 'android' and not bld.env.IOS:
 		install_path += '/'+bld.env.GAMES+'/bin'
 
-	source = [ 'in_touch.cpp' ]
+	source = [ 'in_touch.cpp', 'touch.cpp' ]
 	if bld.env.DEST_OS == 'win32':
 		libs += ['USER32']
+
+	if bld.env.GAMES == 'portal2':
+		econ_files = {
+			'portal2_econ_ui.cpp', 'portal2_playermodelpanel.cpp',
+			'portal2_store_preview_item.cpp', 'portal2_item_selection_panel.cpp',
+			'portal2_item_inventory.cpp', 'portal2_item_schema.cpp', 'portal2_item_system.cpp',
+			'paint_hud_paint_icon.cpp', 'paint_hud_paint_gun_powers_indicator.cpp',
+			'paint_hud_paint_indicator.cpp', 'paint_hud_swap_guns_indicator.cpp',
+		}
+		base_gameui_files = [
+			'portal2/gameui/backgroundmenubutton.cpp',
+			'portal2/gameui/basesavegamedialog.cpp',
+			'portal2/gameui/bitmapimagepanel.cpp',
+			'portal2/gameui/commandcheckbutton.cpp',
+			'portal2/gameui/contentcontroldialog.cpp',
+			'portal2/gameui/createmultiplayergamebotpage.cpp',
+			'portal2/gameui/createmultiplayergamedialog.cpp',
+			'portal2/gameui/createmultiplayergamegameplaypage.cpp',
+			'portal2/gameui/createmultiplayergameserverpage.cpp',
+			'portal2/gameui/customtabexplanationdialog.cpp',
+			'portal2/gameui/cvarnegatecheckbutton.cpp',
+			'portal2/gameui/cvarslider.cpp',
+			'portal2/gameui/cvartextentry.cpp',
+			'portal2/gameui/cvartogglecheckbutton.cpp',
+			'portal2/gameui/gameconsole.cpp',
+			'portal2/gameui/gameconsoledialog.cpp',
+			'portal2/gameui/gameui_interface.cpp',
+			'portal2/gameui/gameui_util.cpp',
+			'portal2/gameui/keytogglecheckbutton.cpp',
+			'portal2/gameui/labeledcommandcombobox.cpp',
+			'portal2/gameui/loadingdialog.cpp',
+			'portal2/gameui/loadingtippanel.cpp',
+			'portal2/gameui/modinfo.cpp',
+			'portal2/gameui/mousemessageforwardingpanel.cpp',
+			'portal2/gameui/multiplayeradvanceddialog.cpp',
+			'portal2/gameui/optionsdialog.cpp',
+			'portal2/gameui/optionssubaudio.cpp',
+			'portal2/gameui/optionssubdifficulty.cpp',
+			'portal2/gameui/optionssubgame.cpp',
+			'portal2/gameui/optionssubkeyboard.cpp',
+			'portal2/gameui/optionssubmouse.cpp',
+			'portal2/gameui/optionssubmultiplayer.cpp',
+			'portal2/gameui/optionssubportal.cpp',
+			'portal2/gameui/optionssubvideo.cpp',
+			'portal2/gameui/optionssubvoice.cpp',
+			'portal2/gameui/panellistpanel.cpp',
+			'portal2/gameui/playerlistdialog.cpp',
+			'portal2/gameui/rungameengine.cpp',
+			'portal2/gameui/scriptobject.cpp',
+			'portal2/gameui/sys_utils.cpp',
+			'portal2/gameui/textentrybox.cpp',
+			'portal2/gameui/urlbutton.cpp',
+			'portal2/gameui/vcontrolslistpanel.cpp',
+			'portal2/gameui/vguisystemmoduleloader.cpp',
+			'../../common/language.cpp',
+		]
+		filtered = [
+			s for s in game['sources']
+			if os.path.basename(s) not in econ_files
+			and os.path.normpath(s) != 'gameui.cpp'
+			and not os.path.normpath(s).startswith('gameui/')
+		]
+		for f in base_gameui_files:
+			if os.path.normpath(f) not in [os.path.normpath(x) for x in filtered]:
+				filtered.append(f)
+		game['sources'] = filtered
 
 	source += game["sources"] + ['../../public/tier0/memoverride.cpp']
 	includes += game["includes"]
 	defines = game["defines"]
 
 	defines.remove('PROTECTED_THINGS_ENABLE')
+	if 'fopen=dont_use_fopen' in defines:
+		defines.remove('fopen=dont_use_fopen')
+	if 'PORTAL2_PUZZLEMAKER' in defines:
+		defines.remove('PORTAL2_PUZZLEMAKER')
 
 	bld.shlib(
 		source   = source,

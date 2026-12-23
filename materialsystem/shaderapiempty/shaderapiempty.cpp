@@ -261,6 +261,10 @@ public:
 
 	virtual void BlendOp( ShaderBlendOp_t blendOp ) {}
 	virtual void BlendOpSeparateAlpha( ShaderBlendOp_t blendOp ) {}
+	virtual void EnableVertexTexture( VertexTextureSampler_t sampler, bool bEnable ) {}
+	virtual float GetLightMapScaleFactor( void ) const { return 1.0f; }
+	virtual void EnableBlendingForceOpaque( bool bEnable ) {}
+	virtual float GetLightMapScaleFactor( void ) const { return 1.0f; }
 
 	bool m_IsTranslucent;
 	bool m_IsAlphaTested;
@@ -613,6 +617,8 @@ public:
 
 	// Cull mode
 	void CullMode( MaterialCullMode_t cullMode );
+	void FlipCullMode( void );
+	virtual void FlipCulling( bool bFlipCulling ) {}
 
 	// Force writes only when z matches. . . useful for stenciling things out
 	// by rendering the desired Z values ahead of time.
@@ -901,6 +907,25 @@ public:
 	virtual void SetPSNearAndFarZ( int pshReg ) { }
 
 	virtual void SetDepthFeatheringPixelShaderConstant( int iConstant, float fDepthBlendScale ) {}
+	virtual void GetWorldSpaceCameraDirection( float* pDir ) const { pDir[0] = 0.0f; pDir[1] = 0.0f; pDir[2] = 1.0f; }
+	virtual void GetCurrentRenderTargetDimensions( int& nWidth, int& nHeight ) const { nWidth = 0; nHeight = 0; }
+	virtual void GetCurrentViewport( int& nX, int& nY, int& nWidth, int& nHeight ) const { nX = nY = nWidth = nHeight = 0; }
+	virtual void SetVSNearAndFarZ( int vshReg ) {}
+	virtual float GetFarZ() { return 1.0f; }
+	virtual bool SinglePassFlashlightModeEnabled( void ) { return false; }
+	virtual void GetFlashlightShaderInfo( bool *pShadowsEnabled, bool *pUberLight ) const { *pShadowsEnabled = false; *pUberLight = false; }
+	virtual TessellationMode_t GetTessellationMode() const { return TESSELLATION_MODE_DISABLED; }
+	virtual float GetSubDHeight() { return 0.0f; }
+	virtual bool IsRenderingPaint() const { return false; }
+	virtual void BindStandardTexture( Sampler_t sampler, TextureBindFlags_t nBindFlags, StandardTextureId_t id ) {}
+	virtual ITexture *GetTextureRenderingParameter( int parm_number ) const { return NULL; }
+	virtual void SetScreenSizeForVPOS( int pshReg = 32 ) {}
+	virtual void GetActualProjectionMatrix( float *pMatrix ) {}
+	virtual float GetFlashlightAmbientOcclusion( ) const { return 1.0f; }
+	virtual void SetTextureFilterMode( Sampler_t sampler, TextureFilterMode_t nMode, bool bHasMips = true ) {}
+	virtual void EnablePredication( bool bZPass, bool bRenderPass ) {}
+	virtual void DisablePredication() {}
+	virtual bool IsStereoActiveThisFrame() const { return false; }
 
 	void SetPixelShaderFogParams( int reg )
 	{
@@ -2285,6 +2310,10 @@ void CShaderAPIEmpty::Bind( IMaterial* pMaterial )
 
 // Cull mode
 void CShaderAPIEmpty::CullMode( MaterialCullMode_t cullMode )
+{
+}
+
+void CShaderAPIEmpty::FlipCullMode( void )
 {
 }
 

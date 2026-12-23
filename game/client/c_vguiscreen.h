@@ -1,9 +1,9 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
 // $NoKeywords: $
-//=============================================================================//
+//===========================================================================//
 
 #ifndef C_VGUISCREEN_H
 #define C_VGUISCREEN_H
@@ -13,7 +13,7 @@
 #endif
 
 
-#include <vgui_controls/EditablePanel.h>
+#include <vgui_controls/editablepanel.h>
 #include "c_baseentity.h"
 #include "panelmetaclassmgr.h"
 
@@ -35,7 +35,6 @@ struct VGuiScreenInitData_t
 #define DECLARE_VGUI_SCREEN_FACTORY( _PanelClass, _nameString )	\
 	DECLARE_PANEL_FACTORY( _PanelClass, VGuiScreenInitData_t, _nameString )
 
-
 //-----------------------------------------------------------------------------
 // Base class for vgui screen panels
 //-----------------------------------------------------------------------------
@@ -44,8 +43,13 @@ class CVGuiScreenPanel : public vgui::EditablePanel
 	DECLARE_CLASS_GAMEROOT( CVGuiScreenPanel, vgui::EditablePanel );
 
 public:
+
+	static CUtlVector< CVGuiScreenPanel* >* ScreenList( void ) { return &ms_ScreenList; }
+
 	CVGuiScreenPanel( vgui::Panel *parent, const char *panelName );
 	CVGuiScreenPanel( vgui::Panel *parent, const char *panelName, vgui::HScheme hScheme );
+	virtual ~CVGuiScreenPanel();
+
 	virtual bool Init( KeyValues* pKeyValues, VGuiScreenInitData_t* pInitData );
 	vgui::Panel *CreateControlByName(const char *controlName);
 	virtual void OnCommand( const char *command );
@@ -55,6 +59,8 @@ protected:
 
 private:
 	EHANDLE	m_hEntity;
+
+	static CUtlVector< CVGuiScreenPanel* > ms_ScreenList;
 };
 
 //-----------------------------------------------------------------------------
@@ -71,12 +77,12 @@ public:
 
 	virtual void PreDataUpdate( DataUpdateType_t updateType );
 	virtual void OnDataChanged( DataUpdateType_t type );
-	virtual int DrawModel( int flags );
+	virtual int DrawModel( int flags, const RenderableInstance_t &instance );
 	virtual bool ShouldDraw( void );
 	virtual void ClientThink( );
 	virtual void GetAimEntOrigin( IClientEntity *pAttachedTo, Vector *pOrigin, QAngle *pAngles );
 	virtual bool IsVisibleToPlayer( C_BasePlayer *pViewingPlayer );
-	virtual bool IsTransparent( void );
+	virtual RenderableTranslucencyType_t ComputeTranslucencyType();
 
 	const char *PanelName() const;
 
@@ -104,13 +110,13 @@ public:
 
 	bool IsAttachedToViewModel() const;
 
-	virtual RenderGroup_t GetRenderGroup();
-
 	bool AcceptsInput() const;
 	void SetAcceptsInput( bool acceptsinput );
 
 	C_BasePlayer *GetPlayerOwner( void );
 	bool IsInputOnlyToOwner( void );
+
+	int GetScreenFlags( void ) const;
 
 private:
 	// Vgui screen management

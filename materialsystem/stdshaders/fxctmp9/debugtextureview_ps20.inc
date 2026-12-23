@@ -1,3 +1,9 @@
+// ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
+// defined $PIXELFOGTYPE && defined $WRITEWATERFOGTODESTALPHA && ( $PIXELFOGTYPE != 1 ) && $WRITEWATERFOGTODESTALPHA
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPTINT && $LIGHTING_PREVIEW && $FASTPATHENVMAPTINT
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPCONTRAST && $LIGHTING_PREVIEW && $FASTPATHENVMAPCONTRAST
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
+// ($FLASHLIGHT || $FLASHLIGHTSHADOWS) && $LIGHTING_PREVIEW
 #include "shaderlib/cshader.h"
 class debugtextureview_ps20_Static_Index
 {
@@ -17,13 +23,15 @@ public:
 	}
 	void SetSHOWALPHA( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nSHOWALPHA = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bSHOWALPHA = true;
 #endif
 	}
 public:
-	debugtextureview_ps20_Static_Index( )
+	// CONSTRUCTOR
+	debugtextureview_ps20_Static_Index( IShaderShadow *pShaderShadow, IMaterialVar **params )
 	{
 #ifdef _DEBUG
 		m_bSHOWALPHA = false;
@@ -60,13 +68,15 @@ public:
 	}
 	void SetISCUBEMAP( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nISCUBEMAP = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bISCUBEMAP = true;
 #endif
 	}
 public:
-	debugtextureview_ps20_Dynamic_Index()
+	// CONSTRUCTOR
+	debugtextureview_ps20_Dynamic_Index( IShaderDynamicAPI *pShaderAPI )
 	{
 #ifdef _DEBUG
 		m_bISCUBEMAP = false;
@@ -85,3 +95,28 @@ public:
 	}
 };
 #define shaderDynamicTest_debugtextureview_ps20 psh_forgot_to_set_dynamic_ISCUBEMAP + 0
+
+static const ShaderComboInformation_t s_DynamicComboArray_DebugTextureView_ps20[1] = 
+{
+	{ "ISCUBEMAP", 0, 1 },
+};
+
+static const ShaderComboInformation_t s_StaticComboArray_DebugTextureView_ps20[1] = 
+{
+	{ "SHOWALPHA", 0, 1 },
+};
+static const ShaderComboSemantics_t DebugTextureView_ps20_combos =
+{
+	"DebugTextureView_ps20", s_DynamicComboArray_DebugTextureView_ps20, 1, s_StaticComboArray_DebugTextureView_ps20, 1 
+};
+
+class ConstructMe_DebugTextureView_ps20
+{
+public:
+	ConstructMe_DebugTextureView_ps20()
+	{
+		GetShaderDLL()->AddShaderComboInformation( &DebugTextureView_ps20_combos );
+	}
+};
+
+static ConstructMe_DebugTextureView_ps20 s_ConstructMe_DebugTextureView_ps20;

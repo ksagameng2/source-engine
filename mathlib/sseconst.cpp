@@ -29,6 +29,10 @@ const fltx4 Four_Epsilons={FLT_EPSILON,FLT_EPSILON,FLT_EPSILON,FLT_EPSILON};
 const fltx4 Four_FLT_MAX={FLT_MAX,FLT_MAX,FLT_MAX,FLT_MAX};
 const fltx4 Four_Negative_FLT_MAX={-FLT_MAX,-FLT_MAX,-FLT_MAX,-FLT_MAX};
 const fltx4 g_SIMD_0123 = { 0., 1., 2., 3. };
+const fltx4 g_SIMD_Identity[4] =
+{
+	{ 1.0f, 0, 0, 0 }, { 0, 1.0f, 0, 0 }, { 0, 0, 1.0f, 0 }, { 0, 0, 0, 1.0f }
+};
 
 const fltx4 g_QuatMultRowSign[4] =
 {
@@ -1162,3 +1166,175 @@ void TransformManyPointsBy(VectorAligned * RESTRICT pVectors, unsigned int numVe
 
 }
 #endif
+
+//-----------------------------------------------------------------------------
+// Closest point on a line for four vectors at a time.
+//-----------------------------------------------------------------------------
+void FourVectors::CalcClosestPointOnLineSIMD( const FourVectors &P, const FourVectors &vLineA, const FourVectors &vLineB, FourVectors &vClosest, fltx4 *outT )
+{
+	FourVectors vDir;
+	fltx4 t = CalcClosestPointToLineTSIMD( P, vLineA, vLineB, vDir );
+	if ( outT )
+	{
+		*outT = t;
+	}
+	vClosest = vDir;
+	vClosest *= t;
+	vClosest += vLineA;
+}
+
+fltx4 FourVectors::CalcClosestPointToLineTSIMD( const FourVectors &P, const FourVectors &vLineA, const FourVectors &vLineB, FourVectors &vDir )
+{
+	Assert( s_bMathlibInitialized );
+	vDir = vLineB;
+	vDir -= vLineA;
+
+	fltx4 div = vDir * vDir;
+	bi32x4 Mask;
+	fltx4 Compare = ReplicateX4( 0.00001f );
+	fltx4 result;
+	Mask = CmpLtSIMD( div, Compare );
+
+	result = DivSIMD( SubSIMD( vDir * P, vDir * vLineA ), div );
+
+	result = MaskedAssign( Mask, Four_Zeros, result );
+	return result;
+}
+
+// This mask is used by Compress4SIMD: it selects every other field.
+const int32 ALIGN16 g_SIMD_EveryOtherMask[4] = { 0, ~0, 0, ~0 };
+
+void FourVectors::RotateManyBy(FourVectors * RESTRICT pVectors, unsigned int numVectors, const matrix3x4_t& rotationMatrix, FourVectors * RESTRICT pOut )
+{
+	Assert(numVectors > 0);
+	if ( numVectors == 0 )
+		return;
+
+	// Splat out each of the entries in the matrix to a fltx4. Do this
+	// in the order that we will need them, to hide latency. I'm
+	// avoiding making an array of them, so that they'll remain in 
+	// registers.
+	fltx4 matSplat00, matSplat01, matSplat02,
+		matSplat10, matSplat11, matSplat12,
+		matSplat20, matSplat21, matSplat22;
+
+	{
+		// Load the matrix into local vectors. Sadly, matrix3x4_ts are 
+		// often unaligned. The w components will be the tranpose row of
+		// the matrix, but we don't really care about that.
+		fltx4 matCol0 = LoadUnalignedSIMD(rotationMatrix[0]);
+		fltx4 matCol1 = LoadUnalignedSIMD(rotationMatrix[1]);
+		fltx4 matCol2 = LoadUnalignedSIMD(rotationMatrix[2]);
+
+		matSplat00 = SplatXSIMD(matCol0);
+		matSplat01 = SplatYSIMD(matCol0);
+		matSplat02 = SplatZSIMD(matCol0);
+
+		matSplat10 = SplatXSIMD(matCol1);
+		matSplat11 = SplatYSIMD(matCol1);
+		matSplat12 = SplatZSIMD(matCol1);
+
+		matSplat20 = SplatXSIMD(matCol2);
+		matSplat21 = SplatYSIMD(matCol2);
+		matSplat22 = SplatZSIMD(matCol2);
+	}
+
+#if  defined(_X360) || defined(_PS3)
+	// Same algorithm as above, but the loop is unrolled to eliminate data hazard latencies
+	// and simplify prefetching. Named variables are deliberately used instead of arrays to
+	// ensure that the variables live on the registers instead of the stack (stack load/store
+	// is a serious penalty on 360).  Nb: for prefetching to be most efficient here, the
+	// loop should be unrolled to 8 FourVectors per iteration; because each FourVectors is 
+	// 48 bytes long, 48 * 8 = 384, its least common multiple with the 128-byte cache line. 
+	// That way you can fetch the next 3 cache lines while you work on these three. 
+	// If you do go this route, be sure to dissassemble and make sure it doesn't spill 
+	// registers to stack as you do this; the cost of that will be excessive. Unroll the loop
+	// a little and just live with the fact that you'll be doing a couple of redundant dbcts
+	// (they don't cost you anything). Be aware that all three cores share L2 and it can only
+	// have eight cache lines fetching at a time.
+	fltx4 outX0, outY0, outZ0; // bank one of outputs
+	fltx4 outX1, outY1, outZ1; // bank two of outputs
+
+
+	// Because of instruction latencies and scheduling, it's actually faster to use adds and muls
+	// rather than madds. (Empirically determined by timing.)
+	const FourVectors * stop = pVectors + numVectors;
+	FourVectors * RESTRICT pVectNext;
+	FourVectors * RESTRICT pOutNext;
+	// prime the pump.
+	if (numVectors & 0x01)
+	{
+		// odd number of vectors to process
+		// prime the 1 group of registers
+		pVectNext = pVectors++;
+		pOutNext = pOut++;
+		outX1 = AddSIMD( AddSIMD( MulSIMD( pVectNext->x, matSplat00 ), MulSIMD( pVectNext->y, matSplat01 ) ), MulSIMD( pVectNext->z, matSplat02 ) );
+		outY1 = AddSIMD( AddSIMD( MulSIMD( pVectNext->x, matSplat10 ), MulSIMD( pVectNext->y, matSplat11 ) ), MulSIMD( pVectNext->z, matSplat12 ) );
+		outZ1 = AddSIMD( AddSIMD( MulSIMD( pVectNext->x, matSplat20 ), MulSIMD( pVectNext->y, matSplat21 ) ), MulSIMD( pVectNext->z, matSplat22 ) );
+	}
+	else
+	{
+		// even number of total vectors to process; 
+		// prime the zero group and jump into the middle of the loop
+		outX0 = AddSIMD( AddSIMD( MulSIMD( pVectors->x, matSplat00 ), MulSIMD( pVectors->y, matSplat01 ) ), MulSIMD( pVectors->z, matSplat02 ) );
+		outY0 = AddSIMD( AddSIMD( MulSIMD( pVectors->x, matSplat10 ), MulSIMD( pVectors->y, matSplat11 ) ), MulSIMD( pVectors->z, matSplat12 ) );
+		outZ0 = AddSIMD( AddSIMD( MulSIMD( pVectors->x, matSplat20 ), MulSIMD( pVectors->y, matSplat21 ) ), MulSIMD( pVectors->z, matSplat22 ) );
+		goto EVEN_CASE;
+	}
+
+	// perform an even number of iterations through this loop.
+	while (pVectors < stop)
+	{
+		outX0 = MaddSIMD( pVectors->z, matSplat02, AddSIMD( MulSIMD( pVectors->x, matSplat00 ), MulSIMD( pVectors->y, matSplat01 ) ) );
+		outY0 = MaddSIMD( pVectors->z, matSplat12, AddSIMD( MulSIMD( pVectors->x, matSplat10 ), MulSIMD( pVectors->y, matSplat11 ) ) );
+		outZ0 = MaddSIMD( pVectors->z, matSplat22, AddSIMD( MulSIMD( pVectors->x, matSplat20 ), MulSIMD( pVectors->y, matSplat21 ) ) );
+
+		pOutNext->x = outX1;
+		pOutNext->y = outY1;
+		pOutNext->z = outZ1;
+
+EVEN_CASE:
+		pVectNext = pVectors+1;
+		pOutNext = pOut+1;
+
+		outX1 = MaddSIMD( pVectNext->z, matSplat02, AddSIMD( MulSIMD( pVectNext->x, matSplat00 ), MulSIMD( pVectNext->y, matSplat01 ) ) );
+		outY1 = MaddSIMD( pVectNext->z, matSplat12, AddSIMD( MulSIMD( pVectNext->x, matSplat10 ), MulSIMD( pVectNext->y, matSplat11 ) ) );
+		outZ1 = MaddSIMD( pVectNext->z, matSplat22, AddSIMD( MulSIMD( pVectNext->x, matSplat20 ), MulSIMD( pVectNext->y, matSplat21 ) ) );
+
+		pOut->x = outX0;
+		pOut->y = outY0;
+		pOut->z = outZ0;
+
+		pVectors += 2;
+		pOut += 2;
+	}
+
+	// flush the last round of output
+	pVectNext->x = outX1;
+	pVectNext->y = outY1;
+	pVectNext->z = outZ1;
+#else
+	// PC does not benefit from the unroll/scheduling above
+	fltx4 outX0, outY0, outZ0; // bank one of outputs
+
+
+	// Because of instruction latencies and scheduling, it's actually faster to use adds and muls
+	// rather than madds. (Empirically determined by timing.)
+	const FourVectors * stop = pVectors + numVectors;
+
+	// perform an even number of iterations through this loop.
+	while (pVectors < stop)
+	{
+		outX0 = MaddSIMD( pVectors->z, matSplat02, AddSIMD( MulSIMD( pVectors->x, matSplat00 ), MulSIMD( pVectors->y, matSplat01 ) ) );
+		outY0 = MaddSIMD( pVectors->z, matSplat12, AddSIMD( MulSIMD( pVectors->x, matSplat10 ), MulSIMD( pVectors->y, matSplat11 ) ) );
+		outZ0 = MaddSIMD( pVectors->z, matSplat22, AddSIMD( MulSIMD( pVectors->x, matSplat20 ), MulSIMD( pVectors->y, matSplat21 ) ) );
+
+		pOut->x = outX0;
+		pOut->y = outY0;
+		pOut->z = outZ0;
+		pVectors++;
+		pOut++;
+	}
+#endif
+}
+

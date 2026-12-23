@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2006, Valve LLC, All rights reserved. ============
 //
 // Purpose: StudioMDL byteswapping functions.
 //
@@ -25,7 +25,7 @@ void	SourceIsNative( bool bActivate );
 void	SetVerbose( bool bVerbose );
 void	SetCollisionInterface( IPhysicsCollision *pPhysicsCollision );
 
-int		ByteswapStudioFile( const char *pFilename, void *pOutBase, const void *pFileBase, int fileSize, studiohdr_t *pHdr, CompressFunc_t pCompressFunc = NULL );
+int		ByteswapStudioFile( const char *pFilename, void *pOutBase, int outBaseSize, const void *pFileBase, int fileSize, studiohdr_t *pHdr, CompressFunc_t pCompressFunc = NULL );
 int		ByteswapPHY( void *pOutBase, const void *pFileBase, int fileSize );
 int		ByteswapANI( studiohdr_t* pHdr, void *pOutBase, const void *pFileBase, int filesize );
 int		ByteswapVVD( void *pOutBase, const void *pFileBase, int fileSize );
@@ -33,6 +33,8 @@ int		ByteswapVTX( void *pOutBase, const void *pFileBase, int fileSize );
 int		ByteswapMDL( void *pOutBase, const void *pFileBase, int fileSize );
 
 #define BYTESWAP_ALIGNMENT_PADDING		4096
+#define ERROR_MISALIGNED_DATA			-1
+#define ERROR_VERSION					-2
 }
 
 #endif // STUDIOBYTESWAP_H

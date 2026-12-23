@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -30,8 +30,32 @@
 #include "SoundEmitterSystem/isoundemittersystembase.h"
 #include "npc_headcrab.h"
 
+#include "ep3/weapon_teleport.h"	// Properly guarded for #ifdef HL2_EP3 inside
+#include "physics_saverestore.h"
+
+#include "ai_networkmanager.h"
+#include "ai_pathfinder.h"
+#include "ai_link.h"
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
+
+
+
+ConVar combine_teleport_goaldist_min( "combine_teleport_goaldist_min", "48" );
+ConVar combine_teleport_goaldist_max( "combine_teleport_goaldist_max", "1536" );
+
+ConVar combine_teleport_hopdist_min( "combine_teleport_hopdist_min", "256" );
+
+ConVar combine_teleport_noreload_dist_max( "combine_teleport_noreload_dist_max", "512" );
+
+ConVar combine_teleport_toss_delay( "combine_teleport_toss_delay", "1.2" );
+ConVar combine_teleport_toss_delay2( "combine_teleport_toss_delay2", "5" );
+
+ConVar combine_teleport_toss_height( "combine_teleport_toss_height", "0.2" );	// Height to length ratio
+
+
+
 
 int g_fCombineQuestion;				// true if an idle grunt asked a question. Cleared when someone answers. YUCK old global from grunt code
 
@@ -105,6 +129,8 @@ enum SquadSlot_T
 {	
 	SQUAD_SLOT_GRENADE1 = LAST_SHARED_SQUADSLOT,
 	SQUAD_SLOT_GRENADE2,
+	SQUAD_SLOT_TELEPORT_FIRST,
+	SQUAD_SLOT_TELEPORT_LAST,
 	SQUAD_SLOT_ATTACK_OCCLUDER,
 	SQUAD_SLOT_OVERWATCH,
 };
@@ -144,10 +170,15 @@ DEFINE_FIELD( m_flNextGrenadeCheck, FIELD_TIME ),
 DEFINE_FIELD( m_flNextLostSoundTime, FIELD_TIME ),
 DEFINE_FIELD( m_flAlertPatrolTime, FIELD_TIME ),
 DEFINE_FIELD( m_flNextAltFireTime, FIELD_TIME ),
+DEFINE_FIELD( m_flNextTeleportGrenadeTime, FIELD_TIME ),
+DEFINE_FIELD( m_flLastTeleportGrenadeTime, FIELD_TIME ),
 DEFINE_FIELD( m_nShots, FIELD_INTEGER ),
 DEFINE_FIELD( m_flShotDelay, FIELD_FLOAT ),
 DEFINE_FIELD( m_flStopMoveShootTime, FIELD_TIME ),
 DEFINE_KEYFIELD( m_iNumGrenades, FIELD_INTEGER, "NumGrenades" ),
+DEFINE_KEYFIELD( m_iTeleportGrenades, FIELD_INTEGER, "TeleportGrenades" ),
+DEFINE_FIELD( m_hTeleportProjectile, FIELD_EHANDLE ),
+DEFINE_FIELD( m_hTeleportProjectileForcedTarget, FIELD_EHANDLE ),
 DEFINE_EMBEDDED( m_Sentences ),
 
 //							m_AssaultBehavior (auto saved by AI)
@@ -168,6 +199,7 @@ DEFINE_INPUTFUNC( FIELD_STRING,	"Assault", InputAssault ),
 DEFINE_INPUTFUNC( FIELD_VOID,	"HitByBugbait",		InputHitByBugbait ),
 
 DEFINE_INPUTFUNC( FIELD_STRING,	"ThrowGrenadeAtTarget",	InputThrowGrenadeAtTarget ),
+DEFINE_INPUTFUNC( FIELD_STRING,	"ThrowTeleportGrenadeAtTarget",	InputThrowTeleportGrenadeAtTarget ),
 
 DEFINE_FIELD( m_iLastAnimEventHandled, FIELD_INTEGER ),
 DEFINE_FIELD( m_fIsElite, FIELD_BOOLEAN ),
@@ -175,6 +207,19 @@ DEFINE_FIELD( m_vecAltFireTarget, FIELD_VECTOR ),
 
 DEFINE_KEYFIELD( m_iTacticalVariant, FIELD_INTEGER, "tacticalvariant" ),
 DEFINE_KEYFIELD( m_iPathfindingVariant, FIELD_INTEGER, "pathfindingvariant" ),
+
+#ifdef HL2_EP3
+
+DEFINE_KEYFIELD( m_advisor_bCooperate, FIELD_BOOLEAN, "AdvisorCooperate" ),
+DEFINE_FIELD( m_advisor_bLevitating, FIELD_BOOLEAN ),
+DEFINE_FIELD( m_advisor_hEnt, FIELD_EHANDLE ),
+
+DEFINE_FIELD( m_shadow_flTeleportDist, FIELD_FLOAT ),
+DEFINE_FIELD( m_shadow_maxSpeed, FIELD_FLOAT ),
+DEFINE_FIELD( m_shadow_maxAngSpeed, FIELD_FLOAT ),
+DEFINE_FIELD( m_shadow_flags, FIELD_INTEGER ),
+
+#endif
 
 END_DATADESC()
 
@@ -238,7 +283,7 @@ void CNPC_Combine::InputStopPatrolling( inputdata_t &inputdata )
 //-----------------------------------------------------------------------------
 void CNPC_Combine::InputAssault( inputdata_t &inputdata )
 {
-	m_AssaultBehavior.SetParameters( AllocPooledString(inputdata.value.String()), CUE_DONT_WAIT, RALLY_POINT_SELECT_DEFAULT );
+	m_AssaultBehavior.SetParameters( AllocPooledString(inputdata.value.String()), CUE_DONT_WAIT, RALLY_POINT_SELECT_CLOSEST );
 }
 
 //-----------------------------------------------------------------------------
@@ -271,6 +316,30 @@ void CNPC_Combine::InputThrowGrenadeAtTarget( inputdata_t &inputdata )
 	m_flNextGrenadeCheck = 0;
 
 	ClearSchedule( "Told to throw grenade via input" );
+}
+
+void CNPC_Combine::InputThrowTeleportGrenadeAtTarget( inputdata_t &inputdata )
+{
+	// Ignore if we're inside a scripted sequence
+	if ( m_NPCState == NPC_STATE_SCRIPT && m_hCine )
+		return;
+
+	CBaseEntity *pEntity = gEntList.FindEntityByName( NULL, inputdata.value.String(), NULL, inputdata.pActivator, inputdata.pCaller );
+	if ( !pEntity )
+	{
+		DevMsg("%s (%s) received InputThrowTeleportGrenadeAtTarget input, but couldn't find target entity '%s'\n", GetClassname(), GetDebugName(), inputdata.value.String() );
+		return;
+	}
+
+	m_hForcedGrenadeTarget = pEntity;
+	m_hTeleportProjectileForcedTarget = pEntity;
+	m_flNextTeleportGrenadeTime = 0;
+	m_flLastTeleportGrenadeTime = 0;
+
+	if ( !m_hTeleportProjectile.Get() )
+	{
+		ClearSchedule( "Told to throw teleport grenade via input" );
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -315,6 +384,9 @@ void CNPC_Combine::Spawn( void )
 	m_flNextGrenadeCheck	= gpGlobals->curtime + 1;
 	m_flNextPainSoundTime	= 0;
 	m_flNextAlertSoundTime	= 0;
+	m_flNextTeleportGrenadeTime = 0;
+	m_flLastTeleportGrenadeTime = 0;
+
 	m_bShouldPatrol			= false;
 
 	//	CapabilitiesAdd( bits_CAP_TURN_HEAD | bits_CAP_MOVE_GROUND | bits_CAP_MOVE_JUMP | bits_CAP_MOVE_CLIMB);
@@ -350,6 +422,10 @@ void CNPC_Combine::Spawn( void )
 	m_flNextAltFireTime = gpGlobals->curtime;
 
 	NPCInit();
+
+#ifdef HL2_EP3
+	Advisor_AllowCooperation( true );
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -378,7 +454,7 @@ void CNPC_Combine::PostNPCInit()
 		// an AR2. 
 		if( !GetActiveWeapon() || !FClassnameIs( GetActiveWeapon(), "weapon_ar2" ) )
 		{
-			// DevWarning("**Combine Elite Soldier MUST be equipped with AR2\n");
+			DevWarning("**Combine Elite Soldier MUST be equipped with AR2\n");
 		}
 	}
 
@@ -730,6 +806,24 @@ void CNPC_Combine::StartTask( const Task_t *pTask )
 
 	switch ( pTask->iTask )
 	{
+	case TASK_WAIT_FOR_TELEPORT:
+		if ( !m_hTeleportProjectileForcedTarget.Get() )
+		{
+			// Starting this task without a pre-fired projectile just fires it away
+			Vector vecStart;
+			if ( CBaseCombatWeapon *pWeapon = GetActiveWeapon() )
+			{
+				vecStart = Weapon_ShootPosition();
+			}
+			else
+			{
+				vecStart = WorldSpaceCenter();
+			}
+			CBaseEntity *pPrj = ShootTeleportProjectileNPC( vecStart, m_vecTossVelocity, this );
+			OnTossedTeleportProjectile( pPrj );
+		}
+		break;
+
 	case TASK_COMBINE_SET_STANDING:
 		{
 			if ( pTask->flTaskData == 1.0f)
@@ -954,6 +1048,9 @@ void CNPC_Combine::StartTask( const Task_t *pTask )
 		}
 		break;
 
+	case TASK_ADVISOR_LEVITATE:
+		break;
+
 	case TASK_FIND_COVER_FROM_ENEMY:
 		{
 			if (GetHintGroup() == NULL_STRING)
@@ -1164,6 +1261,45 @@ void CNPC_Combine::RunTask( const Task_t *pTask )
 		}
 		break;
 
+	case TASK_WAIT_FOR_TELEPORT:
+		// Waiting for teleportation to occur
+		if ( !m_hTeleportProjectile.Get() )
+		{
+			OnTeleportProjectileAction( NULL, true );
+			TaskComplete();
+		}
+		else
+		// Teleport projectile is still flying
+		{
+			// TODO: play out effect
+		}
+		break;
+
+	case TASK_ADVISOR_LEVITATE:
+#ifdef HL2_EP3
+		if ( Advisor_IsLevitating() )
+		{
+			// Keep facing our enemy
+			Vector vecEnemyLKP = GetEnemyLKP();
+			GetMotor()->SetIdealYawToTargetAndUpdate( vecEnemyLKP, AI_KEEP_YAW_SPEED );
+
+			// When facing our enemy keep firing
+			if ( gpGlobals->curtime >= m_flNextAttack )
+			{
+				FullyLoadWeaponClips();
+
+				ResetIdealActivity( ACT_RANGE_ATTACK1 );
+				m_flLastAttackTime = gpGlobals->curtime;
+				m_flNextAttack = gpGlobals->curtime + m_flShotDelay - 0.1;
+			}
+		}
+		else
+#endif
+		{
+			TaskComplete();
+		}
+		break;
+
 	default:
 		{
 			BaseClass::RunTask( pTask );
@@ -1171,6 +1307,43 @@ void CNPC_Combine::RunTask( const Task_t *pTask )
 		}
 	}
 }
+
+void CNPC_Combine::Advisor_OnStartedLevitating()
+{
+	TaskInterrupt();
+}
+
+void CNPC_Combine::Advisor_OnFinishedLevitating()
+{
+	TaskInterrupt();
+}
+
+void CNPC_Combine::VPhysicsUpdate( IPhysicsObject *pPhysics )
+{
+#ifdef HL2_EP3
+	if ( Advisor_IsLevitating() )
+	{
+		// Set our base position
+		Vector wPosition;
+		QAngle wAngles;
+		pPhysics->GetPosition( &wPosition, &wAngles );
+
+		Vector wVelocity;
+		AngularImpulse wAngVelocity;
+		pPhysics->GetVelocity( &wVelocity, &wAngVelocity );
+
+		SetAbsOrigin( wPosition );
+		SetAbsVelocity( wVelocity );
+	}
+#endif
+	BaseClass::VPhysicsUpdate( pPhysics );
+}
+
+void CNPC_Combine::UpdateOnRemove()
+{
+	BaseClass::UpdateOnRemove();
+}
+
 
 //------------------------------------------------------------------------------
 // Purpose : Override to always shoot at eyes (for ducking behind things)
@@ -1701,27 +1874,41 @@ int CNPC_Combine::SelectSchedule( void )
 
 	if ( m_hForcedGrenadeTarget )
 	{
-		if ( m_flNextGrenadeCheck < gpGlobals->curtime )
+		Vector vecTarget = m_hForcedGrenadeTarget->WorldSpaceCenter();
+
+		if ( m_hTeleportProjectileForcedTarget )
 		{
+			if ( CanTossTeleportGrenade( vecTarget ) )
+			{
+				m_hTeleportProjectileForcedTarget = NULL;
+				m_hForcedGrenadeTarget = NULL;
+				return SCHED_COMBINE_FORCED_TELEPORT_GRENADE_THROW;
+			}
+		}
+		else
+		{
+			if ( m_flNextGrenadeCheck < gpGlobals->curtime )
+			{
 			Vector vecTarget = m_hForcedGrenadeTarget->WorldSpaceCenter();
 
-			if ( IsElite() )
-			{
-				if ( FVisible( m_hForcedGrenadeTarget ) )
+				if ( IsElite() )
 				{
-					m_vecAltFireTarget = vecTarget;
-					m_hForcedGrenadeTarget = NULL;
-					return SCHED_COMBINE_AR2_ALTFIRE;
+					if ( FVisible( m_hForcedGrenadeTarget ) )
+					{
+						m_vecAltFireTarget = vecTarget;
+						m_hForcedGrenadeTarget = NULL;
+						return SCHED_COMBINE_AR2_ALTFIRE;
+					}
 				}
-			}
-			else
-			{
-				// If we can, throw a grenade at the target. 
-				// Ignore grenade count / distance / etc
-				if ( CheckCanThrowGrenade( vecTarget ) )
+				else
 				{
-					m_hForcedGrenadeTarget = NULL;
-					return SCHED_COMBINE_FORCED_GRENADE_THROW;
+					// If we can, throw a grenade at the target. 
+					// Ignore grenade count / distance / etc
+					if ( CheckCanThrowGrenade( vecTarget ) )
+					{
+						m_hForcedGrenadeTarget = NULL;
+						return SCHED_COMBINE_FORCED_GRENADE_THROW;
+					}
 				}
 			}
 		}
@@ -1731,6 +1918,19 @@ int CNPC_Combine::SelectSchedule( void )
 		{
 			return SCHED_COMBINE_MOVE_TO_FORCED_GREN_LOS;
 		}
+	}
+
+#ifdef HL2_EP3
+	if ( Advisor_IsLevitating() )
+	{
+		return SCHED_COMBINE_ADVISOR_LEVITATE;
+	}
+#endif
+
+	if ( m_hTeleportProjectile.IsValid() )
+	{
+		// Due to teleportation previous schedule could have been interrupted
+		OnTeleportProjectileAction( NULL, false );
 	}
 
 	if ( m_NPCState != NPC_STATE_SCRIPT)
@@ -2027,7 +2227,7 @@ int CNPC_Combine::SelectScheduleAttack()
 		}
 	}
 
-	if (HasCondition(COND_WEAPON_SIGHT_OCCLUDED))
+	if (HasCondition(COND_WEAPON_SIGHT_OCCLUDED) || HasCondition(COND_ENEMY_OCCLUDED))
 	{
 		// If they are hiding behind something that we can destroy, start shooting at it.
 		CBaseEntity *pBlocker = GetEnemyOccluder();
@@ -2065,6 +2265,9 @@ int CNPC_Combine::TranslateSchedule( int scheduleType )
 				{
 					if ( ShouldChargePlayer() && !IsUnreachable( GetEnemy() ) )
 						return SCHED_COMBINE_CHARGE_PLAYER;
+
+					if ( CanTeleportFromEnemy() )
+						return SCHED_COMBINE_TELEPORT_GRENADE_FROM_ENEMY;
 
 					return SCHED_COMBINE_TAKE_COVER1;
 				}
@@ -2170,6 +2373,9 @@ int CNPC_Combine::TranslateSchedule( int scheduleType )
 				}
 			}
 
+			if ( CanTeleportToLOF() )
+				return SCHED_COMBINE_TELEPORT_GRENADE_LOF;
+
 			return SCHED_COMBINE_ESTABLISH_LINE_OF_FIRE;
 		}
 		break;
@@ -2187,6 +2393,10 @@ int CNPC_Combine::TranslateSchedule( int scheduleType )
 			// No running away in the citadel!
 			if ( ShouldChargePlayer() )
 				return SCHED_RELOAD;
+
+			// If can teleport to cover first, then do it
+			if ( CanTeleportFromEnemy() )
+				return SCHED_COMBINE_TELEPORT_GRENADE_FROM_ENEMY;
 
 			return SCHED_COMBINE_HIDE_AND_RELOAD;
 		}
@@ -2315,14 +2525,16 @@ void CNPC_Combine::HandleAnimEvent( animevent_t *pEvent )
 	Vector vecShootDir;
 	Vector vecShootOrigin;
 	bool handledEvent = false;
+	
+	int nEvent = pEvent->Event();
 
-	if (pEvent->type & AE_TYPE_NEWEVENTSYSTEM)
+	if ( pEvent->type & AE_TYPE_NEWEVENTSYSTEM )
 	{
-		if ( pEvent->event == COMBINE_AE_BEGIN_ALTFIRE )
+		if ( nEvent == COMBINE_AE_BEGIN_ALTFIRE )
 		{
 			if( FClassnameIs( GetActiveWeapon(), "weapon_ar2" ) )
 			{
-				EmitSound( "Weapon_CombineGuard.Special1" );
+			EmitSound( "Weapon_CombineGuard.Special1" );
 			}
 			else if( FClassnameIs( GetActiveWeapon(), "weapon_smg1" ) )
 			{
@@ -2334,14 +2546,15 @@ void CNPC_Combine::HandleAnimEvent( animevent_t *pEvent )
 			}
 			handledEvent = true;
 		}
-		else if ( pEvent->event == COMBINE_AE_ALTFIRE )
+		else if ( nEvent == COMBINE_AE_ALTFIRE )
 		{
 			if( IsElite() )
 			{
 				animevent_t fakeEvent;
 
 				fakeEvent.pSource = this;
-				fakeEvent.event = EVENT_WEAPON_AR2_ALTFIRE;
+				fakeEvent.type = 0;
+				fakeEvent.Event( EVENT_WEAPON_AR2_ALTFIRE );
 				GetActiveWeapon()->Operator_HandleAnimEvent( &fakeEvent, this );
 
 				// Stop other squad members from combine balling for a while.
@@ -2366,7 +2579,7 @@ void CNPC_Combine::HandleAnimEvent( animevent_t *pEvent )
 	}
 	else
 	{
-		switch( pEvent->event )
+		switch( nEvent )
 		{
 		case COMBINE_AE_AIM:	
 			{
@@ -2407,16 +2620,30 @@ void CNPC_Combine::HandleAnimEvent( animevent_t *pEvent )
 					GetVectors( &forward, NULL, &up );
 					vecThrow = forward * 750 + up * 175;
 					Fraggrenade_Create( vecStart, vec3_angle, vecThrow, vecSpin, this, COMBINE_GRENADE_TIMER, true );
+					
+					// wait six seconds before even looking again to see if a grenade can be thrown.
+					m_flNextGrenadeCheck = gpGlobals->curtime + 6;
 				}
 				else
 				{
-					// Use the Velocity that AI gave us.
-					Fraggrenade_Create( vecStart, vec3_angle, m_vecTossVelocity, vecSpin, this, COMBINE_GRENADE_TIMER, true );
-					m_iNumGrenades--;
+					if ( IsCurSchedule( SCHED_COMBINE_TELEPORT_GRENADE_LOF, false ) ||
+						 IsCurSchedule( SCHED_COMBINE_TELEPORT_GRENADE_FROM_ENEMY, false ) ||
+						 IsCurSchedule( SCHED_COMBINE_FORCED_TELEPORT_GRENADE_THROW, false ) )
+					{
+						CBaseEntity *pPrj = ShootTeleportProjectileNPC( vecStart, m_vecTossVelocity, this );
+						OnTossedTeleportProjectile( pPrj );
+					}
+					else
+					{
+						// Use the Velocity that AI gave us.
+						Fraggrenade_Create( vecStart, vec3_angle, m_vecTossVelocity, vecSpin, this, COMBINE_GRENADE_TIMER, true );
+						m_iNumGrenades--;
 				}
-
-				// wait six seconds before even looking again to see if a grenade can be thrown.
-				m_flNextGrenadeCheck = gpGlobals->curtime + 6;
+						
+						// wait six seconds before even looking again to see if a grenade can be thrown.
+						m_flNextGrenadeCheck = gpGlobals->curtime + 6;
+					}
+				}
 			}
 			handledEvent = true;
 			break;
@@ -2492,7 +2719,7 @@ void CNPC_Combine::HandleAnimEvent( animevent_t *pEvent )
 
 	if( handledEvent )
 	{
-		m_iLastAnimEventHandled = pEvent->event;
+		m_iLastAnimEventHandled = nEvent;
 	}
 }
 
@@ -2576,7 +2803,7 @@ void CNPC_Combine::SpeakSentence( int sentenceType )
 //=========================================================
 // PainSound
 //=========================================================
-void CNPC_Combine::PainSound ( const CTakeDamageInfo &damageinfo )
+void CNPC_Combine::PainSound ( void )
 {
 	// NOTE: The response system deals with this at the moment
 	if ( GetFlags() & FL_DISSOLVING )
@@ -2978,6 +3205,405 @@ bool CNPC_Combine::CanGrenadeEnemy( bool bUseFreeKnowledge )
 }
 
 //-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+
+bool CNPC_Combine::ComputeTeleportToss( bool bUseFreeKnowledge, bool bPreferCoverPos,
+									    float flAngMin, float flAngMax, float flAngPreference,
+									    float flDistMin, float flDistMax, float flDistPreference,
+										float flTravelMinDist, float flTravelMaxDist, float flTravelDistPreference )
+{
+	if ( !m_iTeleportGrenades )
+		return false;
+
+	if ( gpGlobals->curtime < m_flNextTeleportGrenadeTime )
+		return false;
+
+	CBaseEntity *pEnemy = GetEnemy();
+	if ( !pEnemy )
+		return false;
+
+	Vector vecEnemyPosition;
+	Vector vecAiPosition = GetAbsOrigin();
+
+	if ( bUseFreeKnowledge )
+	{
+		vecEnemyPosition = GetEnemies()->LastKnownPosition( pEnemy );
+	}
+	else
+	{
+		vecEnemyPosition = GetEnemies()->LastSeenPosition( pEnemy );
+	}
+	
+	Vector vecEnemyEyePosition = vecEnemyPosition + pEnemy->GetViewOffset();
+	Vector vecEnemyToAi = vecAiPosition - vecEnemyPosition;
+	
+	Vector vecEnemyToAiNorm = vecEnemyToAi;
+	vecEnemyToAiNorm.NormalizeInPlace();
+
+	if ( !CAI_NetworkManager::NetworksLoaded() )
+		return false;
+
+	Remember( bits_MEMORY_TASK_EXPENSIVE );
+
+	CAI_Network *pAiNwk = GetNavigator()->GetNetwork();
+
+	int iAiNode = GetPathfinder()->NearestNodeToPoint( vecAiPosition );
+	if ( iAiNode == NO_NODE )
+	{
+		Vector pos = GetAbsOrigin();
+		DevWarning( 2, "ComputeTeleportToss() - has no nearest node (check near %f %f %f)\n", pos.x, pos.y, pos.z);
+		return false;
+	}
+
+	// ------------------------------------------------------------------------------------
+	// We're going to search for a node by expanding to our current node's neighbors
+	// and then their neighbors, until enough good nodes are found,
+	// or all nodes are beyond TravelMaxDist
+	// ------------------------------------------------------------------------------------
+
+	AI_NearNode_t *pBuffer = (AI_NearNode_t *)stackalloc( sizeof(AI_NearNode_t) * pAiNwk->NumNodes() );
+	CNodeList list( pBuffer, pAiNwk->NumNodes() );
+	CVarBitVec wasVisited( pAiNwk->NumNodes() );	// Nodes visited
+
+	const int nMaxCollectedNodes = 10;
+	CUtlVectorFixed< CAI_Node *, nMaxCollectedNodes > arrCollectedNodes;
+	CUtlVectorFixed< bool, nMaxCollectedNodes > arrCollectedNodes_bCover;
+	CUtlVectorFixed< float, nMaxCollectedNodes > arrCollectedNodes_flAngle;
+	CUtlVectorFixed< float, nMaxCollectedNodes > arrCollectedNodes_flTravelDistSq;
+	CUtlVectorFixed< float, nMaxCollectedNodes > arrCollectedNodes_flGoalDistSq;
+	CUtlVectorFixed< int, nMaxCollectedNodes > arrCollectedNodes_nZone;
+	CUtlVectorFixed< Vector, nMaxCollectedNodes > arrCollectedNodes_vecToss;
+
+	const int nSubdivAngle = 4;
+	const int nSubdivGoalDist = 4;
+	CVarBitVec wasZoneCollected( 2 * nSubdivAngle * nSubdivGoalDist );
+
+#define COMBINE_COLLECT_ZONE_MAKE( nRight, nAngle, nGoal ) ( (nRight) * nSubdivAngle * nSubdivGoalDist + (nGoal) * nSubdivAngle + (nAngle) )
+#define COMBINE_COLLECT_ZONE_GET_ANGLE( nZone ) ( (nZone) % ( nSubdivAngle * nSubdivGoalDist ) % nSubdivAngle )
+#define COMBINE_COLLECT_ZONE_GET_DIST( nZone ) ( (nZone) % ( nSubdivAngle * nSubdivGoalDist ) / nSubdivAngle )
+#define COMBINE_COLLECT_ZONE_GET_RIGHT( nZone ) ( (nZone) / ( nSubdivAngle * nSubdivGoalDist ) )
+
+	bool bCollectedCoverNodes = false;
+
+	// Mark start as visited
+	list.Insert( AI_NearNode_t( iAiNode, 0 ) );
+	wasVisited.Set( iAiNode );
+	float flTravelDistSqMin = flTravelMinDist * flTravelMinDist;
+	float flTravelDistSqMax = flTravelMaxDist * flTravelMaxDist;
+	float flGoalDistSqMin = flDistMin * flDistMin;
+	float flGoalDistSqMax = flDistMax * flDistMax;
+	
+	static int nSearchRandomizer = 0;
+
+	// Search
+	while ( list.Count() &&
+		    arrCollectedNodes.Count() < nMaxCollectedNodes )
+	{
+		AI_NearNode_t nearNode = list.ElementAtHead();
+		int nodeIndex = nearNode.nodeIndex;
+		list.RemoveAtHead();
+
+		CAI_Node *pNode = pAiNwk->GetNode( nodeIndex );
+		Vector posNode = pNode->GetPosition( GetHullType() );
+
+		float flDistSq = nearNode.dist;
+
+		Vector vecEnemyToNode = posNode - vecEnemyPosition;
+		float flGoalDistSq = vecEnemyToNode.LengthSqr();
+
+		if ( flDistSq >= flTravelDistSqMin &&
+			 flDistSq <= flTravelDistSqMax &&
+			 flGoalDistSq >= flGoalDistSqMin &&
+			 flGoalDistSq <= flGoalDistSqMax )
+		{
+			// This node is usable, check inputs
+
+			bool bNodeCollected = false;
+
+			if ( bPreferCoverPos )
+			{
+				Activity nAiCoverActivity = GetCoverActivity( pNode->GetHint() );
+				Vector vAiEyePos = posNode + EyeOffset( nAiCoverActivity );
+
+				if ( IsValidCover( posNode, pNode->GetHint() ) &&
+					 IsCoverPosition( vecEnemyEyePosition, vAiEyePos ) &&
+					 CanTossTeleportGrenade( posNode ) )
+				{
+					pNode->Lock( 1.0 );
+
+					if ( pNode->GetHint() && (
+						 pNode->GetHint()->HintType() == HINT_TACTICAL_COVER_MED ||
+						 pNode->GetHint()->HintType() == HINT_TACTICAL_COVER_LOW ) )
+					{
+						if ( GetHintNode() )
+						{
+							GetHintNode()->Unlock( GetHintDelay( GetHintNode()->HintType() ) );
+							SetHintNode( NULL );
+						}
+
+						SetHintNode( pNode->GetHint() );
+					}
+
+					bCollectedCoverNodes = true;
+
+					nSearchRandomizer = nodeIndex;
+
+					arrCollectedNodes.AddToTail( pNode );
+					arrCollectedNodes_bCover.AddToTail( true );
+					arrCollectedNodes_flAngle.AddToTail( 0.0f );
+					arrCollectedNodes_flTravelDistSq.AddToTail( flDistSq );
+					arrCollectedNodes_flGoalDistSq.AddToTail( flGoalDistSq );
+					arrCollectedNodes_nZone.AddToTail( -1 );
+					arrCollectedNodes_vecToss.AddToTail( m_vecTossVelocity );
+					bNodeCollected = true;
+				}
+			}
+
+			bool bShouldConsiderForLos = !bNodeCollected;
+			if ( bPreferCoverPos &&
+				 arrCollectedNodes.Count() > nMaxCollectedNodes / 2 )
+				 bShouldConsiderForLos = false;
+
+			if ( bShouldConsiderForLos )
+			{
+				// Check angles
+				Vector vecEnemyToNodeNorm = vecEnemyToNode;
+				vecEnemyToNodeNorm.NormalizeInPlace();
+
+				float flDot = DotProduct( vecEnemyToAiNorm, vecEnemyToNodeNorm );
+				float flDegrees = RAD2DEG( acos( flDot ) );
+
+				if ( flDegrees >= flAngMin && flDegrees <= flAngMax )
+				{
+					// Determine the zone of this los node
+					int nZoneDegree = ( flDegrees - flAngMin ) * nSubdivAngle / ( 0.001 + flAngMax - flAngMin );
+					float flGoalDist = sqrt( flGoalDistSq );
+					int nZoneGoal = ( flGoalDist - flDistMin ) * nSubdivGoalDist / ( 0.001 + flDistMax - flDistMin );
+
+					// Determine side
+					Vector vecCross = vecEnemyToAiNorm.Cross( vecEnemyToNodeNorm );
+					int nRight = ( vecCross.z > 0 ) ? 1 : 0;
+
+					int nZone = COMBINE_COLLECT_ZONE_MAKE( nRight, nZoneDegree, nZoneGoal );
+
+					if ( !wasZoneCollected.IsBitSet( nZone ) &&
+						 CanTossTeleportGrenade( posNode ) )
+					{
+						nSearchRandomizer = nodeIndex;
+
+						arrCollectedNodes.AddToTail( pNode );
+						arrCollectedNodes_bCover.AddToTail( false );
+						arrCollectedNodes_flAngle.AddToTail( flDegrees );
+						arrCollectedNodes_flTravelDistSq.AddToTail( flDistSq );
+						arrCollectedNodes_flGoalDistSq.AddToTail( flGoalDistSq );
+						arrCollectedNodes_nZone.AddToTail( nZone );
+						arrCollectedNodes_vecToss.AddToTail( m_vecTossVelocity );
+						
+						bNodeCollected = true;
+						wasZoneCollected.Set( nZone );
+					}
+				}
+			}
+		}
+
+		for ( int link = 0, numLinks = pNode->NumLinks();
+			  link < numLinks; ++ link )
+		{
+			int idxLink = ( link + nSearchRandomizer ) % numLinks;
+			CAI_Link *pLink = pNode->GetLinkByIndex( idxLink );
+
+			// Teleporting system doesn't care if link was marked as unusable
+
+			int linkNodeId = pLink->DestNodeID( nodeIndex );
+			if ( !wasVisited.IsBitSet( linkNodeId ) )
+			{
+				wasVisited.Set( linkNodeId );
+				CAI_Node *pLinkedNode = pAiNwk->GetNode( linkNodeId );
+				if ( pLinkedNode->IsLocked() )
+					continue;
+
+				float distSq2 = ( pLinkedNode->GetPosition( GetHullType() ) - vecAiPosition ).LengthSqr();
+				if ( distSq2 > flTravelDistSqMax )
+					continue; // reject links that lead us out of our max-travel-dist
+
+				list.Insert( AI_NearNode_t( linkNodeId, distSq2 ) );
+			}
+		}
+	}
+
+	int numNodesCollected = arrCollectedNodes.Count();
+	if ( !numNodesCollected )
+		return false;
+
+	// Now scan over the collected nodes and pick which ones we would prefer
+	if ( bPreferCoverPos && bCollectedCoverNodes )
+	{
+		int k = 0;
+		int nBestNode = 0;
+		for ( ; k < numNodesCollected; ++ k )
+		{
+			if ( !arrCollectedNodes_bCover[k] )
+				continue;
+			nBestNode = k;
+			break;
+		}
+		for ( ++ k; k < numNodesCollected; ++ k )
+		{
+			if ( !arrCollectedNodes_bCover[k] )
+				continue;
+			
+			// Cover nodes are compared by distance from player
+			if ( arrCollectedNodes_flGoalDistSq[k] > arrCollectedNodes_flGoalDistSq[nBestNode] )
+				nBestNode = k;
+		}
+
+		// Set toss velocity
+		m_vecTossVelocity = arrCollectedNodes_vecToss[nBestNode];
+		return true;
+	}
+	else
+	{
+		int nIdealZoneAngle = ( ( flAngPreference + 1.0 - 0.001 ) / 2.0 ) * nSubdivAngle;
+		int nBestNode = 0;
+		int nBestNodeZoneAngle = COMBINE_COLLECT_ZONE_GET_ANGLE( arrCollectedNodes_nZone[0] );
+		for ( int k = 1; k < numNodesCollected; ++ k )
+		{
+			// Los nodes are compared by gained angle from player
+			int nNodeZoneAngle = COMBINE_COLLECT_ZONE_GET_ANGLE( arrCollectedNodes_nZone[k] );
+			if ( abs( nNodeZoneAngle - nIdealZoneAngle ) <
+				 abs( nBestNodeZoneAngle - nIdealZoneAngle ) )
+			{
+				nBestNode = k;
+				nBestNodeZoneAngle = nNodeZoneAngle;
+			}
+			else if ( abs( nNodeZoneAngle - nIdealZoneAngle ) ==
+				abs( nBestNodeZoneAngle - nIdealZoneAngle ) )
+			{
+				// Consider dist
+				int nDistDiff = arrCollectedNodes_flGoalDistSq[ k ] - arrCollectedNodes_flGoalDistSq[ nBestNode ];
+				if ( !( nDistDiff > 0 ) == !( flDistPreference > 0 ) )
+				{
+					nBestNode = k;
+					nBestNodeZoneAngle = nNodeZoneAngle;
+				}
+			}
+		}
+
+		// Set toss velocity
+		m_vecTossVelocity = arrCollectedNodes_vecToss[nBestNode];
+		return true;
+	}
+
+	return false;
+}
+
+bool CNPC_Combine::CanTeleportFromEnemy( bool bUseFreeKnowledge )
+{
+	return ComputeTeleportToss( bUseFreeKnowledge, true,
+		90.0, 160.0, +1.0, // prefer to go in a drastically different direction
+		combine_teleport_goaldist_min.GetFloat(), combine_teleport_goaldist_max.GetFloat(), +1.0, // prefer to stay farther from enemy
+		combine_teleport_hopdist_min.GetFloat(), CoverRadius() * 4, +1.0 // prefer to jump far
+		);
+}
+
+//-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+bool CNPC_Combine::CanTeleportToLOF( bool bUseFreeKnowledge )
+{
+	return ComputeTeleportToss( bUseFreeKnowledge, false,
+		90.0, 160.0, random->RandomFloat( -1.0f, +1.0f ),
+		combine_teleport_goaldist_min.GetFloat(), combine_teleport_goaldist_max.GetFloat(),
+		random->RandomFloat( -1.0f, +1.0f ),
+		combine_teleport_hopdist_min.GetFloat(), CoverRadius() * 4, 0.0 // No difference on how far the jump would be
+		);
+}
+
+bool CNPC_Combine::CanTossTeleportGrenade( Vector const &posTarget )
+{
+	if ( !m_iTeleportGrenades )
+		return false;
+
+	Vector vecMaxs = Vector(8,8,8);
+	Vector vecMins = -vecMaxs;
+	Vector vecToss = VecCheckToss( this, EyePosition(), posTarget,
+		combine_teleport_toss_height.GetFloat(),
+		1.0, true, &vecMins, &vecMaxs );
+
+	if ( vecToss != vec3_origin )
+	{
+		m_vecTossVelocity = vecToss;
+		return true;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+void CNPC_Combine::OnTossedTeleportProjectile( CBaseEntity *pProjectile )
+{
+	EmitSound( "NPC_Combine.GrenadeLaunch" );
+
+	m_hTeleportProjectile = pProjectile;
+	m_flNextTeleportGrenadeTime = gpGlobals->curtime + 100;
+
+	SetSolid( SOLID_NONE );
+	AddEffects( EF_NODRAW | EF_NOSHADOW );
+	if ( CBaseCombatWeapon *pWeapon = GetActiveWeapon() )
+	{
+		pWeapon->AddEffects( EF_NODRAW | EF_NOSHADOW );
+	}
+}
+
+void CNPC_Combine::OnTeleportProjectileAction( CBaseEntity *pProjectile, bool bTeleport )
+{
+	EmitSound( "NPC_Combine.GrenadeLaunch" );
+
+	SetSolid( SOLID_BBOX );
+	RemoveEffects( EF_NODRAW | EF_NOSHADOW );
+	if ( CBaseCombatWeapon *pWeapon = GetActiveWeapon() )
+	{
+		pWeapon->AddEffects( EF_NODRAW | EF_NOSHADOW );
+	}
+	
+	m_flNextTeleportGrenadeTime = MAX(
+		gpGlobals->curtime + combine_teleport_toss_delay.GetFloat(),
+		m_flLastTeleportGrenadeTime + combine_teleport_toss_delay2.GetFloat() );
+	m_flLastTeleportGrenadeTime = gpGlobals->curtime;
+	m_hTeleportProjectile.Term();
+
+	if ( CBaseEntity *pEnemy = GetEnemy() )
+	{
+		Vector posEnemy = pEnemy->GetAbsOrigin();
+		float flDistFromEnemy = (posEnemy - GetAbsOrigin()).Length();
+		if ( flDistFromEnemy < combine_teleport_noreload_dist_max.GetFloat() )
+		{
+			FullyLoadWeaponClips();
+		}
+	}
+}
+
+void CNPC_Combine::FullyLoadWeaponClips()
+{
+	CBaseCombatWeapon *pWeapon = GetActiveWeapon();
+	if ( !pWeapon )
+		return;
+
+	if ( pWeapon->UsesClipsForAmmo1() )
+	{
+		pWeapon->m_iClip1 = pWeapon->GetMaxClip1();
+	}
+	if ( pWeapon->UsesClipsForAmmo2() )
+	{
+		pWeapon->m_iClip2 = pWeapon->GetMaxClip2();
+	}
+	ClearCondition(COND_LOW_PRIMARY_AMMO);
+	ClearCondition(COND_NO_PRIMARY_AMMO);
+	ClearCondition(COND_NO_SECONDARY_AMMO);
+}
+
+
+//-----------------------------------------------------------------------------
 // Purpose: For combine melee attack (kick/hit)
 // Input  :
 // Output :
@@ -3291,6 +3917,15 @@ bool CNPC_Combine::ShouldPickADeathPose( void )
 	return !IsCrouching(); 
 }
 
+bool CNPC_Combine::PassesDamageFilter( const CTakeDamageInfo &info )
+{
+	// Cannot take damage when waiting for teleport
+	if ( m_hTeleportProjectile.Get() )
+		return false;
+
+	return BaseClass::PassesDamageFilter( info );
+}
+
 //-----------------------------------------------------------------------------
 //
 // Schedules
@@ -3309,6 +3944,8 @@ DECLARE_TASK( TASK_COMBINE_DIE_INSTANTLY )
 DECLARE_TASK( TASK_COMBINE_PLAY_SEQUENCE_FACE_ALTFIRE_TARGET )
 DECLARE_TASK( TASK_COMBINE_GET_PATH_TO_FORCED_GREN_LOS )
 DECLARE_TASK( TASK_COMBINE_SET_STANDING )
+DECLARE_TASK( TASK_WAIT_FOR_TELEPORT )
+DECLARE_TASK( TASK_ADVISOR_LEVITATE )
 
 //Activities
 DECLARE_ACTIVITY( ACT_COMBINE_THROW_GRENADE )
@@ -3846,6 +4483,75 @@ DEFINE_SCHEDULE
  "	Interrupts"
  )
 
+
+ //=========================================================
+ // 	SCHED_COMBINE_TELEPORT_GRENADE_FROM_ENEMY
+ //
+ //	Throwing a teleport grenade to escape from enemy.
+ //=========================================================
+ DEFINE_SCHEDULE
+ (
+ SCHED_COMBINE_TELEPORT_GRENADE_FROM_ENEMY,
+
+ "	Tasks"
+ "		TASK_STOP_MOVING					0"
+ "		TASK_COMBINE_FACE_TOSS_DIR			0"
+ "		TASK_ANNOUNCE_ATTACK				2"	// 2 = grenade
+// "		TASK_PLAY_SEQUENCE					ACTIVITY:ACT_RANGE_ATTACK2"
+ "		TASK_WAIT_FOR_TELEPORT				0"
+ ""
+ "	Interrupts"
+ )
+
+ //=========================================================
+ // 	SCHED_COMBINE_TELEPORT_GRENADE_LOF
+ //
+ //	Throwing a teleport grenade to establish line of fire.
+ //=========================================================
+ DEFINE_SCHEDULE
+ (
+ SCHED_COMBINE_TELEPORT_GRENADE_LOF,
+
+ "	Tasks"
+ "		TASK_STOP_MOVING					0"
+ "		TASK_COMBINE_FACE_TOSS_DIR			0"
+ "		TASK_ANNOUNCE_ATTACK				2"	// 2 = grenade
+// "		TASK_PLAY_SEQUENCE					ACTIVITY:ACT_RANGE_ATTACK2"
+ "		TASK_WAIT_FOR_TELEPORT				0"
+ ""
+ "	Interrupts"
+ )
+
+ //=========================================================
+ // Move to LOS of the mapmaker's forced grenade throw target
+ //=========================================================
+ DEFINE_SCHEDULE
+ (
+ SCHED_COMBINE_FORCED_TELEPORT_GRENADE_THROW,
+
+ "	Tasks"
+ "		TASK_STOP_MOVING					0"
+ "		TASK_COMBINE_FACE_TOSS_DIR			0"
+ "		TASK_ANNOUNCE_ATTACK				2"	// 2 = grenade
+// "		TASK_PLAY_SEQUENCE					ACTIVITY:ACT_RANGE_ATTACK2"
+ "		TASK_WAIT_FOR_TELEPORT				0"
+ ""
+ "	Interrupts"
+ )
+
+ //=========================================================
+ // Levitating by the advisor
+ //=========================================================
+ DEFINE_SCHEDULE
+ (
+ SCHED_COMBINE_ADVISOR_LEVITATE,
+
+ "	Tasks"
+ "		TASK_STOP_MOVING					0"
+ "		TASK_ADVISOR_LEVITATE				0"
+ ""
+ "	Interrupts"
+ )
 
  //=========================================================
  // Throw a grenade, then run off and reload.

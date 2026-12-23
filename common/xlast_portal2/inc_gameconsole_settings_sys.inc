@@ -1,0 +1,6 @@
+CFG( version, INT, uint32, 0 )
+CFG( volume, FLOAT, float, 0 )
+CFG( snd_musicvolume, FLOAT, float, 0 )
+CFG( mat_monitorgamma, FLOAT, float, 0 )
+CFG( cloud_saves, INT, uint8, 2 )
+CFG( ss_splitmode, INT, uint8, 0 )

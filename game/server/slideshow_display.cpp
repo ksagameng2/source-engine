@@ -1,14 +1,17 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Implements the big scary boom-boom machine Antlions fear.
 //
 //=============================================================================//
 
 #include "cbase.h"
-#include "EnvMessage.h"
+#include "envmessage.h"
 #include "fmtstr.h"
 #include "vguiscreen.h"
 #include "filesystem.h"
+
+// NOTE: This has to be the last file included!
+#include "tier0/memdbgon.h"
 
 
 #define SLIDESHOW_LIST_BUFFER_MAX 8192
@@ -404,7 +407,7 @@ void CSlideshowDisplay::SpawnControlPanels()
 		float flWidth = m_iScreenWidth;
 		float flHeight = m_iScreenHeight;
 
-		CVGuiScreen *pScreen = CreateVGuiScreen( pScreenClassname, pScreenName, this, this, -1 );
+		CVGuiScreen *pScreen = CreateVGuiScreen( pScreenClassname, pScreenName, this, this, 0 );
 		pScreen->ChangeTeam( GetTeamNumber() );
 		pScreen->SetActualSize( flWidth, flHeight );
 		pScreen->SetActive( true );
@@ -458,7 +461,7 @@ void CSlideshowDisplay::BuildSlideShowImagesList( void )
 	char szFileBuffer[ SLIDESHOW_LIST_BUFFER_MAX ];
 	char *pchCurrentLine = NULL;
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		Q_snprintf( szDirectory, sizeof( szDirectory ), "materials/vgui/%s/slides.txt", m_szSlideshowDirectory.Get() );
 
@@ -525,7 +528,6 @@ void CSlideshowDisplay::BuildSlideShowImagesList( void )
 
 		KeyValues *pMaterialKeys = new KeyValues( "material" );
 		bool bLoaded = pMaterialKeys->LoadFromFile( g_pFullFileSystem, szFullFileName, NULL );
-
 		if ( bLoaded )
 		{
 			char szKeywords[ 256 ];
@@ -568,6 +570,8 @@ void CSlideshowDisplay::BuildSlideShowImagesList( void )
 				pchKeyword = pNextKeyword;
 			}
 		}
+		pMaterialKeys->deleteThis();
+		pMaterialKeys = NULL;
 
 		// Find the generic list
 		int iList;
@@ -584,7 +588,7 @@ void CSlideshowDisplay::BuildSlideShowImagesList( void )
 			Q_strcpy( m_SlideKeywordList[ iList ]->szSlideKeyword, "" );
 		}
 
-		if ( IsX360() )
+		if ( IsGameConsole() )
 		{
 			// Seek to end of first line
 			char *pchNextLine = pchCurrentLine;
@@ -618,7 +622,7 @@ void CSlideshowDisplay::BuildSlideShowImagesList( void )
 		++iSlideIndex;
 	}
 
-	if ( !IsX360() )
+	if ( !IsGameConsole() )
 	{
 		g_pFullFileSystem->FindClose( matHandle );
 	}

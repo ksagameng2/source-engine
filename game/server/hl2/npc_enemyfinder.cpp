@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Bullseyes act as targets for other NPC's to attack and to trigger
 //			events 
@@ -10,7 +10,7 @@
 #include "basecombatcharacter.h"
 #include "ai_basenpc.h"
 #include "decals.h"
-#include "IEffects.h"
+#include "ieffects.h"
 #include "ai_squad.h"
 #include "ai_utils.h"
 #include "ai_senses.h"
@@ -202,7 +202,8 @@ void CNPC_EnemyFinder::Spawn( void )
 
 	if ( HasSpawnFlags( SF_ENEMY_FINDER_SHORT_MEMORY ) )
 	{
-		GetEnemies()->SetEnemyDiscardTime( 0.2 );
+		GetEnemies()->SetFreeKnowledgeDuration( 0.1f );
+		GetEnemies()->SetEnemyDiscardTime( 0.2f );
 	}
 }
 

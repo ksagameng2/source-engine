@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -10,13 +10,13 @@
 #include "clientmode_sdk.h"
 #include "cdll_client_int.h"
 #include "iinput.h"
-#include "vgui/ISurface.h"
-#include "vgui/IPanel.h"
+#include "vgui/isurface.h"
+#include "vgui/ipanel.h"
 #include <vgui_controls/AnimationController.h>
 #include "ivmodemanager.h"
-#include "buymenu.h"
+#include "BuyMenu.h"
 #include "filesystem.h"
-#include "vgui/IVGui.h"
+#include "vgui/ivgui.h"
 #include "hud_chat.h"
 #include "view_shared.h"
 #include "view.h"
@@ -26,15 +26,19 @@
 #include "dlight.h"
 #include <imapoverview.h>
 #include "c_playerresource.h"
-#include <KeyValues.h>
+#include <keyvalues.h>
 #include "text_message.h"
 #include "panelmetaclassmgr.h"
 
 
 ConVar default_fov( "default_fov", "90", FCVAR_CHEAT );
 
-IClientMode *g_pClientMode = NULL;
-
+static IClientMode *g_pClientMode[ MAX_SPLITSCREEN_PLAYERS ];
+IClientMode *GetClientMode()
+{
+	ASSERT_LOCAL_PLAYER_RESOLVABLE();
+	return g_pClientMode[ GET_ACTIVE_SPLITSCREEN_SLOT() ];
+}
 
 // --------------------------------------------------------------------------------- //
 // CSDKModeManager.
@@ -61,19 +65,30 @@ IVModeManager *modemanager = ( IVModeManager * )&g_ModeManager;
 
 void CSDKModeManager::Init()
 {
-	g_pClientMode = GetClientModeNormal();
-	
+	for( int i = 0; i < MAX_SPLITSCREEN_PLAYERS; ++i )
+	{
+		ACTIVE_SPLITSCREEN_PLAYER_GUARD( i );
+		g_pClientMode[ i ] = GetClientModeNormal();
+	}
 	PanelMetaClassMgr()->LoadMetaClassDefinitionFile( SCREEN_FILE );
 }
 
 void CSDKModeManager::LevelInit( const char *newmap )
 {
-	g_pClientMode->LevelInit( newmap );
+	for( int i = 0; i < MAX_SPLITSCREEN_PLAYERS; ++i )
+	{
+		ACTIVE_SPLITSCREEN_PLAYER_GUARD( i );
+		GetClientMode()->LevelInit( newmap );
+	}
 }
 
 void CSDKModeManager::LevelShutdown( void )
 {
-	g_pClientMode->LevelShutdown();
+	for( int i = 0; i < MAX_SPLITSCREEN_PLAYERS; ++i )
+	{
+		ACTIVE_SPLITSCREEN_PLAYER_GUARD( i );
+		GetClientMode()->LevelShutdown();
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -97,11 +112,12 @@ void ClientModeSDKNormal::InitViewport()
 	m_pViewport->Start( gameuifuncs, gameeventmanager );
 }
 
-ClientModeSDKNormal g_ClientModeNormal;
+ClientModeSDKNormal g_ClientModeNormal[ MAX_SPLITSCREEN_PLAYERS ];
 
 IClientMode *GetClientModeNormal()
 {
-	return &g_ClientModeNormal;
+	ASSERT_LOCAL_PLAYER_RESOLVABLE();
+	return &g_ClientModeNormal[ GET_ACTIVE_SPLITSCREEN_SLOT() ];
 }
 
 
@@ -126,6 +142,99 @@ void ClientModeSDKNormal::PostRenderVGui()
 {
 }
 
+
+//-----------------------------------------------------------------------------
+// Purpose: this is the viewport that contains all the hud elements
+//-----------------------------------------------------------------------------
+class CHudViewport : public CBaseViewport
+{
+private:
+	DECLARE_CLASS_SIMPLE( CHudViewport, CBaseViewport );
+
+	CHudViewport()
+	{
+	}
+
+public:
+	void OnMousePressed(MouseCode code);
+
+	virtual void SetUpPopup( void )
+	{
+		MakePopup();
+
+		SetMouseInputEnabled( false );
+		SetKeyBoardInputEnabled( false );
+	}
+
+protected:
+	virtual void ApplySchemeSettings( vgui::IScheme *pScheme )
+	{
+		BaseClass::ApplySchemeSettings( pScheme );
+
+		GetHud().InitColors( pScheme );
+
+		SetPaintBackgroundEnabled( false );
+
+		SetUpPopup();
+
+		vgui::ivgui()->AddTickSignal( GetVPanel(), 100 );
+	}
+
+	virtual void CreateDefaultPanels( void ) { /* don't create any panels yet*/ };
+
+};
+
+void CHudViewport::OnMousePressed(MouseCode code)
+{
+
+}
+
+
+//--------------------------------------------------------------------------------------------------------
+class FullscreenSDKViewport : public CHudViewport
+{
+private:
+	DECLARE_CLASS_SIMPLE( FullscreenSDKViewport, CHudViewport );
+
+private:
+	virtual void InitViewportSingletons( void )
+	{
+		SetAsFullscreenViewportInterface();
+	}
+
+	virtual void SetUpPopup( void )
+	{
+	}
+
+	virtual void ApplySchemeSettings( vgui::IScheme *pScheme )
+	{
+		BaseClass::ApplySchemeSettings( pScheme );
+
+		SetMouseInputEnabled( false );
+		SetKeyBoardInputEnabled( false );
+	}
+};
+
+
+class ClientModeSDKNormalFullscreen : public ClientModeSDKNormal
+{
+	DECLARE_CLASS_SIMPLE( ClientModeSDKNormalFullscreen, ClientModeSDKNormal );
+public:
+	virtual void InitViewport()
+	{
+		// Skip over BaseClass!!!
+		BaseClass::BaseClass::InitViewport();
+		m_pViewport = new FullscreenSDKViewport();
+		m_pViewport->Start( gameuifuncs, gameeventmanager );
+	}
+};
+
+//--------------------------------------------------------------------------------------------------------
+static ClientModeSDKNormalFullscreen g_FullscreenClientMode;
+IClientMode *GetFullscreenClientMode( void )
+{
+	return &g_FullscreenClientMode;
+}
 
 
 

@@ -85,6 +85,9 @@ public:
 	virtual int		GetMaxRoutablePayloadSize() = 0;
 
 	virtual int		GetProtocolVersion() = 0;
+
+	virtual void	AttachSplitPlayer( int nSplitPlayerSlot, INetChannel *pChannel ) = 0;
+	virtual void	DetachSplitPlayer( int nSplitPlayerSlot ) = 0;
 };
 
 

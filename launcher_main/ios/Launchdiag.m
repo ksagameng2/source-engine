@@ -186,7 +186,7 @@ void IOS_LaunchDialog( void )
 	}
 	else
 	{
-		[args setText:@"-nouserclip"];
+		[args setText:@""];
 	}
 
 	scroll.contentSize=CGSizeMake(250, 200);

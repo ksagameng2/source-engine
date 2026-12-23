@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -12,8 +12,8 @@
 #include "c_portal_player.h"
 #include "view.h"
 #include "weapon_portalbase.h"
-#include "vgui_controls/Controls.h"
-#include "vgui/ISurface.h"
+#include "vgui_controls/controls.h"
+#include "vgui/isurface.h"
 #include "ivrenderview.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -31,7 +31,7 @@ DECLARE_HUDELEMENT( CHudPortalCrosshair );
 CHudPortalCrosshair::CHudPortalCrosshair( const char *pElementName ) :
 CHudElement( pElementName ), BaseClass( NULL, "HudPortalCrosshair" )
 {
-	vgui::Panel *pParent = g_pClientMode->GetViewport();
+	vgui::Panel *pParent = GetClientMode()->GetViewport();
 	SetParent( pParent );
 
 	m_pCrosshair = 0;
@@ -47,7 +47,7 @@ void CHudPortalCrosshair::ApplySchemeSettings( IScheme *scheme )
 {
 	BaseClass::ApplySchemeSettings( scheme );
 
-	m_pDefaultCrosshair = gHUD.GetIcon("crosshair_default");
+	m_pDefaultCrosshair = HudIcons().GetIcon("crosshair_default");
 	SetPaintBackgroundEnabled( false );
 }
 
@@ -74,9 +74,9 @@ bool CHudPortalCrosshair::ShouldDraw()
 			crosshair.GetInt() &&
 			!engine->IsDrawingLoadingImage() &&
 			!engine->IsPaused() && 
-			g_pClientMode->ShouldDrawCrosshair() &&
+			GetClientMode()->ShouldDrawCrosshair() &&
 			!( pPlayer->GetFlags() & FL_FROZEN ) &&
-			( pPlayer->entindex() == render->GetViewEntity() ) &&
+			( pPlayer->IsViewEntity() ) &&
 			!pPlayer->IsInVGuiInputMode() &&
 			( pPlayer->IsAlive() ||	( pPlayer->GetObserverMode() == OBS_MODE_IN_EYE ) || ( cl_observercrosshair.GetBool() && pPlayer->GetObserverMode() == OBS_MODE_ROAMING ) );
 

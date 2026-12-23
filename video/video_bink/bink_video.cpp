@@ -171,6 +171,24 @@ VideoResult_t CBinkVideoSubSystem::VideoSoundDeviceCMD( VideoSoundDeviceOperatio
 {
 	switch ( operation ) 
 	{
+		case VideoSoundDeviceOperation::SDLMIXER_CALLBACK:
+		{
+			if ( !pDevice || !pData )
+				return SetResult( VideoResult::BAD_INPUT_PARAMETERS );
+
+			int nLen = *static_cast< int * >( pData );
+			bool bMixed = false;
+			for ( int i = 0; i < m_MaterialList.Count(); ++i )
+			{
+				CBinkMaterial *pMat = static_cast< CBinkMaterial * >( m_MaterialList[i] );
+				if ( pMat && pMat->MixAudio( static_cast< uint8_t * >( pDevice ), nLen ) )
+				{
+					bMixed = true;
+				}
+			}
+			return SetResult( bMixed ? VideoResult::SUCCESS : VideoResult::OPERATION_NOT_SUPPORTED );
+		}
+
 		case VideoSoundDeviceOperation::SET_DIRECT_SOUND_DEVICE:
 		{
 			return SetResult( VideoResult::OPERATION_NOT_SUPPORTED );

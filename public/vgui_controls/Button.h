@@ -166,9 +166,12 @@ public:
 	bool ShouldPaint(){ return _paint; }
 	void SetShouldPaint( bool paint ){ _paint = paint; }
 
-	virtual void ApplySettings( KeyValues *inResourceData );
 	virtual void NavigateTo();
 	virtual void NavigateFrom();
+
+	virtual void ApplySettings( KeyValues *inResourceData );
+
+	virtual void GetSizerMinimumSize(int &wide, int &tall);
 
 protected:
 	virtual void DrawFocusBorder(int tx0, int ty0, int tx1, int ty1);

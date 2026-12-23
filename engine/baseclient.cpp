@@ -1,11 +1,12 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose:  baseclient.cpp: implementation of the CBaseClient class.
 //
 //===========================================================================//
-
+ 
 
 #include "client_pch.h"
+#include "hltvserver.h"
 #include "tier0/etwprof.h"
 #include "eiface.h"
 #include "baseclient.h"
@@ -13,23 +14,22 @@
 #include "host.h"
 #include "networkstringtable.h"
 #include "framesnapshot.h"
-#include "GameEventManager.h"
-#include "LocalNetworkBackdoor.h"
+#include "gameeventmanager.h"
+#include "localnetworkbackdoor.h"
 #include "dt_send_eng.h"
-#ifndef SWDS
+#ifndef DEDICATED
 #include "vgui_baseui_interface.h"
 #endif
 #include "sv_remoteaccess.h" // NotifyDedicatedServerUI()
-#include "MapReslistGenerator.h"
+#include "mapreslistgenerator.h"
 #include "sv_steamauth.h"
-#include "matchmaking.h"
 #include "iregistry.h"
+#include "sound.h"
 #include "sv_main.h"
-#include "hltvserver.h"
-#include <ctype.h>
-#if defined( REPLAY_ENABLED )
-#include "replay_internal.h"
-#endif
+#include "net_chan.h"
+
+#include "matchmaking/imatchframework.h"
+#include "tier2/tier2.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -58,14 +58,16 @@ CBaseClient::CBaseClient()
 	m_bIsReplay = false;
 #endif
 	m_bConVarsChanged = false;
-	m_bInitialConVarsSet = false;
 	m_bSendServerInfo = false;
 	m_bFullyAuthenticated = false;
-	m_fTimeLastNameChange = 0.0;
-	m_szPendingNameChange[0] = '\0';
-	m_bReportFakeClient = true;
-	m_iTracing = 0;
-	m_bPlayerNameLocked = false;
+	m_nSignonState = SIGNONSTATE_NONE;
+	m_bSplitScreenUser = false;
+	m_bSplitAllowFastDisconnect = false;
+	m_bSplitPlayerDisconnecting = false;
+	m_nSplitScreenPlayerSlot = 0;
+	m_pAttachedTo = NULL;
+	Q_memset( m_SplitScreenUsers, 0, sizeof( m_SplitScreenUsers ) );
+	m_SplitScreenUsers[ 0 ] = this;
 }
 
 CBaseClient::~CBaseClient()
@@ -103,7 +105,7 @@ bool CBaseClient::FillUserInfo( player_info_s &userInfo )
 	userInfo.friendsID = m_nFriendsID;
 	Q_strncpy( userInfo.friendsName, m_FriendsName, sizeof(m_FriendsName) );
 	userInfo.userID = GetUserID();
-	userInfo.fakeplayer = IsFakeClient();
+	userInfo.fakeplayer = ( IsFakeClient() && !IsSplitScreenUser() );
 	userInfo.ishltv = IsHLTV();
 #if defined( REPLAY_ENABLED )
 	userInfo.isreplay = IsReplay();
@@ -173,6 +175,12 @@ char const *CBaseClient::GetUserSetting(char const *pchCvar) const
 
 	if ( value[0]==0 )
 	{
+		// For non FCVAR_SS fields, defer to the player 0 value
+		if ( m_bSplitScreenUser )
+		{
+			return m_pAttachedTo->GetUserSetting( pchCvar );
+		}
+
 		// check if this var even existed
 		if ( m_ConVars->GetDataType( pchCvar ) ==	KeyValues::TYPE_NONE )
 		{
@@ -253,6 +261,11 @@ void CBaseClient::Clear()
 	m_pLastSnapshot = NULL;
 	m_nForceWaitForTick = -1;
 	m_bFakePlayer = false;
+	m_bSplitScreenUser = false;
+	m_bSplitAllowFastDisconnect = false;
+	m_bSplitPlayerDisconnecting = false;
+	m_nSplitScreenPlayerSlot = 0;
+	m_pAttachedTo = NULL;
 	m_bIsHLTV = false;
 #if defined( REPLAY_ENABLED )
 	m_bIsReplay = false;
@@ -270,6 +283,7 @@ void CBaseClient::Clear()
 	m_nFilesDownloaded = 0;
 	m_bConVarsChanged = false;
 	m_bSendServerInfo = false;
+	m_nLoadingProgress = 0;
 	m_bFullyAuthenticated = false;
 	m_fTimeLastNameChange = 0.0;
 	m_szPendingNameChange[0] = '\0';
@@ -295,11 +309,27 @@ bool CBaseClient::SetSignonState(int state, int spawncount)
 		case SIGNONSTATE_PRESPAWN	:	SpawnPlayer();
 										break;
 
-		case SIGNONSTATE_SPAWN		:	ActivatePlayer();
+		case SIGNONSTATE_SPAWN		:	{
+											for ( int i = 0; i < MAX_SPLITSCREEN_CLIENTS; ++i )
+											{
+												if ( m_SplitScreenUsers[ i ] )
+												{
+													m_SplitScreenUsers[ i ]->ActivatePlayer();
+												}
+											}
+										}
 										break;
 
-		case SIGNONSTATE_FULL		:	OnSignonStateFull();
-										break;
+		case SIGNONSTATE_FULL		:	{
+											for ( int i = 0; i < MAX_SPLITSCREEN_CLIENTS; ++i )
+											{
+												if ( m_SplitScreenUsers[ i ] )
+												{
+													m_SplitScreenUsers[ i ]->SendFullConnectEvent();
+												}
+											}
+										}
+										break;	
 
 		case SIGNONSTATE_CHANGELEVEL:	break;	
 
@@ -337,7 +367,7 @@ void CBaseClient::Inactivate( void )
 		// don't do that for fakeclients
 		m_NetChannel->Clear();
 		
-		if ( NET_IsMultiplayer() )
+		if ( NET_IsMultiplayer() && !IsSplitScreenUser() )
 		{
 			NET_SignonState signon( m_nSignonState, m_Server->GetSpawnCount() );
 			SendNetMsg( signon );
@@ -552,7 +582,10 @@ bool CBaseClient::SendSignonData( void )
 	}
 
 	m_NetChannel->SendData( m_Server->m_Signon );
-		
+
+#ifndef DEDICATED
+	S_PreventSound( false ); //it is now safe to use audio again.
+#endif
 	m_nSignonState = SIGNONSTATE_PRESPAWN;
 	NET_SignonState signonState( m_nSignonState, m_Server->GetSpawnCount() );
 	
@@ -590,7 +623,9 @@ void CBaseClient::Connect( const char * szName, int nUserID, INetChannel *pNetCh
 	if ( bFakePlayer )
 	{
 		// Hidden fake players and the HLTV/Replay bot will get removed by CSteam3Server::SendUpdatedServerDetails.
+		#ifndef NO_STEAM
 		Steam3Server().NotifyLocalClientConnect( this );
+		#endif
 	}
 }
 
@@ -614,7 +649,7 @@ void CBaseClient::Disconnect( const char *fmt, ... )
 #endif
 
 #ifndef _XBOX
-	Steam3Server().NotifyClientDisconnect( this );
+//	Steam3Server().NotifyClientDisconnect( this );
 #endif
 	m_nSignonState = SIGNONSTATE_NONE;
 
@@ -630,6 +665,12 @@ void CBaseClient::Disconnect( const char *fmt, ... )
 	// remove the client as listener
 	g_GameEventManager.RemoveListener( this );
 
+	if ( m_pAttachedTo && m_pAttachedTo->GetNetChannel() )
+	{
+		m_pAttachedTo->GetNetChannel()->DetachSplitPlayer( m_nSplitScreenPlayerSlot );
+		m_pAttachedTo = NULL;
+	}
+
 	// Send the remaining reliable buffer so the client finds out the server is shutting down.
 	if ( m_NetChannel )
 	{
@@ -641,7 +682,7 @@ void CBaseClient::Disconnect( const char *fmt, ... )
 #ifndef _XBOX
 	NotifyDedicatedServerUI("UpdatePlayers");
 #endif
-	Steam3Server().SendUpdatedServerDetails(); // Update the master server.
+//	Steam3Server().SendUpdatedServerDetails(); // Update the master server.
 }
 
 void CBaseClient::FireGameEvent( IGameEvent *event )
@@ -773,6 +814,7 @@ void CBaseClient::ConnectionStart(INetChannel *chan)
 	REGISTER_NET_MSG( StringCmd );
 	REGISTER_NET_MSG( SetConVar );
 	REGISTER_NET_MSG( SignonState );
+	REGISTER_NET_MSG( SplitScreenUser );
 
 	REGISTER_CLC_MSG( ClientInfo );
 	REGISTER_CLC_MSG( Move );
@@ -782,11 +824,8 @@ void CBaseClient::ConnectionStart(INetChannel *chan)
 	
 	REGISTER_CLC_MSG( RespondCvarValue );
 	REGISTER_CLC_MSG( FileCRCCheck );
-	REGISTER_CLC_MSG( FileMD5Check );
-
-#if defined( REPLAY_ENABLED )
-	REGISTER_CLC_MSG( SaveReplay );
-#endif
+	REGISTER_CLC_MSG( SplitPlayerConnect );
+	REGISTER_CLC_MSG( LoadingProgress );
 
 	REGISTER_CLC_MSG( CmdKeyValues );
 }
@@ -931,6 +970,12 @@ bool CBaseClient::ProcessClientInfo( CLC_ClientInfo *msg )
 	return true;
 }
 
+bool CBaseClient::ProcessLoadingProgress( CLC_LoadingProgress *msg )
+{
+	m_nLoadingProgress = msg->m_nProgress;
+	return true;
+}
+
 bool CBaseClient::ProcessBaselineAck( CLC_BaselineAck *msg )
 {
 	if ( msg->m_nBaselineTick != m_nBaselineUpdateTick )
@@ -1040,7 +1085,8 @@ void CBaseClient::StartTrace( bf_write &msg )
 
 	// Should we be tracing?
 	m_Trace.m_nMinWarningBytes = 0;
-	if ( !IsHLTV() && !IsReplay() && !IsFakeClient() )
+	//if ( !IsHLTV() && !IsReplay() && !IsFakeClient() )
+	if ( !IsHLTV() && !IsFakeClient() )
 		m_Trace.m_nMinWarningBytes = GetNetSpikeValue();
 	if ( m_iTracing < 2 )
 	{
@@ -1433,7 +1479,7 @@ void CBaseClient::UpdateUserSettings()
 	SetRate( rate, false );
 
 	// set server to client update rate
-	SetUpdateRate( m_ConVars->GetInt( "cl_updaterate", 60), false );
+	SetUpdateRate( m_ConVars->GetInt( "cl_updaterate", 20), false );
 
 	SetMaxRoutablePayloadSize( m_ConVars->GetInt( "net_maxroutable", MAX_ROUTABLE_PAYLOAD ) );
 
@@ -1721,6 +1767,65 @@ int CBaseClient::GetMaxAckTickCount() const
 	return nMaxTick;
 }
 
+int CBaseClient::GetAvailableSplitScreenSlot() const
+{
+	for ( int i = 1; i < host_state.max_splitscreen_players; ++i )
+	{
+		if ( m_SplitScreenUsers[ i ] )
+			continue;
+		return i;
+	}
+
+	return -1;
+}
+
+void CBaseClient::SendFullConnectEvent()
+{
+	IGameEvent *event = g_GameEventManager.CreateEvent( "player_connect_full" );
+	if ( event )
+	{
+		event->SetInt( "userid", m_UserID );
+		event->SetInt( "index", m_nClientSlot );
+		g_GameEventManager.FireEvent( event );
+	}
+}
+
+bool CBaseClient::ProcessSplitPlayerConnect( CLC_SplitPlayerConnect *msg )
+{
+	int slot = GetAvailableSplitScreenSlot();
+	if ( slot == -1 )
+	{
+		Warning( "no more split screen slots!\n" );
+		Disconnect( "No more split screen slots!" );
+		return true;
+	}
+
+	CBaseClient *pSplitClient = sv.CreateSplitClient( msg->m_UserInfo, this );
+	if ( pSplitClient )
+	{
+		Assert( pSplitClient->m_bSplitScreenUser );
+		pSplitClient->m_nSplitScreenPlayerSlot = slot;
+
+		m_SplitScreenUsers[ slot ] = pSplitClient;
+		SVC_SplitScreen msg;
+		msg.m_nPlayerIndex = pSplitClient->m_nEntityIndex;
+		msg.m_nSlot = slot;
+		msg.m_Type = SVC_SplitScreen::MSG_ADDUSER;
+
+		m_NetChannel->AttachSplitPlayer( slot, pSplitClient->m_NetChannel );
+
+		SendNetMsg( msg, true );
+
+		if ( pSplitClient->m_pAttachedTo->IsActive() )
+		{
+			//only activate if the main player is in a state where we would want to, otherwise the client will take care of it later.
+			pSplitClient->ActivatePlayer();
+		}
+	}
+
+	return true;
+}
+
 bool CBaseClient::ProcessCmdKeyValues( CLC_CmdKeyValues *msg )
 {
 	return true;
@@ -1734,4 +1839,125 @@ void CBaseClient::OnSignonStateFull()
 		g_pServerReplayContext->CreateSessionOnClient( m_nClientSlot );
 	}
 #endif
+}
+
+void CBaseClient::SplitScreenDisconnect( const CCommand &args )
+{
+	// Fixme, this will work for 2 players, but not 4 right now
+	int nSlot = 1;
+	if ( args.ArgC() > 1 )
+	{
+		nSlot = Q_atoi( args.Arg( 1 ) );
+	}
+
+	if ( nSlot <= 0 )
+		nSlot = 1;
+
+	if ( m_SplitScreenUsers[ nSlot ] != NULL )
+	{
+		CBaseClient *pSplitClient = m_SplitScreenUsers[ nSlot ];
+		DisconnectSplitScreenUser( pSplitClient );
+	}
+}
+
+void CBaseClient::DisconnectSplitScreenUser( CBaseClient *pSplitClient )
+{
+	sv.QueueSplitScreenDisconnect( this, pSplitClient );
+	SVC_SplitScreen msg;
+	msg.m_nPlayerIndex = pSplitClient->m_nEntityIndex;
+	msg.m_nSlot = pSplitClient->m_nSplitScreenPlayerSlot;
+	msg.m_Type = SVC_SplitScreen::MSG_REMOVEUSER;
+
+	m_NetChannel->DetachSplitPlayer( msg.m_nSlot );
+
+	SendNetMsg( msg, true );
+}
+
+bool CBaseClient::ProcessSplitScreenUser( NET_SplitScreenUser *msg )
+{
+	if ( IsSplitScreenUser() )
+	{
+		return m_pAttachedTo->ProcessSplitScreenUser( msg );
+	}
+
+	int other = msg->m_nSlot;
+	
+	bool success = false;
+	if ( other == -1 )
+	{
+		// Revert to self
+		//success = m_NetChannel->SetActiveChannel( m_NetChannel );
+	}
+	else
+	{
+		if ( m_SplitScreenUsers[ other ] )
+		{
+			//success = m_NetChannel->SetActiveChannel( m_SplitScreenUsers[ other ]->m_NetChannel );
+		}
+	}
+
+	if ( !success )
+	{
+		Msg( "Unable to set SetActiveChannel to user in slot %d\n", msg->m_nSlot );
+		Assert( 0 );
+		return false;
+	}
+	return true;
+}
+
+bool CBaseClient::IsSplitScreenPartner( const CBaseClient *pOther ) const
+{
+	if ( !pOther )
+		return false;
+
+	if ( pOther->IsSplitScreenUser() && 
+		pOther->m_pAttachedTo == this )
+		return true;
+
+	if ( IsSplitScreenUser() && 
+		m_pAttachedTo == pOther )
+		return true;
+
+	return false;
+}
+
+// Is an actual human player or splitscreen player (not a bot and not a HLTV slot)
+bool CBaseClient::IsHumanPlayer() const
+{
+	if ( !IsConnected() )
+		return false;
+
+	if ( IsHLTV() )
+		return false;
+
+}
+
+bool CBaseClient::CheckConnect()
+{
+	return true;
+}
+
+int CBaseClient::GetNumPlayers()
+{
+	if ( IsSplitScreenUser() )
+	{
+		if ( m_pAttachedTo )
+			return m_pAttachedTo->GetNumPlayers();
+		else
+			return 0;
+	}
+	else
+	{
+		int numPlayers = 0;
+		for ( int k = 0; k < ARRAYSIZE( m_SplitScreenUsers ); ++ k )
+		{
+			if ( m_SplitScreenUsers[k] )
+				++ numPlayers;
+		}
+		return numPlayers;
+	}
+}
+void CBaseClient::SetTraceThreshold( int nThreshold )
+{
+	m_Trace.m_nMinWarningBytes = nThreshold;
 }

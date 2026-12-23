@@ -1164,7 +1164,7 @@ static bool LoadFaceFromPSD( IVTFTexture *pTexture, CUtlBuffer &psdBuffer, int z
 			bool bWarnEdges = false;
 			// now, do alpha to distance coded stuff
 			ImageFormatInfo_t fmtInfo=ImageLoader::ImageFormatInfo( pTexture->Format() );
-			if ( fmtInfo.m_NumAlphaBits == 0 )
+			if ( fmtInfo.m_nNumAlphaBits == 0 )
 			{
 				VTexWarning( "%s: alpha to distance asked for but no alpha channel.\n", info.m_SrcName );
 			}
@@ -1313,7 +1313,7 @@ static bool LoadFaceFromTGA( IVTFTexture *pTexture, CUtlBuffer &tgaBuffer, int z
 			bool bWarnEdges = false;
 			// now, do alpha to distance coded stuff
 			ImageFormatInfo_t fmtInfo=ImageLoader::ImageFormatInfo( pTexture->Format() );
-			if ( fmtInfo.m_NumAlphaBits == 0 )
+			if ( fmtInfo.m_nNumAlphaBits == 0 )
 			{
 				VTexWarning( "%s: alpha to distance asked for but no alpha channel.\n", info.m_SrcName );
 			}

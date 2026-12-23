@@ -1,8 +1,8 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
-//=============================================================================//
+//===========================================================================//
 
 #include "cbase.h"
 #include "particles_simple.h"
@@ -16,7 +16,7 @@ class C_AlyxEmpEffect : public C_BaseEntity
 
 public:
 	void			OnDataChanged( DataUpdateType_t updateType );
-	RenderGroup_t	GetRenderGroup( void );
+	RenderableTranslucencyType_t ComputeTranslucencyType( void );
 
 	void			ClientThink( void );
 	void			NotifyShouldTransmit( ShouldTransmitState_t state );
@@ -49,9 +49,9 @@ END_RECV_TABLE()
 // Purpose: 
 // Output : RenderGroup_t
 //-----------------------------------------------------------------------------
-RenderGroup_t C_AlyxEmpEffect::GetRenderGroup( void )
+RenderableTranslucencyType_t C_AlyxEmpEffect::ComputeTranslucencyType( void )
 {
-	return RENDER_GROUP_TRANSLUCENT_ENTITY;
+	return RENDERABLE_IS_TRANSLUCENT;
 }
 
 //-----------------------------------------------------------------------------

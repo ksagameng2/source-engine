@@ -247,33 +247,33 @@ void CFogUIPanel::OnCommand( const char *command )
 	{
 		if ( m_pFogOverride->IsSelected() == true )
 		{
-			Cbuf_AddText( "fog_override 1\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "fog_override 1\n" );
 		}
 		else
 		{
-			Cbuf_AddText( "fog_override 0\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "fog_override 0\n" );
 		}
 	}
 	else if ( !Q_strcasecmp( command, "FogEnable" ) )
 	{
 		if ( m_pFogEnable->IsSelected() == true )
 		{
-			Cbuf_AddText( "fog_enable 1\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "fog_enable 1\n" );
 		}
 		else
 		{
-			Cbuf_AddText( "fog_enable 0\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "fog_enable 0\n" );
 		}
 	}
 	else if ( !Q_strcasecmp( command, "FogEnableSky" ) )
 	{
 		if ( m_pFogEnableSky->IsSelected() == true )
 		{
-			Cbuf_AddText( "fog_enableskybox 1\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "fog_enableskybox 1\n" );
 		}
 		else
 		{
-			Cbuf_AddText( "fog_enableskybox 0\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "fog_enableskybox 0\n" );
 		}
 	}
 	else if ( !Q_strcasecmp( command, "FarZOverride" ) )
@@ -281,11 +281,11 @@ void CFogUIPanel::OnCommand( const char *command )
 		if ( m_pFarZOverride->IsSelected() == true )
 		{
 			//m_pFarZText->SetText( va( "%i", m_pFarZ->GetValue() ) );
-			Cbuf_AddText( va( "r_farz %i\n", m_pFarZ->GetValue() ) );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "r_farz %i\n", m_pFarZ->GetValue() ) );
 		}
 		else
 		{
-			Cbuf_AddText( "r_farz -1\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "r_farz -1\n" );
 		}
 	}
 	else
@@ -406,12 +406,12 @@ void CFogUIPanel::OnMessage( const KeyValues *params, VPANEL fromPanel )
 		// World
 		if ( fromPanel == m_pFogStart->GetVPanel() )
 		{
-			Cbuf_AddText( va( "fog_start %i\n", m_pFogStart->GetValue() ) );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "fog_start %i\n", m_pFogStart->GetValue() ) );
 			m_pFogStartText->SetText( va( "%i", m_pFogStart->GetValue() ) );
 		}
 		if ( fromPanel == m_pFogEnd->GetVPanel() )
 		{
-			Cbuf_AddText( va( "fog_end %i\n", m_pFogEnd->GetValue() ) );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "fog_end %i\n", m_pFogEnd->GetValue() ) );
 			m_pFogEndText->SetText( va( "%i", m_pFogEnd->GetValue() ) );
 		}
 		if ( fromPanel == m_pFogColorRed->GetVPanel() )
@@ -432,12 +432,12 @@ void CFogUIPanel::OnMessage( const KeyValues *params, VPANEL fromPanel )
 		// Skybox
 		if ( fromPanel == m_pFogStartSky->GetVPanel() )
 		{
-			Cbuf_AddText( va( "fog_startskybox %i\n", m_pFogStartSky->GetValue() ) );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "fog_startskybox %i\n", m_pFogStartSky->GetValue() ) );
 			m_pFogStartTextSky->SetText( va( "%i", m_pFogStartSky->GetValue() ) );
 		}
 		if ( fromPanel == m_pFogEndSky->GetVPanel() )
 		{
-			Cbuf_AddText( va( "fog_endskybox %i\n", m_pFogEndSky->GetValue() ) );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "fog_endskybox %i\n", m_pFogEndSky->GetValue() ) );
 			m_pFogEndTextSky->SetText( va( "%i", m_pFogEndSky->GetValue() ) );
 		}
 		if ( fromPanel == m_pFogColorRedSky->GetVPanel() )
@@ -458,7 +458,7 @@ void CFogUIPanel::OnMessage( const KeyValues *params, VPANEL fromPanel )
 		// FarZ
 		if ( fromPanel == m_pFarZ->GetVPanel() )
 		{
-			Cbuf_AddText( va( "r_farz %i\n", m_pFarZ->GetValue() ) );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "r_farz %i\n", m_pFarZ->GetValue() ) );
 			m_pFarZText->SetText( va( "%i", m_pFarZ->GetValue() ) );
 		}
 	}
@@ -505,11 +505,11 @@ void CFogUIPanel::UpdateFogColors()
 	int iRed = m_pFogColorRed->GetValue();
 	int iGreen = m_pFogColorGreen->GetValue();
 	int iBlue = m_pFogColorBlue->GetValue();
-	Cbuf_AddText( va( "fog_color %i %i %i\n", iRed, iGreen, iBlue ) );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "fog_color %i %i %i\n", iRed, iGreen, iBlue ) );
 	int iRedSky = m_pFogColorRedSky->GetValue();
 	int iGreenSky = m_pFogColorGreenSky->GetValue();
 	int iBlueSky = m_pFogColorBlueSky->GetValue();
-	Cbuf_AddText( va( "fog_colorskybox %i %i %i\n", iRedSky, iGreenSky, iBlueSky ) );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "fog_colorskybox %i %i %i\n", iRedSky, iGreenSky, iBlueSky ) );
 }
 
 //-----------------------------------------------------------------------------

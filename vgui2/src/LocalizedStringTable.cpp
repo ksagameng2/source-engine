@@ -499,7 +499,7 @@ bool CLocalizedStringTable::AddFile( const char *szFileName, const char *pPathID
 						bool bAccepted = true;
 						ucs2 conditional[ MAX_LOCALIZED_CHARS ];
 						ucs2 *tempData = ReadUnicodeToken(data, conditional, MAX_LOCALIZED_CHARS, bQuoted);
-						if ( !bQuoted && conditional[0] == L'[' && conditional[1] == L'$' ) // wcsstr( conditional, L"[$" ) )
+						if ( !bQuoted && conditional[0] == L'[' && ( conditional[1] == L'$' || ( conditional[1] == L'!' && conditional[2] == L'$' ) ) ) // wcsstr( conditional, L"[$" ) )
 						{
 							// Evaluate the conditional tag
 							char cond[MAX_LOCALIZED_CHARS];
@@ -508,8 +508,17 @@ bool CLocalizedStringTable::AddFile( const char *szFileName, const char *pPathID
 
 							// Robin: HACK: Cheesy support for language-based filtering. Main has much better 
 							// support for this, in all KV files, so this will be obsoleted in post-TF2 products.
-							char *pszKey = &cond[2];
 							bool bNot = false;
+							char *pszKey = &cond[1];
+							if ( pszKey[0] == '!' )
+							{
+								bNot = true;
+								pszKey++;
+							}
+							if ( pszKey[0] == '$' )
+							{
+								pszKey++;
+							}
 							if ( pszKey[0] == '!' )
 							{
 								bNot = true;

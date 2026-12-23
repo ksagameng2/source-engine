@@ -152,11 +152,32 @@ bool CLC_ClientInfo::ReadFromBuffer( bf_read &buffer )
 			m_nCustomFiles[i] = 0;
 		}
 	}
-
+	
 #if defined( REPLAY_ENABLED )
 	m_bIsReplay = buffer.ReadOneBit()!=0;
 #endif
 
+	return !buffer.IsOverflowed();
+}
+
+const char *CLC_LoadingProgress::ToString(void) const
+{
+	Q_snprintf(s_text, sizeof(s_text), "%s: LoadingProgress %i", GetName(), 
+		m_nProgress );
+	return s_text;
+}
+
+bool CLC_LoadingProgress::WriteToBuffer( bf_write &buffer )
+{
+	buffer.WriteUBitLong( GetType(), NETMSG_TYPE_BITS );
+	buffer.WriteByte( m_nProgress );
+
+	return !buffer.IsOverflowed();
+}
+
+bool CLC_LoadingProgress::ReadFromBuffer( bf_read &buffer )
+{
+	m_nProgress = buffer.ReadByte();
 	return !buffer.IsOverflowed();
 }
 
@@ -536,6 +557,51 @@ const char *CLC_SaveReplay::ToString() const
 	return s_text;
 }
 #endif
+
+bool CLC_SplitPlayerConnect::WriteToBuffer( bf_write &buffer )
+{
+	buffer.WriteUBitLong( GetType(), NETMSG_TYPE_BITS );
+
+	int numvars = m_UserInfo.Count();
+
+	// Note how many we're sending
+	buffer.WriteByte( numvars );
+
+	for (int i=0; i< numvars; i++ )
+	{
+		cvar_t * cvar = &m_UserInfo[i];
+		buffer.WriteString( cvar->name  );
+		buffer.WriteString( cvar->value );
+	}
+
+	return !buffer.IsOverflowed();
+}
+
+bool CLC_SplitPlayerConnect::ReadFromBuffer( bf_read &buffer )
+{
+	VPROF( "CLC_SplitPlayerConnect::ReadFromBuffer" );
+
+	int numvars = buffer.ReadByte();
+
+	m_UserInfo.RemoveAll();
+
+	for (int i=0; i< numvars; i++ )
+	{
+		cvar_t cvar;
+		buffer.ReadString( cvar.name, sizeof(cvar.name) );
+		buffer.ReadString( cvar.value, sizeof(cvar.value) );
+		m_UserInfo.AddToTail( cvar );
+
+	}
+	return !buffer.IsOverflowed();
+}
+
+const char *CLC_SplitPlayerConnect::ToString(void) const
+{
+	Q_snprintf(s_text, sizeof(s_text), "%s: %i userinfo vars", 
+		GetName(), m_UserInfo.Count() );
+	return s_text;
+}
 
 
 //
@@ -1002,6 +1068,11 @@ bool SVC_VoiceData::WriteToBuffer( bf_write &buffer )
 		buffer.WriteLongLong( m_xuid );
 	}
 
+	for ( int i = 0; i < MAX_SPLITSCREEN_CLIENTS; ++i )
+	{
+		buffer.WriteUBitLong( m_bAudible[i], 1 );
+	}
+
 	return buffer.WriteBits( m_DataOut, m_nLength );
 }
 
@@ -1016,6 +1087,11 @@ bool SVC_VoiceData::ReadFromBuffer( bf_read &buffer )
 	if ( IsX360() )
 	{
 		m_xuid =  buffer.ReadLongLong();
+	}
+
+	for ( int i = 0; i < MAX_SPLITSCREEN_CLIENTS; ++i )
+	{
+		m_bAudible[i] = buffer.ReadUBitLong( 1 ) != 0;
 	}
 
 	m_DataIn = buffer;
@@ -1059,17 +1135,54 @@ const char *NET_Tick::ToString(void) const
 	return s_text;
 }
 
+NET_SplitScreenUser::NET_SplitScreenUser() : m_nSlot( -1 )
+{
+}
+
+NET_SplitScreenUser::NET_SplitScreenUser( int slot )
+{
+	SetSlot( slot );
+}
+
+bool NET_SplitScreenUser::WriteToBuffer( bf_write &buffer )
+{
+	Assert( m_nSlot >= 0 );
+	Assert( m_nSlot < MAX_SPLITSCREEN_CLIENTS );
+	buffer.WriteUBitLong( GetType(), NETMSG_TYPE_BITS );
+	buffer.WriteUBitLong( m_nSlot, MAX_SPLITSCREEN_CLIENT_BITS );
+	return !buffer.IsOverflowed();
+}
+
+bool NET_SplitScreenUser::ReadFromBuffer( bf_read &buffer )
+{
+	VPROF( "NET_SplitScreenUser::ReadFromBuffer" );
+	m_nSlot = buffer.ReadUBitLong( MAX_SPLITSCREEN_CLIENT_BITS );
+	return !buffer.IsOverflowed();
+}
+
+const char *NET_SplitScreenUser::ToString(void) const
+{
+	Q_snprintf(s_text, sizeof(s_text), "%s: slot %d", GetName(), m_nSlot );
+	return s_text;
+}
+
+void NET_SplitScreenUser::SetSlot( int slot )
+{
+	m_nSlot = slot;
+	Assert( m_nSlot < MAX_SPLITSCREEN_CLIENTS );
+}
+
 bool SVC_UserMessage::WriteToBuffer( bf_write &buffer )
 {
 	m_nLength = m_DataOut.GetNumBitsWritten();
 
-	Assert( m_nLength < (1 << NETMSG_LENGTH_BITS) );
-	if ( m_nLength >= (1 << NETMSG_LENGTH_BITS) )
+	Assert( m_nLength < (1 << MAX_USER_MSG_BITS) );
+	if ( m_nLength >= (1 << MAX_USER_MSG_BITS) )
 		return false;
 
 	buffer.WriteUBitLong( GetType(), NETMSG_TYPE_BITS );
 	buffer.WriteByte( m_nMsgType );
-	buffer.WriteUBitLong( m_nLength, NETMSG_LENGTH_BITS );  // max 256 * 8 bits, see MAX_USER_MSG_DATA
+	buffer.WriteUBitLong( m_nLength, MAX_USER_MSG_BITS );  // max 512 * 8 bits, see MAX_USER_MSG_DATA
 	
 	return buffer.WriteBits( m_DataOut.GetData(), m_nLength );
 }
@@ -1078,7 +1191,7 @@ bool SVC_UserMessage::ReadFromBuffer( bf_read &buffer )
 {
 	VPROF( "SVC_UserMessage::ReadFromBuffer" );
 	m_nMsgType = buffer.ReadByte();
-	m_nLength = buffer.ReadUBitLong( NETMSG_LENGTH_BITS ); // max 256 * 8 bits, see MAX_USER_MSG_DATA
+	m_nLength = buffer.ReadUBitLong( MAX_USER_MSG_BITS ); // max 512 * 8 bits, see MAX_USER_MSG_DATA
 	m_DataIn = buffer;
 	return buffer.SeekRelative( m_nLength );
 }
@@ -2065,5 +2178,87 @@ const char *SVC_GetCvarValue::ToString(void) const
 {
 	Q_snprintf( s_text, sizeof(s_text), "%s: cvar: %s, cookie: %d", GetName(), m_szCvarName, m_iCookie );
 	return s_text;
-} 
+}
 
+
+bool SVC_PaintmapData::WriteToBuffer( bf_write &buffer )
+{
+	m_nLength = m_DataOut.GetNumBitsWritten();
+	buffer.WriteUBitLong( GetType(), NETMSG_TYPE_BITS );
+
+	// write data
+	buffer.WriteLong( m_nLength ); 
+	buffer.WriteBits( m_DataOut.GetData(), m_nLength );
+	return !buffer.IsOverflowed();
+}
+
+bool SVC_PaintmapData::ReadFromBuffer( bf_read &buffer )
+{
+	VPROF( "SVC_PaintmapData::ReadFromBuffer" );
+
+	//read data
+	m_nLength = buffer.ReadLong();
+	m_DataIn = buffer;
+	return buffer.SeekRelative( m_nLength );
+}
+
+const char *SVC_PaintmapData::ToString(void) const
+{
+	Q_snprintf(s_text, sizeof(s_text), "%s: bytes %i", GetName(), Bits2Bytes(m_nLength) );
+	return s_text;
+}
+
+bool SVC_SplitScreen::WriteToBuffer( bf_write &buffer )
+{
+	Assert( m_nSlot >= 0 );
+	Assert( m_nSlot < MAX_SPLITSCREEN_CLIENTS );
+
+	buffer.WriteUBitLong( GetType(), NETMSG_TYPE_BITS );
+
+	buffer.WriteUBitLong( (uint32)m_Type, MSG_TYPE_BITS );
+	switch ( m_Type )
+	{
+	default:
+	case MSG_ADDUSER:
+	case MSG_REMOVEUSER:
+		buffer.WriteUBitLong( m_nSlot, MAX_SPLITSCREEN_CLIENT_BITS );
+		buffer.WriteUBitLong( m_nPlayerIndex, MAX_EDICT_BITS );
+		break;
+	}
+	return !buffer.IsOverflowed();
+}
+
+bool SVC_SplitScreen::ReadFromBuffer( bf_read &buffer )
+{
+	VPROF( "SVC_SplitScreen::ReadFromBuffer" );
+	m_Type = (SVC_SplitScreen::ESplitScreenMessageType)buffer.ReadUBitLong( MSG_TYPE_BITS );
+	switch ( m_Type )
+	{
+	default:
+	case MSG_ADDUSER:
+	case MSG_REMOVEUSER:
+		m_nSlot = buffer.ReadUBitLong( MAX_SPLITSCREEN_CLIENT_BITS );
+		m_nPlayerIndex = buffer.ReadUBitLong( MAX_EDICT_BITS );
+		break;
+	}
+	return !buffer.IsOverflowed();
+}
+
+const char *SVC_SplitScreen::ToString(void) const
+{
+	char const *pDesc = "adduser";
+	switch ( m_Type )
+	{
+	default:
+		break;
+	case MSG_ADDUSER:
+		pDesc = "adduser";
+		break;
+	case MSG_REMOVEUSER:
+		pDesc = "removeuser";
+		break;
+	}
+
+	Q_snprintf(s_text, sizeof(s_text), "%s: %s slot %d [%d]", GetName(), pDesc, m_nSlot, m_nPlayerIndex );
+	return s_text;
+} 

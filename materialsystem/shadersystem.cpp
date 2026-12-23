@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -9,10 +9,10 @@
 #include "materialsystem_global.h"
 #include "filesystem.h"
 #include "tier1/utldict.h"
-#include "shaderlib/ShaderDLL.h"
+#include "shaderlib/shaderdll.h"
 #include "texturemanager.h"
 #include "itextureinternal.h"
-#include "IHardwareConfigInternal.h"
+#include "ihardwareconfiginternal.h"
 #include "tier1/utlstack.h"
 #include "tier1/utlbuffer.h"
 #include "mathlib/vmatrix.h"
@@ -21,18 +21,23 @@
 #include "tier0/icommandline.h"
 #include "shaderlib/cshader.h"
 #include "tier1/convar.h"
-#include "tier1/KeyValues.h"
+#include "tier1/keyvalues.h"
 #include "shader_dll_verify.h"
 #include "tier0/vprof.h"
+// #include "tier1/tier1_logging.h"
 
 // NOTE: This must be the last file included!
 #include "tier0/memdbgon.h"
-#include "mat_stub.h"
+
+#ifdef _PS3
+#define g_pShaderAPI ShaderAPI()
+#define ShaderApiParam( x ) g_pShaderAPIDX8
+#else
+#define ShaderApiParam( x ) x
+#endif
 
 
 //#define DEBUG_DEPTH 1
-
-CDummyTextureInternal g_BitchCubemapTexture("bitch_cubemap");
 
 //-----------------------------------------------------------------------------
 // Lovely convars
@@ -40,6 +45,7 @@ CDummyTextureInternal g_BitchCubemapTexture("bitch_cubemap");
 static ConVar mat_showenvmapmask( "mat_showenvmapmask", "0" );
 static ConVar mat_debugdepth( "mat_debugdepth", "0" );
 extern ConVar mat_supportflashlight;
+
 
 //-----------------------------------------------------------------------------
 // Implementation of the shader system
@@ -52,13 +58,13 @@ public:
 	// Methods of IShaderSystem
 	virtual ShaderAPITextureHandle_t GetShaderAPITextureBindHandle( ITexture *pTexture, int nFrameVar, int nTextureChannel = 0 );
 
-	virtual void		BindTexture( Sampler_t sampler1, ITexture *pTexture, int nFrame = 0 );
-	virtual void		BindTexture( Sampler_t sampler1, Sampler_t sampler2, ITexture *pTexture, int nFrame = 0 );
+	virtual void		BindTexture( Sampler_t sampler1, TextureBindFlags_t nBindFlags, ITexture *pTexture, int nFrame = 0 );
+	virtual void		BindTexture( Sampler_t sampler1, Sampler_t sampler2, TextureBindFlags_t nBindFlags, ITexture *pTexture, int nFrame = 0 );
+	virtual void		BindVertexTexture( VertexTextureSampler_t vtSampler, ITexture *pTexture, int nFrame = 0 );
 
 	virtual void		TakeSnapshot( );
-	virtual void		DrawSnapshot( bool bMakeActualDrawCall = true );
+	virtual void		DrawSnapshot( const unsigned char *pInstanceCommandBuffer, bool bMakeActualDrawCall = true );
 	virtual bool		IsUsingGraphics() const;
-	virtual bool		CanUseEditorMaterials() const;
 
 	// Methods of IShaderSystemInternal
 	virtual void		Init();
@@ -80,7 +86,7 @@ public:
 	virtual void		InitShaderInstance( IShader *pShader, IMaterialVar **params, const char *pMaterialName, const char *pTextureGroupName );
 	virtual bool		InitRenderState( IShader *pShader, int numParams, IMaterialVar **params, ShaderRenderState_t* pRenderState, char const* pMaterialName );
 	virtual void		CleanupRenderState( ShaderRenderState_t* pRenderState );
-	virtual void		DrawElements( IShader *pShader, IMaterialVar **params, ShaderRenderState_t* pShaderState, VertexCompressionType_t vertexCompression, uint32 nVarChangeID );
+	virtual void		DrawElements( IShader *pShader, IMaterialVar **params, ShaderRenderState_t* pShaderState, VertexCompressionType_t vertexCompression, uint32 nVarChangeID, uint32 nModulationFlags, bool bRenderingPreTessPatchMesh );
 
 	// Used to iterate over all shaders for editing purposes
 	virtual int			ShaderCount() const;
@@ -88,11 +94,12 @@ public:
 
 	// Methods of IShaderInit
 	virtual void		LoadTexture( IMaterialVar *pTextureVar, const char *pTextureGroupName, int nAdditionalCreationFlags = 0 );
-	virtual void		LoadBumpMap( IMaterialVar *pTextureVar, const char *pTextureGroupName );
+	virtual void		LoadBumpMap( IMaterialVar *pTextureVar, const char *pTextureGroupName, int nAdditionalCreationFlags = 0 );
 	virtual void		LoadCubeMap( IMaterialVar **ppParams, IMaterialVar *pTextureVar, int nAdditionalCreationFlags = 0 );
 
-	// Used to prevent re-entrant rendering from warning messages
-	void				BufferSpew( SpewType_t spewType, const Color &c, const char *pMsg );
+	bool CanUseEditorMaterials() const;
+
+	virtual void AddShaderComboInformation( const ShaderComboSemantics_t *pSemantics );
 
 private:
 	struct ShaderDLLInfo_t
@@ -150,9 +157,6 @@ private:
 	// Computes vertex format + usage from a particular snapshot
 	bool ComputeVertexFormatFromSnapshot( IMaterialVar **params, ShaderRenderState_t* pRenderState );
 
-	// Used to prevent re-entrant rendering from warning messages
-	void PrintBufferedSpew( void );
-
 	// Gets at the current snapshot
 	StateSnapshot_t CurrentStateSnapshot();
 
@@ -173,10 +177,7 @@ private:
 	// List of all DLLs containing shaders
 	CUtlVector< ShaderDLLInfo_t > m_ShaderDLLs;
 
-	// Used to prevent re-entrant rendering from warning messages
-	SpewOutputFunc_t m_SaveSpewOutput;
 
-	CUtlBuffer m_StoredSpew;
 
 	// Render state we're drawing with
 	ShaderRenderState_t* m_pRenderState;
@@ -230,7 +231,7 @@ const char *CShaderSystem::s_pDebugShaderName[MATERIAL_DEBUG_COUNT]	=
 //-----------------------------------------------------------------------------
 // Constructor
 //-----------------------------------------------------------------------------
-CShaderSystem::CShaderSystem() : m_StoredSpew( 0, 512, 0 ), m_bForceUsingGraphicsReturnTrue( false )
+CShaderSystem::CShaderSystem() : m_bForceUsingGraphicsReturnTrue( false )
 {
 }
 
@@ -240,8 +241,6 @@ CShaderSystem::CShaderSystem() : m_StoredSpew( 0, 512, 0 ), m_bForceUsingGraphic
 //-----------------------------------------------------------------------------
 void CShaderSystem::Init()
 {
-	m_SaveSpewOutput = NULL;
-	
 	m_bForceUsingGraphicsReturnTrue = false;
 	if ( CommandLine()->FindParm( "-noshaderapi" ) ||
 		 CommandLine()->FindParm( "-makereslists" ) )
@@ -313,11 +312,15 @@ void CShaderSystem::LoadAllShaderDLLs( )
 	// Add the shaders to the dictionary of shaders...
 	SetupShaderDictionary( i );
 
+#if defined( _PS3 )
+	LoadShaderDLL( "stdshader_dx9" DLL_EXT_STRING );
+#else // _PS3
+
 	// 360 has the the debug shaders in its dx9 dll
 	if ( IsPC() || !IsX360() )
 	{
 		// Always need the debug shaders
-		LoadShaderDLL( "stdshader_dbg" DLL_EXT_STRING );
+		LoadShaderDLL( "stdshader_dbg" );
 	}
 
 	// Load up standard shader DLLs...
@@ -326,11 +329,11 @@ void CShaderSystem::LoadAllShaderDLLs( )
 	dxSupportLevel /= 10;
 
 	// 360 only supports its dx9 dll
-	int dxStart = IsX360() ? 9 : 6;
+	int dxStart = 9;
 	char buf[32];
 	for ( i = dxStart; i <= dxSupportLevel; ++i )
 	{
-		Q_snprintf( buf, sizeof( buf ), "stdshader_dx%d%s", i, DLL_EXT_STRING );
+		Q_snprintf( buf, sizeof( buf ), "stdshader_dx%d", i );
 		LoadShaderDLL( buf );
 	}
 
@@ -351,43 +354,16 @@ void CShaderSystem::LoadAllShaderDLLs( )
 	// For fast-iteration debugging
 	if ( CommandLine()->FindParm( "-testshaders" ) )
 	{
-		LoadShaderDLL( "shader_test" DLL_EXT_STRING );
+		LoadShaderDLL( "shader_test" );
 	}
 #endif
-}
-
-const char *COM_GetModDirectory()
-{
-	static char modDir[MAX_PATH];
-	if ( Q_strlen( modDir ) == 0 )
-	{
-		const char *gamedir = CommandLine()->ParmValue("-game", CommandLine()->ParmValue( "-defaultgamedir", "hl2" ) );
-		Q_strncpy( modDir, gamedir, sizeof(modDir) );
-		if ( strchr( modDir, '/' ) || strchr( modDir, '\\' ) )
-		{
-			Q_StripLastDir( modDir, sizeof(modDir) );
-			int dirlen = Q_strlen( modDir );
-			Q_strncpy( modDir, gamedir + dirlen, sizeof(modDir) - dirlen );
-		}
-	}
-
-	return modDir;
+#endif // !_PS3
 }
 
 void CShaderSystem::LoadModShaderDLLs( int dxSupportLevel )
 {
-	if ( IsX360() )
+	if ( IsGameConsole() )
 		return;
-
-	// Don't do this for Valve mods. They don't need them, and attempting to load them is an opportunity for cheaters to get their code into the process
-	const char *pGameDir = COM_GetModDirectory();
-	if ( !Q_stricmp( pGameDir, "hl2" ) || !Q_stricmp( pGameDir, "cstrike" ) || !Q_stricmp( pGameDir, "cstrike_beta" ) ||
-		!Q_stricmp( pGameDir, "hl2mp" ) || !Q_stricmp( pGameDir, "lostcoast" ) || !Q_stricmp( pGameDir, "episodic" ) ||
-		!Q_stricmp( pGameDir, "portal" ) || !Q_stricmp( pGameDir, "ep2" ) || !Q_stricmp( pGameDir, "dod" ) ||
-		!Q_stricmp( pGameDir, "tf" ) || !Q_stricmp( pGameDir, "tf_beta" ) || !Q_stricmp( pGameDir, "hl1" ) )
-	{
-		return;
-	}
 
 	const char *pModShaderPathID = "GAMEBIN";
 
@@ -397,7 +373,7 @@ void CShaderSystem::LoadModShaderDLLs( int dxSupportLevel )
 	int dxStart = 6;
 	for ( int i = dxStart; i <= dxSupportLevel; ++i )
 	{
-		Q_snprintf( buf, sizeof( buf ), "game_shader_dx%d%s", i, DLL_EXT_STRING );
+		Q_snprintf( buf, sizeof( buf ), "game_shader_dx%d", i );
 		LoadShaderDLL( buf, pModShaderPathID, true );
 	}
 
@@ -406,7 +382,7 @@ void CShaderSystem::LoadModShaderDLLs( int dxSupportLevel )
 	const char *pFilename = g_pFullFileSystem->FindFirstEx( "game_shader_generic*", pModShaderPathID, &findHandle );
 	while ( pFilename )
 	{
-		Q_snprintf( buf, sizeof( buf ), "%s%s", pFilename, DLL_EXT_STRING );
+		Q_snprintf( buf, sizeof( buf ), "%s", pFilename );
 		LoadShaderDLL( buf, pModShaderPathID, true );
 
 		pFilename = g_pFullFileSystem->FindNext( findHandle );
@@ -447,8 +423,7 @@ extern "C"
 
 void CShaderSystem::VerifyBaseShaderDLL( CSysModule *pModule )
 {
-//#if defined( _WIN32 ) && !defined( _X360 )
-#if 0
+#if defined( _WIN32 ) && !defined( _X360 )
 	const char *pErrorStr = "Corrupt save data settings.";
 
 	unsigned char *testData1 = new unsigned char[SHADER_DLL_VERIFY_DATA_LEN1];
@@ -493,6 +468,7 @@ void CShaderSystem::VerifyBaseShaderDLL( CSysModule *pModule )
 //-----------------------------------------------------------------------------
 bool CShaderSystem::LoadShaderDLL( const char *pFullPath, const char *pPathID, bool bModShaderDLL )
 {
+#ifndef _PS3
 	if ( !pFullPath && !pFullPath[0] )
 		return true;
 
@@ -533,6 +509,14 @@ bool CShaderSystem::LoadShaderDLL( const char *pFullPath, const char *pPathID, b
 		g_pFullFileSystem->UnloadModule( hInstance );
 		return false;
 	}
+
+#else
+
+	CSysModule *hInstance = NULL;
+	IShaderDLLInternal *pShaderDLL = GetShaderDLLInternal();
+	pShaderDLL->Connect( Sys_GetFactoryThis(), false );
+
+#endif
 
 	// FIXME: We need to do some sort of shader validation here for anticheat.
 
@@ -615,7 +599,7 @@ void CShaderSystem::UnloadShaderDLL( const char *pFullPath )
 //-----------------------------------------------------------------------------
 // Make sure these match the bits in imaterial.h
 //-----------------------------------------------------------------------------
-static const char* s_pShaderStateString[] =
+static char* s_pShaderStateString[] =
 {
 	"$debug",
 	"$no_fullbright",
@@ -627,7 +611,7 @@ static const char* s_pShaderStateString[] =
 	"$selfillum",
 	"$additive",
 	"$alphatest",
-	"$multipass",
+	"$pseudotranslucent",
 	"$znearer",
 	"$model",
 	"$flat",
@@ -636,7 +620,7 @@ static const char* s_pShaderStateString[] =
 	"$ignorez",
 	"$decal",
 	"$envmapsphere",
-	"$noalphamod",
+	"$xxxxxxunusedxxxxx",
 	"$envmapcameraspace",
 	"$basealphaenvmapmask",
 	"$translucent",
@@ -648,6 +632,8 @@ static const char* s_pShaderStateString[] =
 	"$halflambert",
 	"$wireframe",
 	"$allowalphatocoverage",
+	"$alphamodifiedbyproxy_DO_NOT_SET_IN_VMT", // This one is only used as a flag from code externally.  Isnt' to be st in vmt files.
+	"$vertexfog",
 
 	""			// last one must be null
 };
@@ -680,17 +666,24 @@ void CShaderSystem::SetupShaderDictionary( int nShaderDLLIndex )
 {
 	// We could have put the shader dictionary into each shader DLL
 	// I'm not sure if that makes this system any less secure than it already is
-	int i;
 	ShaderDLLInfo_t &info = m_ShaderDLLs[nShaderDLLIndex];
+
+	for ( int i = 0; i < info.m_pShaderDLL->ShaderComboSemanticsCount(); i++ )
+	{
+		const ShaderComboSemantics_t *pSemantics = info.m_pShaderDLL->GetComboSemantics( i );
+		g_pShaderAPI->AddShaderComboInformation( pSemantics );
+	}
+
+
 	int nCount = info.m_pShaderDLL->ShaderCount();
-	for ( i = 0; i < nCount; ++i )
+	for ( int i = 0; i < nCount; ++i )
 	{
 		IShader *pShader = info.m_pShaderDLL->GetShader( i );
 		const char *pShaderName = pShader->GetName();
 
 #ifdef POSIX
-		if (CommandLine()->FindParm("-glmspew"))
-			printf("CShaderSystem::SetupShaderDictionary: %s", pShaderName );
+		//if (CommandLine()->FindParm("-glmspew"))
+		//	printf("CShaderSystem::SetupShaderDictionary: %s", pShaderName );
 #endif
 		
 		// Make sure it doesn't try to override another shader DLL's names.
@@ -859,75 +852,6 @@ void CShaderSystem::CleanUpDebugMaterials()
 	}
 }
 
-
-//-----------------------------------------------------------------------------
-// Deal with buffering of spew while doing shader draw so that we don't get 
-// recursive spew during precache due to fonts not being loaded, etc.
-//-----------------------------------------------------------------------------
-CThreadFastMutex g_StgoredSpewMutex;
-void CShaderSystem::BufferSpew( SpewType_t spewType, const Color &c, const char *pMsg )
-{
-	AUTO_LOCK( g_StgoredSpewMutex );
-	m_StoredSpew.PutInt( spewType );
-	m_StoredSpew.PutChar( c.r() );
-	m_StoredSpew.PutChar( c.g() );
-	m_StoredSpew.PutChar( c.b() );
-	m_StoredSpew.PutChar( c.a() );
-	m_StoredSpew.PutString( pMsg );
-}
-
-void CShaderSystem::PrintBufferedSpew( void )
-{
-	AUTO_LOCK( g_StgoredSpewMutex );
-	while ( m_StoredSpew.GetBytesRemaining() > 0 )
-	{
-		SpewType_t spewType	= (SpewType_t)m_StoredSpew.GetInt();
-		
-		unsigned char r, g, b, a;
-		r = m_StoredSpew.GetChar();
-		g = m_StoredSpew.GetChar();
-		b = m_StoredSpew.GetChar();
-		a = m_StoredSpew.GetChar();
-
-		Color c( r, g, b, a );
-		
-		int nLen = m_StoredSpew.PeekStringLength();
-		if ( nLen )
-		{
-			char *pBuf = (char*)_alloca( nLen );
-			m_StoredSpew.GetStringManualCharCount( pBuf, nLen );
-			ColorSpewMessage( spewType, &c, "%s", pBuf );
-		}
-		else
-		{
-			break;
-		}
-	}
-
-	m_StoredSpew.Clear();
-}
-
-static SpewRetval_t MySpewOutputFunc( SpewType_t spewType, char const *pMsg )
-{
-	AUTO_LOCK( g_StgoredSpewMutex );
-	Color c = *GetSpewOutputColor();
-	s_ShaderSystem.BufferSpew( spewType, c, pMsg );
-
-	switch( spewType )
-	{
-	case SPEW_MESSAGE:
-	case SPEW_WARNING:
-	case SPEW_LOG:
-		return SPEW_CONTINUE;
-
-	case SPEW_ASSERT:
-	case SPEW_ERROR:
-	default:
-		return SPEW_DEBUGGER;
-	}
-}
-
-
 //-----------------------------------------------------------------------------
 // Deals with shader draw
 //-----------------------------------------------------------------------------
@@ -936,15 +860,6 @@ void CShaderSystem::PrepForShaderDraw( IShader *pShader,
 {
 	Assert( !m_pRenderState );
 
-	// 360 runs the console remotely, spew cannot cause the matsys to be reentrant
-	// 360 sidesteps the other negative affect that *all* buffered spew redirects as warning text
-	if ( IsPC() || !IsX360() )
-	{
-		Assert( !m_SaveSpewOutput );
-		m_SaveSpewOutput = GetSpewOutputFunc();
-		SpewOutputFunc( MySpewOutputFunc );
-	}
-
 	m_pRenderState = pRenderState;
 	m_nModulation = nModulation;
 	m_nRenderPass = 0;
@@ -952,22 +867,28 @@ void CShaderSystem::PrepForShaderDraw( IShader *pShader,
 
 void CShaderSystem::DoneWithShaderDraw()
 {
-	if ( IsPC() || !IsX360() )
-	{
-		SpewOutputFunc( m_SaveSpewOutput );
-		PrintBufferedSpew();
-		m_SaveSpewOutput = NULL;
-	}
-
 	m_pRenderState = NULL;
 }
 
+
+#ifdef _DEBUG
+#pragma warning (disable:4189)
+#endif
 
 //-----------------------------------------------------------------------------
 // Call the SHADER_PARAM_INIT block of the shaders
 //-----------------------------------------------------------------------------
 void CShaderSystem::InitShaderParameters( IShader *pShader, IMaterialVar **params, const char *pMaterialName )
 {
+#ifdef _DEBUG
+	if ( IsFlagSet( params, MATERIAL_VAR_DEBUG ) )
+	{
+		// Putcher breakpoint here to catch the rendering of a material
+		// marked for debugging ($debug = 1 in a .vmt file) init params version
+		int x = 0;
+	}
+#endif
+
 	// Let the derived class do its thing
 	PrepForShaderDraw( pShader, params, 0, 0 );
 	pShader->InitShaderParams( params, pMaterialName );
@@ -986,13 +907,13 @@ void CShaderSystem::InitShaderParameters( IShader *pShader, IMaterialVar **param
 
 	// Initialize all shader params based on their type...
 	int i;
-	for ( i = pShader->GetNumParams(); --i >= 0; )
+	for ( i = pShader->GetParamCount(); --i >= 0; )
 	{
 		// Don't initialize parameters that are already set up
 		if (params[i]->IsDefined())
 			continue;
 
-		int type = pShader->GetParamType( i );
+		int type = pShader->GetParamInfo( i ).m_Type;
 		switch( type )
 		{
 		case SHADER_PARAM_TYPE_TEXTURE:
@@ -1033,14 +954,6 @@ void CShaderSystem::InitShaderParameters( IShader *pShader, IMaterialVar **param
 				params[i]->SetMatrixValue( identity );
 			}
 			break;
-		case SHADER_PARAM_TYPE_MATRIX4X2:
-			{
-				VMatrix identity;
-				MatrixSetIdentity( identity );
-				params[i]->SetMatrixValue( identity );
-			}
-			break;
-
 
 		default:
 			Assert(0);
@@ -1048,6 +961,9 @@ void CShaderSystem::InitShaderParameters( IShader *pShader, IMaterialVar **param
 	}
 }
 
+#ifdef _DEBUG
+#pragma warning (default:4189)
+#endif
 
 //-----------------------------------------------------------------------------
 // Call the SHADER_INIT block of the shaders
@@ -1171,16 +1087,15 @@ void CShaderSystem::ComputeRenderStateFlagsFromSnapshot( ShaderRenderState_t* pR
 int CShaderSystem::GetModulationSnapshotCount( IMaterialVar **params )
 {
 	int nSnapshotCount = SnapshotTypeCount();
-	if ( !MaterialSystem()->CanUseEditorMaterials() )
-	{
-		if( !IsFlag2Set( params, MATERIAL_VAR2_NEEDS_BAKED_LIGHTING_SNAPSHOTS ) )
-		{
-			nSnapshotCount /= 2;
-		}
-	}
-
 	return nSnapshotCount;
 }
+
+#define SET_FLAGS2B( nFlag, bState ) 			\
+    if ( bState )								\
+	    SET_FLAGS2( nFlag );					\
+    else										\
+        CLEAR_FLAGS2( nFlag );
+
 
 void CShaderSystem::InitStateSnapshots( IShader *pShader, IMaterialVar **params, ShaderRenderState_t* pRenderState )
 {
@@ -1193,120 +1108,58 @@ void CShaderSystem::InitStateSnapshots( IShader *pShader, IMaterialVar **params,
 	}
 #endif
 
-	// Store off the current alpha + color modulations
-	float alpha;
-	float color[3];
-	params[COLOR]->GetVecValue( color, 3 );
-	alpha = params[ALPHA]->GetFloatValue( );
-	bool bBakedLighting = IsFlag2Set( params, MATERIAL_VAR2_USE_FIXED_FUNCTION_BAKED_LIGHTING );
+	// Store off the current settings
+	bool bPaint = IsFlag2Set( params, MATERIAL_VAR2_USE_PAINT );
 	bool bFlashlight = IsFlag2Set( params, MATERIAL_VAR2_USE_FLASHLIGHT );
 	bool bEditor = IsFlag2Set( params, MATERIAL_VAR2_USE_EDITOR );
-//	bool bSupportsFlashlight = IsFlag2Set( params, MATERIAL_VAR2_SUPPORTS_FLASHLIGHT );
-	float white[3] = { 1, 1, 1 };
-	float grey[3] = { .5, .5, .5 };
+
+	bool bGBuffer0 = IsFlag2Set( params, MATERIAL_VAR2_USE_GBUFFER0 );
+	bool bGBuffer1 = IsFlag2Set( params, MATERIAL_VAR2_USE_GBUFFER1 );
 
 	int nSnapshotCount = GetModulationSnapshotCount( params );
 
 	// If the current mod does not use the flashlight, skip all flashlight snapshots (saves a ton of memory)
 	bool bModUsesFlashlight = ( mat_supportflashlight.GetInt() != 0 );
-
-	for (int i = 0; i < nSnapshotCount; ++i)
+	bool bCanSupportGBuffer = ( MaterialSystem()->GetConfigurationFlags() & MATCONFIG_FLAGS_SUPPORT_GBUFFER ) != 0;
+	bool bCanSupportPaint = true; //FIXME g_pConfig->m_bPaintInGame;
+	for ( int i = 0; i < nSnapshotCount; ++i )
 	{
-		if ( ( i & SHADER_USING_FLASHLIGHT ) &&
-			 !bModUsesFlashlight )
+		// skipping this snapshot?
+		if ( 
+			( ( i & SHADER_USING_PAINT ) && !bCanSupportPaint ) ||												// skipping paint for mods that don't use it
+			( ( i & SHADER_USING_FLASHLIGHT ) && !bModUsesFlashlight ) ||										// skipping flashlight for mods that don't use it
+			( ( i & SHADER_USING_FLASHLIGHT ) && ( i & ( SHADER_USING_GBUFFER0 | SHADER_USING_GBUFFER1 ) ) ) ||	// skipping flashlight with gbuffer
+			( ( i & SHADER_USING_EDITOR ) && ( !CanUseEditorMaterials() ) ) ||									// skipping editor
+			( ( i & ( SHADER_USING_GBUFFER0 | SHADER_USING_GBUFFER1 ) ) && !bCanSupportGBuffer )				// skipping gbuffer if not supported
+			)
 		{
 			pRenderState->m_pSnapshots[i].m_nPassCount = 0;
 			continue;
 		}
 
-		// Set modulation to force particular code paths
-		if (i & SHADER_USING_COLOR_MODULATION)
-		{
-			params[COLOR]->SetVecValue( grey, 3 );
-		}
-		else
-		{
-			params[COLOR]->SetVecValue( white, 3 );
-		}
-
-		if (i & SHADER_USING_ALPHA_MODULATION)
-		{
-			params[ALPHA]->SetFloatValue( grey[0] );
-		}
-		else
-		{
-			params[ALPHA]->SetFloatValue( white[0] );
-		}
-
-		if ( i & SHADER_USING_FLASHLIGHT )
-		{
-//			if ( !bSupportsFlashlight )
-//			{
-//				pRenderState->m_pSnapshots[i].m_nPassCount = 0;
-//				continue;
-//			}
-			SET_FLAGS2( MATERIAL_VAR2_USE_FLASHLIGHT );
-		}
-		else
-		{
-			CLEAR_FLAGS2( MATERIAL_VAR2_USE_FLASHLIGHT );
-		}
-
-		if ( i & SHADER_USING_EDITOR )
-		{
-			SET_FLAGS2( MATERIAL_VAR2_USE_EDITOR );
-		}
-		else
-		{
-			CLEAR_FLAGS2( MATERIAL_VAR2_USE_EDITOR );
-		}
-
-		if ( i & SHADER_USING_FIXED_FUNCTION_BAKED_LIGHTING )
-		{
-			SET_FLAGS2( MATERIAL_VAR2_USE_FIXED_FUNCTION_BAKED_LIGHTING );
-		}
-		else
-		{
-			CLEAR_FLAGS2( MATERIAL_VAR2_USE_FIXED_FUNCTION_BAKED_LIGHTING );
-		}
+		SET_FLAGS2B( MATERIAL_VAR2_USE_FLASHLIGHT, ( i & SHADER_USING_FLASHLIGHT ) );
+		SET_FLAGS2B( MATERIAL_VAR2_USE_EDITOR, ( i & SHADER_USING_EDITOR ) );
+		SET_FLAGS2B( MATERIAL_VAR2_USE_PAINT, ( i & SHADER_USING_PAINT ) );
+		SET_FLAGS2B( MATERIAL_VAR2_USE_GBUFFER0, ( i & SHADER_USING_GBUFFER0 ) );
+		SET_FLAGS2B( MATERIAL_VAR2_USE_GBUFFER1, ( i & SHADER_USING_GBUFFER1 ) );
 
 		PrepForShaderDraw( pShader, params, pRenderState, i );
 
 		// Now snapshot how we're going to draw
+		// NOTE: We're in a half-way point here; modulation flags should be entirely computed here
+		// but I want to minimize code change while fixing the alpha-modulation related 
+		// problem that the modulation flag isn't bring driven by the per-instance modulation alpha state
 		pRenderState->m_pSnapshots[i].m_nPassCount = 0;
-		pShader->DrawElements( params, i, g_pShaderShadow, 0, VERTEX_COMPRESSION_NONE, &(pRenderState->m_pSnapshots[i].m_pContextData[0] ) );
+		pShader->DrawElements( params, i, g_pShaderShadow, 0, VERTEX_COMPRESSION_NONE, &(pRenderState->m_pSnapshots[i].m_pContextData[0] ), &(pRenderState->m_pSnapshots[i].m_pInstanceData[0] ) );
 		DoneWithShaderDraw();
 	}
 
-	// Restore alpha + color modulation
-	params[COLOR]->SetVecValue( color, 3 );
-	params[ALPHA]->SetFloatValue( alpha );
-	if( bBakedLighting )
-	{
-		SET_FLAGS2( MATERIAL_VAR2_USE_FIXED_FUNCTION_BAKED_LIGHTING );
-	}
-	else
-	{
-		CLEAR_FLAGS2( MATERIAL_VAR2_USE_FIXED_FUNCTION_BAKED_LIGHTING );
-	}
-
-	if( bEditor )
-	{
-		SET_FLAGS2( MATERIAL_VAR2_USE_EDITOR );
-	}
-	else
-	{
-		CLEAR_FLAGS2( MATERIAL_VAR2_USE_EDITOR );
-	}
-
-	if( bFlashlight )
-	{
-		SET_FLAGS2( MATERIAL_VAR2_USE_FLASHLIGHT );
-	}
-	else
-	{
-		CLEAR_FLAGS2( MATERIAL_VAR2_USE_FLASHLIGHT );
-	}
+	// restore flags
+	SET_FLAGS2B( MATERIAL_VAR2_USE_PAINT, bPaint );
+	SET_FLAGS2B( MATERIAL_VAR2_USE_EDITOR, bEditor );
+	SET_FLAGS2B( MATERIAL_VAR2_USE_FLASHLIGHT, bFlashlight );
+	SET_FLAGS2B( MATERIAL_VAR2_USE_GBUFFER0, bGBuffer0 );
+	SET_FLAGS2B( MATERIAL_VAR2_USE_GBUFFER1, bGBuffer1 );
 }
 
 #ifdef _DEBUG
@@ -1367,10 +1220,6 @@ static void OutputVertexFormat( VertexFormat_t format )
 	if( format & VERTEX_BONE_INDEX )
 	{
 		Warning( "VERTEX_BONE_INDEX|" );
-	}
-	if( format & VERTEX_FORMAT_VERTEX_SHADER )
-	{
-		Warning( "VERTEX_FORMAT_VERTEX_SHADER|" );
 	}
 	Warning( "\nBone weights: %d\n", NumBoneWeights( format ) );
 	Warning( "user data size: %d (%s)\n", UserDataSize( format ),
@@ -1439,7 +1288,11 @@ bool CShaderSystem::ComputeVertexFormatFromSnapshot( IMaterialVar **params, Shad
 	{
 		numSnapshots += pRenderState->m_pSnapshots[SHADER_USING_FLASHLIGHT].m_nPassCount;
 	}
-	if ( MaterialSystem()->CanUseEditorMaterials() )
+	if (nModulationSnapshotCount >= SHADER_USING_PAINT)
+	{
+		numSnapshots += pRenderState->m_pSnapshots[SHADER_USING_PAINT].m_nPassCount;
+	}
+	if ( CanUseEditorMaterials() )
 	{
 		numSnapshots += pRenderState->m_pSnapshots[SHADER_USING_EDITOR].m_nPassCount;
 	}
@@ -1453,7 +1306,11 @@ bool CShaderSystem::ComputeVertexFormatFromSnapshot( IMaterialVar **params, Shad
 	{
 		AddSnapshotsToList( &pRenderState->m_pSnapshots[SHADER_USING_FLASHLIGHT], snapshotID, pSnapshots );
 	}
-	if ( MaterialSystem()->CanUseEditorMaterials() )
+	if (nModulationSnapshotCount >= SHADER_USING_PAINT)
+	{
+		AddSnapshotsToList( &pRenderState->m_pSnapshots[SHADER_USING_PAINT], snapshotID, pSnapshots );
+	}
+	if ( CanUseEditorMaterials() )
 	{
 		AddSnapshotsToList( &pRenderState->m_pSnapshots[SHADER_USING_EDITOR], snapshotID, pSnapshots );
 	}
@@ -1461,14 +1318,13 @@ bool CShaderSystem::ComputeVertexFormatFromSnapshot( IMaterialVar **params, Shad
 	Assert( snapshotID == numSnapshots );
 
 	pRenderState->m_VertexUsage = g_pShaderAPI->ComputeVertexUsage( numSnapshots, pSnapshots );
-	pRenderState->m_MorphFormat = g_pShaderAPI->ComputeMorphFormat( numSnapshots, pSnapshots );
 
 #ifdef _DEBUG
 	// Make sure all modulation combinations match vertex usage
 	for ( int mod = 1; mod < nModulationSnapshotCount; ++mod )
 	{
 		int numSnapshotsTest = pRenderState->m_pSnapshots[mod].m_nPassCount;
-		StateSnapshot_t* pSnapshotsTest = (StateSnapshot_t*)_alloca( 
+		StateSnapshot_t* pSnapshotsTest = (StateSnapshot_t*)stackalloc( 
 			numSnapshotsTest * sizeof(StateSnapshot_t) );
 
 		for (int i = 0; i < numSnapshotsTest; ++i)
@@ -1541,11 +1397,18 @@ void CShaderSystem::CleanupRenderState( ShaderRenderState_t* pRenderState )
 		for(int i = 0; i < nSnapshotCount; i++ )
 		{
 			for(int j = 0 ; j < pRenderState->m_pSnapshots[i].m_nPassCount; j++ )
+			{
 				if ( pTemp[i].m_pContextData[j] )
 				{
 					delete pTemp[i].m_pContextData[j];
 					pTemp[i].m_pContextData[j] = NULL;
 				}
+				if ( pTemp[i].m_pInstanceData[j] )
+				{
+					delete pTemp[i].m_pInstanceData[j];
+					pTemp[i].m_pInstanceData[j] = NULL;
+				}
+			}
 			pRenderState->m_pSnapshots[i].m_nPassCount = 0;
 		}
 	}
@@ -1558,36 +1421,32 @@ void CShaderSystem::CleanupRenderState( ShaderRenderState_t* pRenderState )
 void CShaderSystem::DrawElements( IShader *pShader, IMaterialVar **params, 
 								  ShaderRenderState_t* pRenderState,
 								  VertexCompressionType_t vertexCompression, 
-								  uint32 nMaterialVarChangeTimeStamp )
+								  uint32 nMaterialVarChangeTimeStamp,
+								  uint32 nModulationFlags,
+								  bool bRenderingPreTessPatchMesh )
 {
 	VPROF("CShaderSystem::DrawElements");
 
 	g_pShaderAPI->InvalidateDelayedShaderConstants();
+
 	// Compute modulation...
-	int mod = pShader->ComputeModulationFlags( params, g_pShaderAPI );
+	int mod = pShader->ComputeModulationFlags( params, ShaderApiParam( g_pShaderAPI ) );
+	mod |= nModulationFlags;
 
 	// No snapshots? do nothing.
 	if ( pRenderState->m_pSnapshots[mod].m_nPassCount == 0 )
 		return;
 
-	// If we're rendering a model, gotta have skinning matrices
 	int materialVarFlags = params[FLAGS]->GetIntValue();
-	if ( (( materialVarFlags & MATERIAL_VAR_MODEL ) != 0) ||
-		( IsFlag2Set( params, MATERIAL_VAR2_SUPPORTS_HW_SKINNING ) && ( g_pShaderAPI->GetCurrentNumBones() > 0 )) )
-	{
-		g_pShaderAPI->SetSkinningMatrices( );
-	}
 
 	// FIXME: need one conditional that we calculate once a frame for debug or not with everything debug under that.
-#ifndef DX_TO_GL_ABSTRACTION
-	if (  ( ( g_config.bMeasureFillRate || g_config.bVisualizeFillRate ) &&
-		( ( materialVarFlags & MATERIAL_VAR_USE_IN_FILLRATE_MODE ) == 0 ) ) )
+	if ( !IsOSXOpenGL() &&
+		 ( ( g_config.bMeasureFillRate || g_config.bVisualizeFillRate ) &&
+		 ( ( materialVarFlags & MATERIAL_VAR_USE_IN_FILLRATE_MODE ) == 0 ) ) )
 	{
 		DrawMeasureFillRate( pRenderState, mod, vertexCompression );
 	}
-	else 
-#endif
-		if( ( g_config.bShowNormalMap || g_config.nShowMipLevels == 2 ) && 
+	else if( ( g_config.bShowNormalMap || g_config.nShowMipLevels == 2 ) && 
 		( IsFlag2Set( params, MATERIAL_VAR2_LIGHTING_BUMPED_LIGHTMAP ) ||
 		  IsFlag2Set( params, MATERIAL_VAR2_DIFFUSE_BUMPMAPPED_MODEL ) ) )
 	{
@@ -1610,6 +1469,11 @@ void CShaderSystem::DrawElements( IShader *pShader, IMaterialVar **params,
 		DrawUsingMaterial( pDebugMaterial, vertexCompression );
 	}
 #endif
+	else if( bRenderingPreTessPatchMesh && !IsFlag2Set( params, MATERIAL_VAR2_SUPPORTS_TESSELLATION ) )
+	{
+		Warning( "Warning error: CShaderSystem::DrawElements: Mesh supports tessellation, but material does not.\n" );
+		DrawUsingMaterial( g_pErrorMaterial, vertexCompression );
+	}
 	else
 	{
 		g_pShaderAPI->SetDefaultState();
@@ -1624,7 +1488,7 @@ void CShaderSystem::DrawElements( IShader *pShader, IMaterialVar **params,
 		g_pShaderAPI->BeginPass( CurrentStateSnapshot() );
 		
 		CBasePerMaterialContextData ** pContextDataPtr = 
-			&( m_pRenderState->m_pSnapshots[m_nModulation].m_pContextData[m_nRenderPass] );
+			&( m_pRenderState->m_pSnapshots[m_nModulation].m_pContextData[0] );
 
 		if ( *pContextDataPtr && ( (*pContextDataPtr)->m_nVarChangeID != nMaterialVarChangeTimeStamp ) )
 		{
@@ -1633,8 +1497,8 @@ void CShaderSystem::DrawElements( IShader *pShader, IMaterialVar **params,
 		}
 
 		pShader->DrawElements( 
-			params, mod, 0, g_pShaderAPI, vertexCompression,
-			&( m_pRenderState->m_pSnapshots[m_nModulation].m_pContextData[m_nRenderPass] ) );
+			params, mod, 0, ShaderApiParam( g_pShaderAPI ), vertexCompression, pContextDataPtr,
+			&( m_pRenderState->m_pSnapshots[m_nModulation].m_pInstanceData[0] ) );
 		DoneWithShaderDraw();
 	}
 
@@ -1661,7 +1525,7 @@ bool CShaderSystem::IsUsingGraphics() const
 //-----------------------------------------------------------------------------
 bool CShaderSystem::CanUseEditorMaterials() const
 {
-	return MaterialSystem()->CanUseEditorMaterials();
+	return MaterialSystem()->GetConfigurationFlags() & MATCONFIG_FLAGS_SUPPORT_EDITOR;
 }
 
 
@@ -1673,7 +1537,7 @@ void CShaderSystem::TakeSnapshot( )
 	Assert( m_pRenderState );
 	Assert( m_nModulation < SnapshotTypeCount() );
 
-	if( g_pHardwareConfig->SupportsPixelShaders_2_b() )
+	if ( g_pHardwareConfig->GetDXSupportLevel() >= 92 )
 	{
 		//enable linear->gamma srgb conversion lookup texture
 		g_pShaderShadow->EnableTexture( SHADER_SAMPLER15, true );
@@ -1685,13 +1549,14 @@ void CShaderSystem::TakeSnapshot( )
 	// Take a snapshot...
 	snapshotList.m_Snapshot[snapshotList.m_nPassCount] = g_pShaderAPI->TakeSnapshot();
 	++snapshotList.m_nPassCount;
+	Assert( snapshotList.m_nPassCount <= MAX_RENDER_PASSES );
 }
 
 
 //-----------------------------------------------------------------------------
 // Draws a snapshot
 //-----------------------------------------------------------------------------
-void CShaderSystem::DrawSnapshot( bool bMakeActualDrawCall )
+void CShaderSystem::DrawSnapshot( const unsigned char *pInstanceCommandBuffer, bool bMakeActualDrawCall )
 {
 	Assert( m_pRenderState );
 	RenderPassList_t& snapshotList = m_pRenderState->m_pSnapshots[m_nModulation];
@@ -1701,7 +1566,7 @@ void CShaderSystem::DrawSnapshot( bool bMakeActualDrawCall )
 
 	if ( bMakeActualDrawCall )
 	{
-		g_pShaderAPI->RenderPass( m_nRenderPass, nPassCount );
+		g_pShaderAPI->RenderPass( pInstanceCommandBuffer, m_nRenderPass, nPassCount );
 	}
 
 	g_pShaderAPI->InvalidateDelayedShaderConstants();
@@ -1729,11 +1594,12 @@ void CShaderSystem::DrawUsingMaterial( IMaterialInternal *pMaterial, VertexCompr
 	g_pShaderAPI->SetDefaultState( );
 
 	IShader *pShader = pMaterial->GetShader();
-	int nMod = pShader->ComputeModulationFlags( pMaterial->GetShaderParams(), g_pShaderAPI );
+	int nMod = pShader->ComputeModulationFlags( pMaterial->GetShaderParams(), ShaderApiParam( g_pShaderAPI ) );
 	PrepForShaderDraw( pShader, pMaterial->GetShaderParams(), pRenderState, nMod );
 	g_pShaderAPI->BeginPass( pRenderState->m_pSnapshots[nMod].m_Snapshot[0] );
-	pShader->DrawElements( pMaterial->GetShaderParams(), nMod, 0, g_pShaderAPI, vertexCompression, 
-						   &( pRenderState->m_pSnapshots[nMod].m_pContextData[0] ) );
+	pShader->DrawElements( pMaterial->GetShaderParams(), nMod, 0, ShaderApiParam( g_pShaderAPI ), vertexCompression, 
+						   &( pRenderState->m_pSnapshots[nMod].m_pContextData[0] ),
+						   &( pRenderState->m_pSnapshots[nMod].m_pInstanceData[0] ));
 	DoneWithShaderDraw( );
 }
 
@@ -1747,7 +1613,7 @@ void CShaderSystem::CopyMaterialVarToDebugShader( IMaterialInternal *pDebugMater
 	IMaterialVar *pMaterialVar = pDebugMaterial->FindVar( pDstVarName ? pDstVarName : pSrcVarName, &bFound );
 	Assert( bFound );
 
-	for( int i = pShader->GetNumParams(); --i >= 0; )
+	for( int i = pShader->GetParamCount(); --i >= 0; )
 	{
 		if( !Q_stricmp( ppParams[i]->GetName( ), pSrcVarName ) )
 		{
@@ -1766,9 +1632,6 @@ void CShaderSystem::CopyMaterialVarToDebugShader( IMaterialInternal *pDebugMater
 void CShaderSystem::DrawMeasureFillRate( ShaderRenderState_t* pRenderState, int mod, VertexCompressionType_t vertexCompression )
 {
 	int nPassCount = pRenderState->m_pSnapshots[mod].m_nPassCount;
-
-	// We require the use of a vertex shader rather than fixed function transforms
-	Assert( (VertexFlags(pRenderState->m_VertexFormat) & VERTEX_FORMAT_VERTEX_SHADER) != 0 );
 
 	IMaterialInternal *pMaterial = m_pDebugMaterials[ MATERIAL_FILL_RATE ];
 
@@ -1811,13 +1674,6 @@ bool CShaderSystem::DrawEnvmapMask( IShader *pShader, IMaterialVar **ppParams,
 								   ShaderRenderState_t* pRenderState, VertexCompressionType_t vertexCompression )
 {
 	// FIXME!  Make this work with fixed function.
-	int vertexFormat = pRenderState->m_VertexFormat;
-	bool bUsesVertexShader = (VertexFlags(vertexFormat) & VERTEX_FORMAT_VERTEX_SHADER) != 0;
-	if( !bUsesVertexShader )
-	{
-		Assert( 0 );
-		return false;
-	}
 	IMaterialInternal *pDebugMaterial = m_pDebugMaterials[ MATERIAL_DEBUG_ENVMAPMASK ];
 
 	bool bFound;
@@ -1874,14 +1730,7 @@ ShaderAPITextureHandle_t CShaderSystem::GetShaderAPITextureBindHandle( ITexture 
 	// Bind away baby
 	if( pTexture )
 	{
-		// This is ugly. Basically, this is yet another way that textures can be bound. They don't get bound here, 
-		// but the return is only used to bind them for semistatic command buffer building, which doesn't go through
-		// CTexture::Bind for whatever reason. So let's request the mipmaps here. If you run into this, in a situation
-		// where we shouldn't be doing the request, we could relocate this code to the appropriate callsites instead. 
-		ITextureInternal* pTex = assert_cast< ITextureInternal* >( pTexture );
-		TextureManager()->RequestAllMipmaps( pTex );		
-
-		return pTex->GetTextureHandle( nFrame, nTextureChannel );
+		return static_cast<ITextureInternal*>(pTexture)->GetTextureHandle( nFrame, nTextureChannel );
 	}
 	else
 		return INVALID_SHADERAPI_TEXTURE_HANDLE;
@@ -1890,7 +1739,7 @@ ShaderAPITextureHandle_t CShaderSystem::GetShaderAPITextureBindHandle( ITexture 
 //-----------------------------------------------------------------------------
 // Binds a texture
 //-----------------------------------------------------------------------------
-void CShaderSystem::BindTexture( Sampler_t sampler1, ITexture *pTexture, int nFrame /* = 0 */ )
+void CShaderSystem::BindTexture( Sampler_t sampler1, TextureBindFlags_t nBindFlags, ITexture *pTexture, int nFrame /* = 0 */ )
 {
 	// The call to IMaterialVar::GetTextureValue should have converted this to a real thing
 	Assert( !IsTextureInternalEnvCubemap( static_cast<ITextureInternal*>(pTexture) ) );
@@ -1898,12 +1747,12 @@ void CShaderSystem::BindTexture( Sampler_t sampler1, ITexture *pTexture, int nFr
 	// Bind away baby
 	if( pTexture )
 	{
-		static_cast<ITextureInternal*>(pTexture)->Bind( sampler1, nFrame );
+		static_cast<ITextureInternal*>(pTexture)->Bind( sampler1, nBindFlags, nFrame );
 	}
 }
 
 
-void CShaderSystem::BindTexture( Sampler_t sampler1, Sampler_t sampler2, ITexture *pTexture, int nFrame /* = 0 */ )
+void CShaderSystem::BindTexture( Sampler_t sampler1, Sampler_t sampler2, TextureBindFlags_t nBindFlags, ITexture *pTexture, int nFrame /* = 0 */ )
 {
 	// The call to IMaterialVar::GetTextureValue should have converted this to a real thing
 	Assert( !IsTextureInternalEnvCubemap( static_cast<ITextureInternal*>(pTexture) ) );
@@ -1911,16 +1760,26 @@ void CShaderSystem::BindTexture( Sampler_t sampler1, Sampler_t sampler2, ITextur
 	// Bind away baby
 	if( pTexture )
 	{
-		if ( sampler2 == Sampler_t(-1) )
+		if ( sampler2 == -1 )
 		{
-			static_cast<ITextureInternal*>(pTexture)->Bind( sampler1, nFrame );
+			static_cast<ITextureInternal*>(pTexture)->Bind( sampler1, nBindFlags, nFrame );
 		}
 		else
 		{
-			static_cast<ITextureInternal*>(pTexture)->Bind( sampler1, nFrame, sampler2 );
+			static_cast<ITextureInternal*>(pTexture)->Bind( sampler1, nBindFlags, nFrame, sampler2 );
 		}
 	}
 }
+
+
+void CShaderSystem::BindVertexTexture( VertexTextureSampler_t vtSampler, ITexture *pTexture, int nFrame /* = 0 */ )
+{
+	if( pTexture )
+	{
+		static_cast<ITextureInternal*>(pTexture)->BindVertexTexture( vtSampler, nFrame );
+	}
+}
+
 
 
 //-----------------------------------------------------------------------------
@@ -1954,13 +1813,13 @@ void CShaderSystem::LoadTexture( IMaterialVar *pTextureVar, const char *pTexture
 	ITextureInternal *pTexture;
 
 	// Force local cubemaps when using the editor
-	if ( MaterialSystem()->CanUseEditorMaterials() && ( stricmp( pName, "env_cubemap" ) == 0 ) )
+	if ( CanUseEditorMaterials() && ( stricmp( pName, "env_cubemap" ) == 0 ) )
 	{
-		pTexture = &g_BitchCubemapTexture;
+		pTexture = (ITextureInternal*)-1;
 	}
 	else
 	{
-		pTexture = static_cast< ITextureInternal * >( MaterialSystem()->FindTexture( pName, pTextureGroupName, false, nAdditionalCreationFlags ) );
+		pTexture = TextureManager()->FindOrLoadTexture( pName, pTextureGroupName, nAdditionalCreationFlags );
 	}
 
 	if( !pTexture )
@@ -1979,7 +1838,7 @@ void CShaderSystem::LoadTexture( IMaterialVar *pTextureVar, const char *pTexture
 //-----------------------------------------------------------------------------
 // Loads a bumpmap
 //-----------------------------------------------------------------------------
-void CShaderSystem::LoadBumpMap( IMaterialVar *pTextureVar, const char *pTextureGroupName )
+void CShaderSystem::LoadBumpMap( IMaterialVar *pTextureVar, const char *pTextureGroupName, int nAdditionalCreationFlags )
 {
 	Assert( pTextureVar );
 
@@ -1994,8 +1853,8 @@ void CShaderSystem::LoadBumpMap( IMaterialVar *pTextureVar, const char *pTexture
 	}
 
 	// Convert a string to the actual texture
-	ITexture *pTexture;
-	pTexture = MaterialSystem()->FindTexture( pTextureVar->GetStringValue(), pTextureGroupName, false, 0 );
+	ITextureInternal *pTexture;
+	pTexture = TextureManager()->FindOrLoadTexture( pTextureVar->GetStringValue(), pTextureGroupName, nAdditionalCreationFlags );
 
 	// FIXME: Make a bumpmap error texture
 	if (!pTexture)
@@ -2006,15 +1865,11 @@ void CShaderSystem::LoadBumpMap( IMaterialVar *pTextureVar, const char *pTexture
 	pTextureVar->SetTextureValue( pTexture );
 }
 
-
 //-----------------------------------------------------------------------------
 // Loads a cubemap
 //-----------------------------------------------------------------------------
 void CShaderSystem::LoadCubeMap( IMaterialVar **ppParams, IMaterialVar *pTextureVar, int nAdditionalCreationFlags /* = 0 */ )
 {
-	if ( !HardwareConfig()->SupportsCubeMaps() )
-		return;
-	
 	if ( pTextureVar->GetType() != MATERIAL_VAR_TYPE_STRING )
 	{
 		// This here will cause 'UNDEFINED' material vars
@@ -2027,14 +1882,15 @@ void CShaderSystem::LoadCubeMap( IMaterialVar **ppParams, IMaterialVar *pTexture
 
 	if ( stricmp( pTextureVar->GetStringValue(), "env_cubemap" ) == 0 )
 	{
-		// don't have to load anything here. . just set the texture value to DummyTexture
+		// garymcthack 
+		// don't have to load anything here. . just set the texture value to something
 		// special that says to use the cubemap entity.
-		pTextureVar->SetTextureValue( &g_BitchCubemapTexture );
+		pTextureVar->SetTextureValue( ( ITexture * )-1 );
 		SetFlags2( ppParams, MATERIAL_VAR2_USES_ENV_CUBEMAP );
 	}
 	else
 	{
-		ITexture *pTexture;
+		ITextureInternal *pTexture;
 		char textureName[MAX_PATH];
 		Q_strncpy( textureName, pTextureVar->GetStringValue(), MAX_PATH );
 		if ( HardwareConfig()->GetHDRType() != HDR_TYPE_NONE )
@@ -2043,7 +1899,7 @@ void CShaderSystem::LoadCubeMap( IMaterialVar **ppParams, IMaterialVar *pTexture
 			// HDR enabled.
 			Q_strncat( textureName, ".hdr", MAX_PATH, COPY_ALL_CHARACTERS );
 		}
-		pTexture = MaterialSystem()->FindTexture( textureName, TEXTURE_GROUP_CUBE_MAP, false, nAdditionalCreationFlags );
+		pTexture = TextureManager()->FindOrLoadTexture( textureName, TEXTURE_GROUP_CUBE_MAP, nAdditionalCreationFlags );
 
 		// FIXME: Make a cubemap error texture
 		if ( !pTexture )
@@ -2055,5 +1911,12 @@ void CShaderSystem::LoadCubeMap( IMaterialVar **ppParams, IMaterialVar *pTexture
 	}
 }
 
+void CShaderSystem::AddShaderComboInformation( const ShaderComboSemantics_t *pSemantics )
+{
+	g_pShaderAPI->AddShaderComboInformation( pSemantics );
+}
 
+#ifdef _PS3
+#include "shadersystem_ps3nonvirt.inl"
+#endif
 

@@ -1,0 +1,480 @@
+//-----------------------------------------------------------------------------
+//	CLIENT_L4D.VPC
+//
+//	Project Script
+//-----------------------------------------------------------------------------
+
+$macro SRCDIR	"..\.."
+$Macro GAMENAME "left4dead"
+
+$Include "client_base.vpc"
+
+$Configuration
+{
+	$Compiler
+	{
+		$AdditionalIncludeDirectories	".\terror;.\terror\vgui;$SRCDIR\game\shared\terror;.\cstrike;.\cstrike\vgui;..\..\game\shared\cstrike;$BASE"
+		$PreprocessorDefinitions		"$BASE;CSTRIKE_DLL;TERROR"
+	}
+}
+
+$Project "Client (Left 4 Dead)"
+{
+	$Folder "Resources"
+	{
+		$File	"client_base.vpc"
+	}
+
+	$Folder	"game_controls Header Files"
+	{
+		-$File	"game_controls\teammenu.h"
+	}
+
+	$Folder	"Source Files"
+	{
+		$Folder	"Base"
+		{
+			$File	"$SRCDIR\common\l4d_contexts.cpp"
+			{
+				$Configuration
+				{
+					$Compiler
+					{
+						$Create/UsePrecompiledHeader	"Not Using Precompiled Headers"
+					}
+				}
+			}
+
+			$File	"$SRCDIR\common\l4d_contexts.h"
+			-$File	"c_point_camera.cpp"
+			$File	"c_basetoggle.cpp"
+			$File	"c_basetoggle.h"
+			$File	"c_func_elevator.cpp"
+			$File	"c_func_elevator.h"
+			$File	"c_team_objectiveresource.cpp"
+			$File	"c_team_objectiveresource.h"
+			$File	"$SRCDIR\game\shared\func_elevator_shared.cpp"
+			$File	"c_func_movelinear.cpp"
+			$File	"c_memorylog.cpp"								[$X360]
+			$File	"c_memorylog.h"									[$X360]
+			$File	"ClientFunctorUtils.h"
+			$File	"$SRCDIR\game\shared\footsteps.cpp"
+			$File	"$SRCDIR\game\shared\func_simpleladder.cpp"
+			$File	"$SRCDIR\game\shared\func_simpleladder.h"
+			$File	"$SRCDIR\game\shared\SharedFunctorUtils.cpp"
+			$File	"$SRCDIR\game\shared\SharedFunctorUtils.h"
+			$File	"hl2\c_te_flare.cpp"
+			$File	"c_vote_controller.cpp"
+			-$File	"geiger.cpp"
+			-$File	"hl2\hud_autoaim.cpp"
+			$File	"hud_voicestatus.cpp"
+			$File	"$SRCDIR\game\shared\predicted_viewmodel.cpp"
+			$File	"$SRCDIR\game\shared\predicted_viewmodel.h"
+			-$File	"$SRCDIR\game\shared\weapon_parse_default.cpp"
+
+			$Folder	"game_controls"
+			{
+				$File	"game_controls\buysubmenu.cpp"
+				$File	"game_controls\classmenu.cpp"
+				-$File	"game_controls\teammenu.cpp"
+			}
+		}
+
+		$Folder	"CounterStrike DLL"
+		{
+			$File	"$SRCDIR\game\shared\cstrike\basecsgrenade_projectile.cpp"
+			$File	"cstrike\buy_presets\buy_preset.cpp"
+			$File	"cstrike\buy_presets\buy_preset_debug.cpp"
+			$File	"cstrike\buy_presets\buy_preset_debug.h"
+			$File	"cstrike\buy_presets\buy_preset_weapon_info.cpp"
+			$File	"cstrike\buy_presets\buy_presets.cpp"
+			$File	"cstrike\buy_presets\buy_presets.h"
+			$File	"cstrike\c_cs_player.cpp"
+			$File	"cstrike\c_cs_player.h"
+			$File	"cstrike\c_cs_team.cpp"
+			$File	"cstrike\c_cs_team.h"
+			$File	"cstrike\c_csrootpanel.cpp"
+			$File	"cstrike\c_csrootpanel.h"
+			$File	"cstrike\c_plantedc4.cpp"
+			$File	"cstrike\c_plantedc4.h"
+			$File	"cstrike\clientmode_csnormal.cpp"
+			$File	"cstrike\clientmode_csnormal.h"
+			$File	"$SRCDIR\game\shared\cstrike\cs_gamemovement.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\cs_gamemovement.h"
+			$File	"$SRCDIR\game\shared\cstrike\cs_gamerules.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\cs_gamerules.h"
+			$File	"cstrike\cs_hud_chat.cpp"
+			$File	"cstrike\cs_hud_chat.h"
+			// $File	"cstrike\cs_hud_damageindicator.cpp"
+			$File	"tf\tf_hud_damageindicator.cpp"
+			$File	"cstrike\cs_hud_health.cpp"
+			$File	"cstrike\cs_hud_scope.cpp"
+			$File	"cstrike\cs_in_main.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\cs_player_shared.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\cs_playeranimstate.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\cs_playeranimstate.h"
+			$File	"cstrike\cs_prediction.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\cs_shareddefs.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\cs_usermessages.cpp"
+			$File	"cstrike\cs_view_scene.cpp"
+			$File	"cstrike\cs_view_scene.h"
+			$File	"$SRCDIR\game\shared\cstrike\cs_weapon_parse.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\cs_weapon_parse.h"
+			$File	"cstrike\fx_cs_blood.cpp"
+			$File	"cstrike\fx_cs_impacts.cpp"
+			$File	"cstrike\fx_cs_knifeslash.cpp"
+			$File	"cstrike\fx_cs_muzzleflash.cpp"
+			$File	"cstrike\fx_cs_weaponfx.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\bot\shared_util.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\bot\shared_util.h"
+			$File	"cstrike\vgui_rootpanel_cs.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\weapon_basecsgrenade.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\weapon_basecsgrenade.h"
+			$File	"$SRCDIR\game\shared\cstrike\weapon_csbase.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\weapon_csbase.h"
+			$File	"$SRCDIR\game\shared\cstrike\weapon_csbasegun.cpp"
+			$File	"$SRCDIR\game\shared\cstrike\weapon_csbasegun.h"
+			$Folder	"vgui"
+			{
+				$File	"cstrike\VGUI\backgroundpanel.cpp"
+				$File	"cstrike\VGUI\backgroundpanel.h"
+				$File	"cstrike\VGUI\cstriketextwindow.cpp"
+				$File	"cstrike\VGUI\cstriketextwindow.h"
+			}
+		}
+
+		$Folder "Left 4 Dead"
+		{
+			$File	"c_team_train_watcher.cpp"
+			$File	"c_team_train_watcher.h"
+			$File	"$SRCDIR\game\client\c_l4d_gamestats.h"
+			$File	"$SRCDIR\game\client\c_l4d_gamestats.cpp"		
+			$File	"$SRCDIR\game\shared\terror\Achievements_Left4Dead.cpp"
+			$File	"terror\AddonModel.cpp"
+			$File	"terror\AddonModel.h"
+			$File	"terror\StatCollection.cpp"
+			$File	"terror\StatCollection.h"
+			$File	"terror\TerrorRenderTargets.cpp"
+			$File	"terror\TerrorRenderTargets.h"
+			$File	"$SRCDIR\game\shared\AmbientLight.cpp"
+			$File	"$SRCDIR\game\shared\AmbientLight.h"
+			$File	"$SRCDIR\game\shared\terror\Award.cpp"
+			$File	"$SRCDIR\game\shared\terror\Award.h"
+			$File	"terror\ClientItemWeaponSpawn.cpp"
+			$File	"terror\ClientItemWeaponSpawn.h"
+			$File	"terror\ClientMenu.cpp"
+			$File	"terror\ClientMusic.cpp"
+			$File	"terror\ClientMusic.h"
+			$File	"terror\ClientMusicMaster.cpp"
+			$File	"terror\ClientMusicMaster.h"
+			$File	"terror\ClientSurvivorRescue.cpp"
+			$File	"terror\ClientTerrorPlayer.cpp"
+			$File	"terror\ClientTerrorPlayer.h"
+			$File	"terror\ClientTerrorPlayerResource.cpp"
+			$File	"terror\ClientTerrorPlayerResource.h"
+			$File	"terror\EscapeRouteClient.cpp"
+			$File	"$SRCDIR\game\shared\terror\EscapeRoute.h"
+			$File	"$SRCDIR\game\shared\terror\FinaleTrigger.cpp"
+			$File	"$SRCDIR\game\shared\terror\GameMaterial.h"
+			$File	"terror\LineOfScrimmage.cpp"
+			$File	"terror\LowerBody.cpp"
+			$File	"cstrike\vgui\PerfWizardPanel.cpp"
+			$File	"cstrike\vgui\PerfWizardPanel.h"
+			$File	"$SRCDIR\game\shared\terror\PickupController.cpp"
+			$File	"$SRCDIR\game\shared\terror\PickupController.h"
+			$File	"$SRCDIR\game\shared\terror\PropHealthCabinet.cpp"
+			$File	"$SRCDIR\game\shared\terror\PropHealthCabinet.h"
+			$File	"$SRCDIR\game\shared\terror\SharedMusic.cpp"
+			$File	"$SRCDIR\game\shared\terror\SharedMusic.h"
+			$File	"$SRCDIR\game\shared\terror\SharedTerrorPlayer.cpp"
+			$File	"$SRCDIR\game\shared\terror\SurvivorPosition.cpp"
+			$File	"$SRCDIR\game\shared\terror\SurvivorPosition.h"
+			$File	"$SRCDIR\game\shared\terror\TerrorActivities.cpp"
+			$File	"$SRCDIR\game\shared\terror\TerrorActivities.h"
+			$File	"$SRCDIR\game\shared\terror\TerrorAmmodef.cpp"
+			$File	"$SRCDIR\game\shared\terror\TerrorAmmodef.h"
+			$File	"terror\TerrorClient.cpp"
+			$File	"terror\TerrorClient.h"
+			$File	"terror\TerrorClientmode.cpp"
+			$File	"terror\TerrorClientmode.h"
+			$File	"terror\TerrorPresence.cpp"
+			$File	"terror\TerrorPresence.h"
+			$File	"$SRCDIR\game\shared\terror\TerrorGamemovement.cpp"
+			$File	"$SRCDIR\game\shared\terror\TerrorGamemovement.h"
+			$File	"$SRCDIR\game\shared\terror\TerrorGamerules.cpp"
+			$File	"$SRCDIR\game\shared\terror\TerrorGamerules.h"
+			$File	"terror\TerrorPlayerAnimationClient.cpp"
+			$File	"$SRCDIR\game\shared\terror\TerrorPanels.h"
+			$File	"$SRCDIR\game\shared\terror\TerrorPlayerUse.cpp"
+			$File	"$SRCDIR\game\shared\terror\TerrorRagdollManager.cpp"
+			$File	"$SRCDIR\game\shared\terror\TerrorRagdollManager.h"
+			$File	"$SRCDIR\game\shared\terror\TerrorShared.cpp"
+			$File	"$SRCDIR\game\shared\terror\TerrorShared.h"
+			$file	"$SRCDIR\common\left4dead.spa.h"
+			$File	"$SRCDIR\game\shared\terror\TerrorViewmodel.cpp"
+			$File	"$SRCDIR\game\shared\terror\TerrorViewmodel.h"
+			$File	"terror\TerrorViewScene.cpp"
+			$File	"terror\TerrorViewScene.h"
+			$File	"$SRCDIR\game\shared\terror\playercollector.cpp"
+			$File	"$SRCDIR\game\shared\terror\TransitioningPlayer.cpp"
+			$File	"$SRCDIR\game\shared\terror\TransitioningPlayer.h"
+			$File	"terror\TransitioningPlayerClient.cpp"
+			$File	"terror\TutorClient.cpp"
+			$File	"terror\TutorClient.h"
+			$File	"$SRCDIR\game\shared\terror\TutorShared.cpp"
+			$File	"$SRCDIR\game\shared\terror\TutorShared.h"
+			$File	"$SRCDIR\game\shared\terror\ZombieColors.h"
+
+			$Folder "Abilities"
+			{
+				$File	"$SRCDIR\game\shared\terror\Abilities\BaseAbility.cpp"
+				$File	"$SRCDIR\game\shared\terror\Abilities\BaseAbility.h"
+				$File	"$SRCDIR\game\shared\terror\Abilities\Lunge.cpp"
+				$File	"$SRCDIR\game\shared\terror\Abilities\Lunge.h"
+				$File	"$SRCDIR\game\shared\terror\Abilities\Throw.cpp"
+				$File	"$SRCDIR\game\shared\terror\Abilities\Throw.h"
+				$File	"$SRCDIR\game\shared\terror\Abilities\Tongue.cpp"
+				$File	"$SRCDIR\game\shared\terror\Abilities\Tongue.h"
+				$File	"terror\Abilities\TongueClient.cpp"
+				$File	"terror\Abilities\TongueClient.h"
+				$File	"$SRCDIR\game\shared\terror\Abilities\TongueMove.cpp"
+				$File	"$SRCDIR\game\shared\terror\Abilities\Vomit.cpp"
+				$File	"$SRCDIR\game\shared\terror\Abilities\Vomit.h"
+			}
+
+			$Folder "Effects"
+			{
+				$File	"terror\Effects\ClientInferno.cpp"
+				$File	"terror\Effects\ProxyBloodyHands.cpp"
+				$File	"terror\Effects\ProxyBurn.cpp"
+				$File	"terror\Effects\ProxyIT.cpp"
+				$File	"terror\Effects\ProxyPlayerTeam.cpp"
+			}
+
+			$Folder "HUD"
+			{
+				$File	"terror\HUD\AbilityTimer.cpp"
+				$File	"terror\HUD\AbilityTimer.h"
+//				$File	"terror\HUD\CreditsPanel.cpp"
+				$File	"terror\HUD\FinaleMeter.cpp"
+				$File	"terror\HUD\Frustration.cpp"
+				$File	"terror\HUD\HealingProgressBar.cpp"
+				$File	"terror\HUD\HealthPanel.cpp"
+				$File	"terror\HUD\HealthPanel.h"
+				$File	"terror\HUD\InfectedVOIP.cpp"
+				$File	"terror\HUD\IntensityGraph.cpp"
+				$File	"terror\HUD\ItemPickup.cpp"
+				$File	"terror\HUD\ItemPickup.h"
+				$File	"terror\HUD\LeavingAreaWarning.cpp"
+				$File	"terror\HUD\LeavingAreaWarning.h"
+				$File	"terror\HUD\LocalPlayerDisplay.cpp"
+				$File	"terror\HUD\LocalPlayerDisplay.h"
+				$File	"terror\HUD\Locator.cpp"
+				$File	"terror\HUD\Locator.h"
+				$File	"terror\HUD\MessagePanel.cpp"
+				$File	"terror\HUD\PolygonButton.cpp"
+				$File	"terror\HUD\PolygonButton.h"
+				$File	"terror\HUD\PZDamageRecordPanel.cpp"
+				$File	"terror\HUD\RadialMenu.cpp"
+				$File	"terror\HUD\RadialMenu.h"
+				$File	"terror\HUD\SpawnLegend.cpp"
+				$File	"terror\HUD\Splatter.cpp"
+				$File	"terror\HUD\TargetID.cpp"
+				$File	"terror\HUD\TeamDisplay.cpp"
+				$File	"terror\HUD\TeamDisplay.h"
+				$File	"terror\HUD\TeamDisplayPlayer.cpp"
+				$File	"terror\HUD\TeamDisplayPlayer.h"
+				$File	"terror\HUD\TeamMateInPerilNotice.cpp"
+				$File	"terror\HUD\TeamMateInPerilNotice.h"
+				$File	"terror\HUD\TerrorCrosshair.cpp"
+				$File	"terror\HUD\TerrorCrosshair.h"
+				$File	"terror\HUD\TerrorSpectatorGUI.cpp"
+				$File	"terror\HUD\TerrorSpectatorGUI.h"
+				$File	"terror\HUD\TerrorWeaponSelection.cpp"
+				$File	"terror\HUD\TerrorWeaponSelection.h"
+				$File	"terror\HUD\ZombiePanel.cpp"
+				$File	"terror\HUD\ZombieHealth.cpp"
+				$File	"terror\HUD\StatsCrawl.cpp"
+				{
+					$Configuration
+					{
+						$Compiler
+						{
+							$Create/UsePrecompiledHeader	"Not Using Precompiled Headers"
+						}
+					}
+				}
+
+				$Folder "ReportScreen"
+				{
+					$File	"terror\HUD\ReportScreen\PersonalStatsSummary.cpp"
+					$File	"terror\HUD\ReportScreen\PersonalStatsSummary.h"
+				}
+			}
+
+			$Folder "NextBot"
+			{
+				$File	"NextBot\C_NextBot.cpp"
+				$File	"NextBot\C_NextBot.h"
+			}
+
+			$Folder "VGUI"
+			{
+				$File	"hud_vote.cpp"
+				$File	"terror\vgui\DeathPanel.cpp"
+				$File	"terror\vgui\DeathPanel.h"
+				$File	"terror\vgui\InfectedStatsPanel.cpp"
+				$File	"terror\vgui\InfectedStatsPanel.h"
+				$File	"terror\vgui\ItemDisplay.cpp"
+				$File	"terror\vgui\ItemDisplay.h"
+				$File	"terror\vgui\KeybindLabel.cpp"
+				$File	"terror\vgui\KeybindLabel.h"
+				$File	"terror\vgui\Lobby.cpp"
+				$File	"terror\vgui\Lobby.h"
+				$File	"terror\vgui\ReadyCountdown.cpp"
+				$File	"terror\vgui\ReadyCountdown.h"
+				$File	"terror\vgui\RoundedCorner.cpp"
+				$File	"terror\vgui\RoundedCorner.h"
+				$File	"terror\vgui\SpawnModeMenus.cpp"
+				$File	"terror\vgui\SpawnModeMenus.h"
+				$File	"terror\vgui\SurvivorStatsPanel.cpp"
+				$File	"terror\vgui\SurvivorStatsPanel.h"
+				$File	"terror\vgui\TakeoverMenus.cpp"
+				$File	"terror\vgui\TakeoverMenus.h"
+				$File	"terror\vgui\TerrorControls.cpp"
+				$File	"terror\vgui\TerrorControls.h"
+				$File	"terror\vgui\TerrorMessageBox.cpp"
+				$File	"terror\vgui\TerrorMessageBox.h"
+				$File	"terror\vgui\TerrorTeamMenu.cpp"
+				$File	"terror\vgui\TerrorTeamMenu.h"
+				$File	"terror\vgui\TerrorTextWindow.cpp"
+				$File	"terror\vgui\TerrorTextWindow.h"
+				$File	"terror\VGUI\TerrorViewport.cpp"
+				$File	"terror\VGUI\TerrorViewport.h"
+				$File	"terror\VGUI\TerrorViewportPanel.cpp"
+				$File	"terror\VGUI\TerrorViewportPanel.h"
+				$File	"terror\VGUI\ThirdPartyServerPanel.cpp"
+				$File	"terror\VGUI\ThirdPartyServerPanel.h"
+				$File	"terror\vgui\TipPanel.cpp"
+				$File	"terror\vgui\TipPanel.h"
+				$File	"terror\VGUI\TransitionStats.cpp"
+				$File	"terror\VGUI\TransitionStats.h"
+				$File	"terror\VGUI\UpgradeMenu.cpp"
+				$File	"terror\VGUI\UpgradeMenu.h"
+				$File	"terror\vgui\ClientScoreboardTerror.cpp"
+				$File	"terror\vgui\ClientScoreboardTerror.h"
+				$File	"terror\vgui\VersusModeScoreboard.cpp"
+				$File	"terror\vgui\VersusModeScoreboard.h"
+				$File	"terror\vgui\YardLinePanel.cpp"
+				$File	"terror\vgui\ZombieIntroPanel.cpp"
+				$File	"terror\vgui\ZombieIntroPanel.h"
+				$File	"terror\vgui\BindPanel.cpp"
+				$File	"terror\vgui\BindPanel.h"
+			}
+
+			$Folder "Weapons"
+			{
+				$File	"$SRCDIR\game\shared\terror\weapons\AssaultRifle.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\AssaultRifle.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\AutoShotgun.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\AutoShotgun.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\BaseShotgun.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\BaseShotgun.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\BoomerClaw.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\BoomerClaw.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\Bullet.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\Bullet.h"
+				$File	"$SRCDIR\game\client\terror\weapons\BulletTempEntClient.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\CarriedProp.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\CarriedProp.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\Claw.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\Claw.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\ClientTerrorGun.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\FirstAidKit.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\FirstAidKit.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\GasCan.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\GasCan.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\HelpingHand.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\HunterClaw.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\HunterClaw.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\MinigunClient.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\MinigunClient.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\MinigunShared.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\Molotov.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\Molotov.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\MolotovProjectile.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\MolotovProjectile.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\OxygenTank.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\OxygenTank.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\PainPills.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\PainPills.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\PipeBomb.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\PipeBomb.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\PipeBombProjectile.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\PipeBombProjectile.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\Pistol.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\Pistol.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\PropaneTank.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\PropaneTank.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\PumpShotgun.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\PumpShotgun.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\SmokerClaw.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\SmokerClaw.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\SniperRifle.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\SniperRifle.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\SubmachineGun.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\SubmachineGun.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\TankFist.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\TankFist.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\TerrorGun.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\TerrorGun.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\TerrorWeapon.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\TerrorWeapon.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\ViewmodelActivities.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\ViewmodelActivities.h"
+				$File	"$SRCDIR\game\shared\terror\weapons\WeaponActivities.cpp"
+				$File	"$SRCDIR\game\shared\terror\weapons\WeaponActivities.h"
+			}
+
+			$Folder "ZombieBot"
+			{
+				$File	"terror\ZombieBot\ClientInfected.cpp"
+				$File	"terror\ZombieBot\ClientInfected.h"
+				$File	"terror\ZombieBot\ClientWitch.cpp"
+				$File	"terror\ZombieBot\ClientWitch.h"
+				$File	"$SRCDIR\game\shared\terror\ZombieBot\ZombieBotActivityFlags.cpp"
+				$File	"$SRCDIR\game\shared\terror\ZombieBot\ZombieBotActivityFlags.h"
+				$File	"terror\ZombieBot\ZombiePlayerBotClient.cpp"
+				$File	"terror\ZombieBot\ZombiePlayerBotClient.h"
+			}
+
+			$Folder "SurvivorBot"
+			{
+				$File	"terror\SurvivorBot\SurvivorBotClient.cpp"
+				$File	"terror\SurvivorBot\SurvivorBotClient.h"
+			}
+		}
+
+		$Folder	"Client GameUI"
+		{
+			$File	"ClientGameUI\ClientGameUIPanel.cpp"
+			$File	"ClientGameUI\ClientGameUIPanel.h"
+			$Folder	"Left 4 Dead"
+			{
+				$File	"Terror\ClientGameUI\CreateServerPanel.cpp"
+			}
+		}
+	}
+	
+	$Folder	"Header Files"
+	{
+		-$File	"c_point_camera.h"
+
+		$Folder	"game_controls header files"
+		{
+			$File	"game_controls\buymenu.h"
+			$File	"game_controls\buysubmenu.h"
+			$File	"game_controls\classmenu.h"
+		}
+	}
+}

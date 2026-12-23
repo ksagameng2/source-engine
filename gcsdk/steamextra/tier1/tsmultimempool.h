@@ -27,6 +27,10 @@
 #include "tier1/mempool.h"
 #include "tier1/tsmempool.h"
 
+#ifndef UTLMEMORYPOOL_GROW_FAST
+#define UTLMEMORYPOOL_GROW_FAST CThreadSafeMemoryPool::GROW_FAST
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: A container of a range of mem pool sizes (for network buffers for example) 
 //			and a raw alloc capability (for sizes greater than any contained mem pool).

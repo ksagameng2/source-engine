@@ -6,6 +6,7 @@
 // $NoKeywords: $
 //===========================================================================//
 #include "server_pch.h"
+#include "singleplayersharedmemory.h"
 #include "tier0/valve_minmax_off.h"
 #include <algorithm>
 #include "tier0/valve_minmax_on.h"
@@ -51,6 +52,7 @@
 #include "vcrmode.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
+#include "paint.h"
 #include "tier0/memdbgon.h"
 
 #define MAX_MESSAGE_SIZE	2500
@@ -272,6 +274,51 @@ static bool ValidCmd( const char *pCmd )
 class CVEngineServer : public IVEngineServer
 {
 public:
+	bool HasPaintmap() override { return g_PaintManager.m_iPaintmaps > 0; }
+	void RemoveAllPaint() override { g_PaintManager.RemoveAllPaint(); }
+	void GetPaintmapDataRLE( CUtlVector<uint32> &data ) override { g_PaintManager.GetPaintmapDataRLE( data ); }
+	void LoadPaintmapDataRLE( const CUtlVector<uint32> &data ) override { g_PaintManager.LoadPaintmapDataRLE( data ); }
+	void SendPaintmapDataToClient( edict_t *pPlayerEdict ) override
+	{
+		int entnum = NUM_FOR_EDICT( pPlayerEdict );
+		if (entnum < 1 || entnum > sv.GetClientCount() )
+			return;
+
+		// Entity numbers are offset by 1 from the player numbers
+		CGameClient *client = sv.Client(entnum-1);
+		if ( !client )
+			return;
+
+		CUtlVector< uint32 > data;
+		g_PaintManager.GetPaintmapDataRLE( data );
+
+		AssertMsg2( data.Count() < NET_MAX_PAYLOAD, "Sending paint data with size [%d bytes] to client, max payload is [%d bytes]\n", data.Count(), NET_MAX_PAYLOAD );
+
+		if ( data.Count() > 0 )
+		{
+			//handle endian issue between platforms
+			CByteswap swap;
+			swap.ActivateByteSwapping( !CByteswap::IsMachineBigEndian() );
+			swap.SwapBufferToTargetEndian( data.Base(), data.Base(), data.Count() );
+
+			SVC_PaintmapData svcPaintmap;
+			int nBytes = data.Count() * sizeof( data.Base()[0] );
+			svcPaintmap.m_DataOut.StartWriting( (void*)data.Base(), nBytes );
+			svcPaintmap.m_DataOut.SeekToBit( nBytes * 8 ); // set correct writing position
+
+			client->SendNetMsg( svcPaintmap, true );
+		}
+	}
+	bool SpherePaintSurface( const model_t *model, const Vector &position, BYTE color, float radius, float coat ) override
+	{
+		return HasPaintmap() && ShootPaintSphere( model, position, color, radius, coat );
+	}
+	void SphereTracePaintSurface( const model_t *model, const Vector &position, const Vector &normal, float radius, CUtlVector<BYTE> &colors ) override
+	{
+		if ( HasPaintmap() )
+			TracePaintSphere( model, position, normal, radius, colors );
+	}
+
 
 	virtual void ChangeLevel( const char* s1, const char* s2)
 	{
@@ -306,12 +353,52 @@ public:
 			return;
 		}
 
-		Cbuf_AddText( cmd );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), cmd );
 	}
 
 	virtual int	IsMapValid( const char *filename )
 	{
 		return modelloader->Map_IsValid( filename );
+	}
+
+	virtual float GetTimescale() const
+	{
+		extern ConVar host_timescale;
+		return sv.GetTimescale() * host_timescale.GetFloat();
+	}
+
+	virtual void SetTimescale( float flTimescale ) { sv.SetTimescale( flTimescale ); }
+	virtual bool IsDedicatedServerForXbox() { return IsX360() && sv.IsDedicated(); }
+	virtual float GetLatencyForChoreoSounds()
+	{
+		extern ConVar snd_mixahead;
+		return snd_mixahead.GetFloat();
+	}
+
+	virtual void Pause( bool bPause, bool bForce )
+	{
+		ConVarRef sv_pausable( "sv_pausable" );
+		int oldValue = sv_pausable.GetInt();
+		if ( bForce && !oldValue )
+		{
+			sv_pausable.SetValue( 1 );
+		}
+
+		sv.SetPaused( bPause );
+
+		if ( bForce && !oldValue )
+		{
+			sv_pausable.SetValue( 0 );
+		}
+	}
+
+	bool IsSplitScreenPlayer( int entnum )
+	{
+		if (entnum < 1 || entnum > sv.GetClientCount() )
+			return false;
+
+		CGameClient *client = sv.Client(entnum-1);
+		return client->IsSplitScreenUser();
 	}
 
 	virtual bool IsDedicatedServer( void )
@@ -381,6 +468,12 @@ public:
 		Host_Error( "CVEngineServer::PrecacheModel: '%s' overflow, too many models", s );
 		return 0;
 	}
+
+	virtual ISPSharedMemory *GetSinglePlayerSharedMemorySpace( const char *szName, int ent_num = MAX_EDICTS )
+	{
+		return g_pSinglePlayerSharedMemoryManager->GetSharedMemory( szName, ent_num );
+	}
+
 	
 	
 	virtual int PrecacheGeneric(const char *s, bool preload /*= false*/ )
@@ -611,29 +704,10 @@ public:
 		char szOriginalName[256] = { 0 };
 		V_strncpy( szOriginalName, pMapName, sizeof( szOriginalName ) );
 
-		IServerGameDLL::eCanProvideLevelResult eCanGameDLLProvide = IServerGameDLL::eCanProvideLevel_CannotProvide;
-		if ( g_iServerGameDLLVersion >= 10 )
-		{
-			eCanGameDLLProvide = serverGameDLL->CanProvideLevel( pMapName, nMapNameMax );
-		}
-
-		if ( eCanGameDLLProvide == IServerGameDLL::eCanProvideLevel_Possibly )
-		{
-			return eFindMap_PossiblyAvailable;
-		}
-		else if ( eCanGameDLLProvide == IServerGameDLL::eCanProvideLevel_CanProvide )
-		{
-			// See if the game dll fixed up the map name
-			return ( V_strcmp( szOriginalName, pMapName ) == 0 ) ? eFindMap_Found : eFindMap_NonCanonical;
-		}
-
-		AssertMsg( eCanGameDLLProvide == IServerGameDLL::eCanProvideLevel_CannotProvide,
-		           "Unhandled enum member" );
 
 		char szDiskName[MAX_PATH] = { 0 };
 		// Check if we can directly use this as a map
-		Host_DefaultMapFileName( pMapName, szDiskName, sizeof( szDiskName ) );
-		if ( *szDiskName && modelloader->Map_IsValid( szDiskName, true ) )
+		if ( pMapName && *pMapName && modelloader->Map_IsValid( pMapName, true ) )
 		{
 			return eFindMap_Found;
 		}
@@ -642,8 +716,7 @@ public:
 		char match[1][64] = { {0} };
 		if ( MapList_ListMaps( pMapName, false, false, 1, sizeof( match[0] ), match ) && *(match[0]) )
 		{
-			Host_DefaultMapFileName( match[0], szDiskName, sizeof( szDiskName ) );
-			if ( modelloader->Map_IsValid( szDiskName, true ) )
+			if ( modelloader->Map_IsValid( match[0], true ) )
 			{
 				V_strncpy( pMapName, match[0], nMapNameMax );
 				return eFindMap_FuzzyMatch;
@@ -970,7 +1043,7 @@ public:
 		}
 		if ( ValidCmd( str ) )
 		{
-			Cbuf_AddText( str );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), str );
 		}
 		else
 		{
@@ -1536,14 +1609,12 @@ public:
 	virtual void MultiplayerEndGame()
 	{
 #if !defined( SWDS )
-		g_pMatchmaking->EndGame();
 #endif
 	}
 
 	virtual void ChangeTeam( const char *pTeamName )
 	{
 #if !defined( SWDS )
-		g_pMatchmaking->ChangeTeam( pTeamName );
 #endif
 	}
 
@@ -1581,7 +1652,7 @@ public:
 		}
 		if ( ValidCmd( str ) )
 		{
-			Cbuf_InsertText( str );
+			Cbuf_InsertText( CBUF_SERVER, str );
 		}
 		else
 		{
@@ -1762,10 +1833,7 @@ class CVEngineServer22 : public CVEngineServer
 	{
 		// For users of the older interface, preserve here the old modelloader behavior of wrapping maps/%.bsp around
 		// the filename. This went away in newer interfaces since maps can now live in other places.
-		char szWrappedName[MAX_PATH] = { 0 };
-		V_snprintf( szWrappedName, sizeof( szWrappedName ), "maps/%s.bsp", filename );
-
-		return modelloader->Map_IsValid( szWrappedName );
+		return modelloader->Map_IsValid( filename );
 	}
 };
 
@@ -1960,6 +2028,7 @@ void CVEngineServer::BuildEntityClusterList( edict_t *pEdict, PVSInfo_t *pPVSInf
 	leafCount = CM_BoxLeafnums( vecWorldMins, vecWorldMaxs, leafs, MAX_TOTAL_ENT_LEAFS, &topnode );
 
 	// set areas
+	bool bAreaCheck = false;
 	for ( i = 0; i < leafCount; i++ )
 	{
 		clusters[i] = CM_LeafCluster( leafs[i] );
@@ -1971,10 +2040,15 @@ void CVEngineServer::BuildEntityClusterList( edict_t *pEdict, PVSInfo_t *pPVSInf
 		// but nothing should ever need more than that
 		if ( pPVSInfo->m_nAreaNum && pPVSInfo->m_nAreaNum != area )
 		{
-			if ( pPVSInfo->m_nAreaNum2 && pPVSInfo->m_nAreaNum2 != area && sv.IsLoading() )
+			if ( !bAreaCheck && pPVSInfo->m_nAreaNum2 && pPVSInfo->m_nAreaNum2 != area )
 			{
-				ConDMsg ("Object touching 3 areas at %f %f %f\n",
-					vecWorldMins[0], vecWorldMins[1], vecWorldMins[2]);
+				// if you are touching more than 2 areas, do a check to get the approximate best area
+				bAreaCheck = true;
+				if ( sv.IsLoading() )
+				{
+					ConDMsg ("Object touching 3 areas at %f %f %f\n",
+						vecWorldMins[0], vecWorldMins[1], vecWorldMins[2]);
+				}
 			}
 			pPVSInfo->m_nAreaNum2 = area;
 		}
@@ -1985,6 +2059,17 @@ void CVEngineServer::BuildEntityClusterList( edict_t *pEdict, PVSInfo_t *pPVSInf
 	}
 
 	Vector center = (vecWorldMins+vecWorldMaxs) * 0.5f; // calc center
+
+	if ( bAreaCheck )
+	{
+		// make sure the area of your center is being tested, otherwise just pick the first ones in the list
+		int leaf = CM_PointLeafnum( center );
+		int centerArea = CM_LeafArea( leaf );
+		if ( pPVSInfo->m_nAreaNum != centerArea && pPVSInfo->m_nAreaNum2 != centerArea )
+		{
+			pPVSInfo->m_nAreaNum = centerArea;
+		}
+	}
 
 	pPVSInfo->m_nHeadNode = topnode;	// save headnode
 

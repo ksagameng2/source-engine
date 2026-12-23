@@ -130,9 +130,11 @@ enum FileWarningLevel_t
 // search path filtering
 enum PathTypeFilter_t
 {
-	FILTER_NONE        = 0,	// no filtering, all search path types match
-	FILTER_CULLPACK    = 1,	// pack based search paths are culled (maps and zips)
-	FILTER_CULLNONPACK = 2,	// non-pack based search paths are culled
+	FILTER_NONE               = 0,	// no filtering, all search path types match
+	FILTER_CULLPACK           = 1,	// pack based search paths are culled (maps and zips)
+	FILTER_CULLNONPACK        = 2,	// non-pack based search paths are culled
+	FILTER_CULLLOCALIZED      = 3,	// Ignore localized paths, assumes CULLNONPACK
+	FILTER_CULLLOCALIZED_ANY  = 4,	// Ignore any localized paths
 };
 
 // search path querying (bit flags)
@@ -543,6 +545,13 @@ public:
 abstract_class IFileSystem : public IAppSystem, public IBaseFileSystem
 {
 public:
+	// Console DLC APIs are absent from this engine interface. Desktop builds
+	// treat DLC discovery as empty while keeping shared game UI code buildable.
+	int IsAnyCorruptDLC() { return 0; }
+	bool GetAnyCorruptDLCInfo( int, wchar_t *, int ) { return false; }
+	int IsAnyDLCPresent( bool *pSearchPathMounted ) { if ( pSearchPathMounted ) *pSearchPathMounted = false; return 0; }
+	bool GetAnyDLCInfo( int, unsigned int *, wchar_t *, int ) { return false; }
+	void AddDLCSearchPaths() {}
 	//--------------------------------------------------------
 	// Steam operations
 	//--------------------------------------------------------
@@ -800,6 +809,7 @@ public:
 		TYPE_VMT,
 		TYPE_SOUNDEMITTER,
 		TYPE_SOUNDSCAPE,
+		TYPE_SOUNDOPERATORS,
 		NUM_PRELOAD_TYPES
 	};
 

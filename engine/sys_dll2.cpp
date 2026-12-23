@@ -4,6 +4,8 @@
 //
 // $NoKeywords: $
 //===========================================================================//
+#include "baseclient.h"
+#include "cmd.h"
 #define DISABLE_PROTECTED_THINGS
 
 #if defined( USE_SDL )
@@ -44,6 +46,7 @@
 #include "engine_hlds_api.h"
 #include "filesystem_engine.h"
 #include "cl_main.h"
+#include "cl_splitscreen.h"
 #include "client.h"
 #include "tier3/tier3.h"
 #include "MapReslistGenerator.h"
@@ -1232,7 +1235,7 @@ void CEngineAPI::SetEngineWindow( void *hWnd )
 //-----------------------------------------------------------------------------
 void CEngineAPI::PostConsoleCommand( const char *pCommand )
 {
-	Cbuf_AddText( pCommand );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), pCommand );
 }
 
 	
@@ -1255,7 +1258,7 @@ void CEngineAPI::SetMap( const char *pMapName )
 
 	char buf[MAX_PATH];
 	Q_snprintf( buf, MAX_PATH, "map %s", pMapName );
-	Cbuf_AddText( buf );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), buf );
 }
 
 
@@ -1619,6 +1622,10 @@ bool CEngineAPI::OnStartup( void *pInstance, const char *pStartupModName )
 
 	// FIXME: Turn videomode + game into IAppSystems?
 
+	// Slot zero owns the base client state used by ModInit, even in single player.
+	if ( !splitscreen->Init() )
+		return false;
+
 	// Try to create the window
 	COM_TimestampedLog( "game->Init" );
 
@@ -1667,6 +1674,7 @@ onStartupShutdownGame:
 	game->Shutdown();
 
 onStartupError:
+	splitscreen->Shutdown();
 	return false;
 }
 
@@ -1689,6 +1697,7 @@ void CEngineAPI::OnShutdown()
 
 	materials->ModShutdown();
 	TRACESHUTDOWN( COM_ShutdownFileSystem() );
+	splitscreen->Shutdown();
 }
 
 static bool IsValveMod( const char *pModName )
@@ -1711,6 +1720,8 @@ bool CEngineAPI::ModInit( const char *pModName, const char *pGameDir )
 	host_parms.mod = COM_StringCopy( GetModDirFromPath( pModName ) );
 	host_parms.game = COM_StringCopy( pGameDir );
 
+	CClientState &cl = GetBaseLocalClient();
+
 	// By default, restrict server commands in Valve games and don't restrict them in mods.
 	cl.m_bRestrictServerCommands = IsValveMod( host_parms.mod );
 	cl.m_bRestrictClientCommands = cl.m_bRestrictServerCommands;
@@ -1728,7 +1739,7 @@ bool CEngineAPI::ModInit( const char *pModName, const char *pGameDir )
 	Host_ReadPreStartupConfiguration();
 
 	bool bWindowed = g_pMaterialSystemConfig->Windowed();
-	if( g_pMaterialSystemConfig->m_nVRModeAdapter != -1 )
+	if( false )
 	{
 		// at init time we never want to start up full screen
 		bWindowed = true;
@@ -1961,14 +1972,23 @@ bool CModAppSystemGroup::Create()
 {
 #ifndef SWDS
 	if ( !IsServerOnly() )
-{
+	{
 		if ( !ClientDLL_Load() )
-	return false;
-}
+			return false;
+		ClientDLL_Connect();
+	}
 #endif 
 
 	if ( !ServerDLL_Load( IsServerOnly() ) )
+	{
+#ifndef SWDS
+		if ( !IsServerOnly() )
+		{
+			ClientDLL_Disconnect();
+		}
+#endif
 		return false;
+	}
 
 	IClientDLLSharedAppSystems *clientSharedSystems = 0;
 
@@ -2467,7 +2487,7 @@ bool CDedicatedServerAPI::RunFrame( void )
 
 void CDedicatedServerAPI::AddConsoleText( char *text )
 {
-	Cbuf_AddText( text );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), text );
 }
 
 void CDedicatedServerAPI::UpdateStatus(float *fps, int *nActive, int *nMaxPlayers, char *pszMap, int maxlen )
@@ -2532,12 +2552,12 @@ public:
 
 	virtual void SetFriendsID( uint friendsID, const char *friendsName )
 	{
-		cl.SetFriendsID( friendsID, friendsName );
+		GetBaseLocalClient().SetFriendsID( friendsID, friendsName );
 	}
 
 	bool IsConnectedToVACSecureServer()
 	{
-		if ( cl.IsConnected() )
+		if ( GetBaseLocalClient().IsConnected() )
 			return Steam3Client().BGSSecure();
 		return false;
 	}
@@ -2572,3 +2592,10 @@ CON_COMMAND( dumplongticks, "Enables generating minidumps on long ticks." )
 	}
 }
 
+
+int32 GetHostVersion()
+{
+	return PROTOCOL_VERSION;
+}
+
+bool g_bIsVGuiBasedDedicatedServer = false;

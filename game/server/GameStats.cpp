@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//====== Copyright © 1996-2005, Valve Corporation, All rights reserved. =======
 //
 // Purpose: 
 //
@@ -8,7 +8,7 @@
 
 
 #include "igamesystem.h"
-#include "gamestats.h"
+#include "GameStats.h"
 #include "tier1/utlstring.h"
 #include "filesystem.h"
 #include "tier1/utlbuffer.h"
@@ -21,7 +21,7 @@
 #include "tier0/icommandline.h"
 #include "vehicle_base.h"
 
-#if defined( _X360 )
+#if defined( _GAMECONSOLE )
 #include "xbox/xbox_win32stubs.h"
 #endif
 
@@ -146,13 +146,13 @@ void CBaseGameStats::StatsLog( char const *fmt, ... )
 	// Prepend timestamp and spew it
 
 	// Prepend the time.
-	time_t aclock;
-	time( &aclock );
-	struct tm *newtime = localtime( &aclock );
+	struct tm newtime;
+	Plat_GetLocalTime( &newtime );
 
 	
 	char timeString[ 128 ];
-	Q_strncpy( timeString, asctime( newtime ), sizeof( timeString ) );
+	Plat_GetTimeString( &newtime, timeString, sizeof( timeString ) );
+
 	// Get rid of the \n.
 	char *pEnd = strstr( timeString, "\n" );
 	if ( pEnd )

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: A shader that builds the shadow using render-to-texture
 //
@@ -6,15 +6,23 @@
 // $NoKeywords: $
 //=============================================================================//
 
-#include "BaseVSShader.h"
+#include "basevsshader.h"
+#include "convar.h"
 #include "mathlib/vmatrix.h"
 
 #include "unlitgeneric_vs20.inc"
 #include "shadowbuildtexture_ps20.inc"
 #include "shadowbuildtexture_ps20b.inc"
 
+#if !defined( _X360 ) && !defined( _PS3 )
+	#include "shadowbuildtexture_ps30.inc"
+	#include "unlitgeneric_vs30.inc"
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
+
+static ConVar mat_displacementmap( "mat_displacementmap", "1", FCVAR_CHEAT );
 
 DEFINE_FALLBACK_SHADER( ShadowBuild, ShadowBuild_DX9 )
 
@@ -32,18 +40,12 @@ BEGIN_VS_SHADER_FLAGS( ShadowBuild_DX9, "Help for ShadowBuild", SHADER_NOT_EDITA
 
 	SHADER_FALLBACK
 	{
-		if ( !g_pHardwareConfig->SupportsVertexAndPixelShaders() )
-			return "ShadowBuild_DX6";
-
-		if ( g_pHardwareConfig->GetDXSupportLevel() < 90 )
-			return "ShadowBuild_DX8";
-
 		return 0;
 	}
 
 	SHADER_INIT
 	{
-		if ( params[BASETEXTURE]->IsDefined() )
+		if (params[BASETEXTURE]->IsDefined())
 		{
 			LoadTexture( BASETEXTURE, TEXTUREFLAGS_SRGB );
 		}
@@ -51,14 +53,33 @@ BEGIN_VS_SHADER_FLAGS( ShadowBuild_DX9, "Help for ShadowBuild", SHADER_NOT_EDITA
 
 	SHADER_DRAW
 	{
+		bool bHDR = g_pHardwareConfig->GetHDRType() != HDR_TYPE_NONE;
+		
+		// Snack important parameters from the original material
+		// FIXME: What about alpha modulation? Need a solution for that
+		ITexture *pTexture = NULL;
+		IMaterialVar **ppTranslucentParams = NULL;
+		if (params[TRANSLUCENT_MATERIAL]->IsDefined())
+		{
+			IMaterial *pMaterial = params[TRANSLUCENT_MATERIAL]->GetMaterialValue();
+			if (pMaterial)
+			{
+				ppTranslucentParams = pMaterial->GetShaderParams();
+				if ( ppTranslucentParams[BASETEXTURE]->IsTexture() )
+				{
+					pTexture = ppTranslucentParams[BASETEXTURE]->GetTextureValue();
+				}
+			}
+		}
+		
 		SHADOW_STATE
 		{
 			// Add the alphas into the frame buffer
 			EnableAlphaBlending( SHADER_BLEND_ONE, SHADER_BLEND_ONE );
 
-			// base texture.  We just use this for alpha, but enable SRGB read to make everything consistent.
+			// Base texture.  We just use this for alpha, but enable SRGB read to make everything consistent.
 			pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
-			pShaderShadow->EnableSRGBRead( SHADER_SAMPLER0, true );
+			pShaderShadow->EnableSRGBRead( SHADER_SAMPLER0, pTexture || !bHDR );
 
 			pShaderShadow->EnableSRGBWrite( true );
 
@@ -72,45 +93,48 @@ BEGIN_VS_SHADER_FLAGS( ShadowBuild_DX9, "Help for ShadowBuild", SHADER_NOT_EDITA
 			unsigned int userDataSize = 0;
 			pShaderShadow->VertexShaderVertexFormat( flags, nTexCoordCount, NULL, userDataSize );
 
-			DECLARE_STATIC_VERTEX_SHADER( unlitgeneric_vs20 );
-			SET_STATIC_VERTEX_SHADER_COMBO( VERTEXCOLOR, 0  );
-			SET_STATIC_VERTEX_SHADER( unlitgeneric_vs20 );
-
-			if( g_pHardwareConfig->SupportsPixelShaders_2_b() )
+#if !defined( _X360 ) && !defined( _PS3 )
+			if ( !g_pHardwareConfig->HasFastVertexTextures() )
+#endif
 			{
-				DECLARE_STATIC_PIXEL_SHADER( shadowbuildtexture_ps20b );
-				SET_STATIC_PIXEL_SHADER( shadowbuildtexture_ps20b );
+				DECLARE_STATIC_VERTEX_SHADER( unlitgeneric_vs20 );
+				SET_STATIC_VERTEX_SHADER_COMBO( VERTEXCOLOR, 0  );
+				SET_STATIC_VERTEX_SHADER( unlitgeneric_vs20 );
+
+				if( g_pHardwareConfig->SupportsPixelShaders_2_b() )
+				{
+					DECLARE_STATIC_PIXEL_SHADER( shadowbuildtexture_ps20b );
+					SET_STATIC_PIXEL_SHADER( shadowbuildtexture_ps20b );
+				}
+				else
+				{
+					DECLARE_STATIC_PIXEL_SHADER( shadowbuildtexture_ps20 );
+					SET_STATIC_PIXEL_SHADER( shadowbuildtexture_ps20 );
+				}
 			}
+#if !defined( _X360 ) && !defined( _PS3 )
 			else
 			{
-				DECLARE_STATIC_PIXEL_SHADER( shadowbuildtexture_ps20 );
-				SET_STATIC_PIXEL_SHADER( shadowbuildtexture_ps20 );
+				SET_FLAGS2( MATERIAL_VAR2_USES_VERTEXID );
+				SET_FLAGS2( MATERIAL_VAR2_SUPPORTS_TESSELLATION );
+
+				DECLARE_STATIC_VERTEX_SHADER( unlitgeneric_vs30 );
+				SET_STATIC_VERTEX_SHADER_COMBO( VERTEXCOLOR, 0  );
+				SET_STATIC_VERTEX_SHADER( unlitgeneric_vs30 );
+
+				DECLARE_STATIC_PIXEL_SHADER( shadowbuildtexture_ps30 );
+				SET_STATIC_PIXEL_SHADER( shadowbuildtexture_ps30 );
 			}
+#endif
+			PI_BeginCommandBuffer();
+			PI_SetModulationVertexShaderDynamicState();
+			PI_EndCommandBuffer();
 		}
 		DYNAMIC_STATE
 		{
-			SetModulationVertexShaderDynamicState();
-
-			// Snack important parameters from the original material
-			// FIXME: What about alpha modulation? Need a solution for that
-			ITexture *pTexture = NULL;
-			IMaterialVar **ppTranslucentParams = NULL;
-			if (params[TRANSLUCENT_MATERIAL]->IsDefined())
+			if ( pTexture )
 			{
-				IMaterial *pMaterial = params[TRANSLUCENT_MATERIAL]->GetMaterialValue();
-				if (pMaterial)
-				{
-					ppTranslucentParams = pMaterial->GetShaderParams();
-					if ( ppTranslucentParams[BASETEXTURE]->IsTexture() )
-					{
-						pTexture = ppTranslucentParams[BASETEXTURE]->GetTextureValue();
-					}
-				}
-			}
-
-			if (pTexture)
-			{
-				BindTexture( SHADER_SAMPLER0, pTexture, ppTranslucentParams[FRAME]->GetIntValue() );
+				BindTexture( SHADER_SAMPLER0, TEXTURE_BINDFLAGS_SRGBREAD, pTexture, ppTranslucentParams[FRAME]->GetIntValue() );
 
 				Vector4D transformation[2];
 				const VMatrix &mat = ppTranslucentParams[BASETEXTURETRANSFORM]->GetMatrixValue();
@@ -120,29 +144,69 @@ BEGIN_VS_SHADER_FLAGS( ShadowBuild_DX9, "Help for ShadowBuild", SHADER_NOT_EDITA
 			}
 			else
 			{
-				pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_LIGHTMAP_FULLBRIGHT );
+				pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, bHDR ? TEXTURE_BINDFLAGS_NONE : TEXTURE_BINDFLAGS_SRGBREAD, TEXTURE_LIGHTMAP_FULLBRIGHT );
 			}
 
-			float vVertexColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-			pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_6, vVertexColor, 1 );
-
-			// Compute the vertex shader index.
-			DECLARE_DYNAMIC_VERTEX_SHADER( unlitgeneric_vs20 );
-			SET_DYNAMIC_VERTEX_SHADER_COMBO( DOWATERFOG, pShaderAPI->GetSceneFogMode() == MATERIAL_FOG_LINEAR_BELOW_FOG_Z );
-			SET_DYNAMIC_VERTEX_SHADER_COMBO( SKINNING, pShaderAPI->GetCurrentNumBones() > 0 );
-			SET_DYNAMIC_VERTEX_SHADER_COMBO( COMPRESSED_VERTS, (int)vertexCompression );
-			SET_DYNAMIC_VERTEX_SHADER( unlitgeneric_vs20 );
-
-			if( g_pHardwareConfig->SupportsPixelShaders_2_b() )
+#if !defined( _X360 ) && !defined( _PS3 )
+			TessellationMode_t nTessellationMode = TESSELLATION_MODE_DISABLED;
+			if ( !g_pHardwareConfig->HasFastVertexTextures() )
+#endif
 			{
-				DECLARE_DYNAMIC_PIXEL_SHADER( shadowbuildtexture_ps20b );
-				SET_DYNAMIC_PIXEL_SHADER( shadowbuildtexture_ps20b );
+				// Compute the vertex shader index.
+				DECLARE_DYNAMIC_VERTEX_SHADER( unlitgeneric_vs20 );
+				SET_DYNAMIC_VERTEX_SHADER_COMBO( SKINNING, pShaderAPI->GetCurrentNumBones() > 0 );
+				SET_DYNAMIC_VERTEX_SHADER_COMBO( COMPRESSED_VERTS, (int)vertexCompression );
+				SET_DYNAMIC_VERTEX_SHADER_COMBO( TESSELLATION, 0 );
+				SET_DYNAMIC_VERTEX_SHADER( unlitgeneric_vs20 );
+
+				if( g_pHardwareConfig->SupportsPixelShaders_2_b() )
+				{
+					DECLARE_DYNAMIC_PIXEL_SHADER( shadowbuildtexture_ps20b );
+					SET_DYNAMIC_PIXEL_SHADER( shadowbuildtexture_ps20b );
+				}
+				else
+				{
+					DECLARE_DYNAMIC_PIXEL_SHADER( shadowbuildtexture_ps20 );
+					SET_DYNAMIC_PIXEL_SHADER( shadowbuildtexture_ps20 );
+				}
 			}
+#if !defined( _X360 ) && !defined( _PS3 )
 			else
 			{
-				DECLARE_DYNAMIC_PIXEL_SHADER( shadowbuildtexture_ps20 );
-				SET_DYNAMIC_PIXEL_SHADER( shadowbuildtexture_ps20 );
+				nTessellationMode = pShaderAPI->GetTessellationMode();
+				if ( nTessellationMode != TESSELLATION_MODE_DISABLED )
+				{
+					pShaderAPI->BindStandardVertexTexture( SHADER_VERTEXTEXTURE_SAMPLER1, TEXTURE_SUBDIVISION_PATCHES );
+
+					bool bHasDisplacement = false; // TODO
+					float vSubDDimensions[4] = { 1.0f/pShaderAPI->GetSubDHeight(), bHasDisplacement && mat_displacementmap.GetBool() ? 1.0f : 0.0f, 0.0f, 0.0f };
+					pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_8, vSubDDimensions );
+
+// JasonM - revisit this later...requires plumbing in a separate vertex texture param type??
+//					bool bHasDisplacement = (info.m_nDisplacementMap != -1) && params[info.m_nDisplacementMap]->IsTexture();
+//					if( bHasDisplacement )
+//					{
+//						pShader->BindVertexTexture( SHADER_VERTEXTEXTURE_SAMPLER2, info.m_nDisplacementMap );
+//					}
+//					else
+//					{
+//						pShaderAPI->BindStandardVertexTexture( SHADER_VERTEXTEXTURE_SAMPLER2, VERTEX_TEXTURE_BLACK );
+//					}
+				}
+
+				// Compute the vertex shader index.
+				DECLARE_DYNAMIC_VERTEX_SHADER( unlitgeneric_vs30 );
+				SET_DYNAMIC_VERTEX_SHADER_COMBO( SKINNING, pShaderAPI->GetCurrentNumBones() > 0 );
+				SET_DYNAMIC_VERTEX_SHADER_COMBO( COMPRESSED_VERTS, (int)vertexCompression );
+				SET_DYNAMIC_VERTEX_SHADER_COMBO( TESSELLATION, nTessellationMode );
+				SET_DYNAMIC_VERTEX_SHADER( unlitgeneric_vs30 );
+
+				DECLARE_DYNAMIC_PIXEL_SHADER( shadowbuildtexture_ps30 );
+				SET_DYNAMIC_PIXEL_SHADER( shadowbuildtexture_ps30 );
 			}
+#endif
+
+			
 		}
 		Draw( );
 	}

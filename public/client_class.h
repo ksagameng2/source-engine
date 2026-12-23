@@ -73,6 +73,8 @@ public:
 	RecvTable				*m_pRecvTable;
 	ClientClass				*m_pNext;
 	int						m_ClassID;	// Managed by the engine.
+public:
+	const char *m_pMapClassname = NULL;
 };
 
 #define DECLARE_CLIENTCLASS() \

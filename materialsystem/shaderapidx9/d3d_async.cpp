@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//======Copyright 1996-2006, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -28,7 +28,6 @@
 #include "convar.h"
 #include "materialsystem/shader_vcs_version.h"
 #include "datacache/idatacache.h"
-#include "winutils.h"
 
 #include "tier0/memdbgon.h"
 
@@ -108,16 +107,10 @@ FixedWorkQueue<PushBuffer *, N_PUSH_BUFFERS> PBQueue;
 
 
 
-#ifdef WIN32
-void __cdecl OurThreadInit( void * ourthis )
-#else
-unsigned int OurThreadInit( void * ourthis )
-#endif
+uintp OurThreadInit( void * ourthis )
 {
 	(( D3DDeviceWrapper *) ourthis )->RunThread();
-#ifndef WIN32
 	return 0;
-#endif
 }
 
 void D3DDeviceWrapper::RunThread( void )
@@ -199,9 +192,10 @@ void D3DDeviceWrapper::SetASyncMode( bool onoff )
 			memset( RememberedPointerHistory,0,sizeof(RememberedPointerHistory) );
 			SetThreadAffinityMask(GetCurrentThread(), 1);
 #ifdef WIN32
-			m_pASyncThreadHandle = _beginthread( OurThreadInit, 128*1024, this );
+			m_pASyncThreadHandle = CreateSimpleThread( OurThreadInit, this, 128*1024 );
 #else
-			m_pASyncThreadHandle = (uintptr_t)CreateSimpleThread( OurThreadInit, this, 128*1024 );
+#warning "D3DDeviceWrapper::SetASyncMode might need a beginthread version"
+			Assert( !"Impl D3DDeviceWrapper::SetASyncMode" );
 #endif
 		}
 	}
@@ -264,6 +258,27 @@ void D3DDeviceWrapper::SubmitIfNotBusy( void )
 		SubmitPushBufferAndGetANewOne();
 }
 
+void D3DDeviceWrapper::UpdateStereoTexture( IDirect3DTexture9 *pTex, bool devLost, bool *pStereoActiveThisFrame )
+{
+#if ( IS_WINDOWS_PC )
+	Assert( m_pStereoTexUpdater );
+	if ( m_pStereoTexUpdater )
+	{
+		if ( pStereoActiveThisFrame != NULL )
+		{
+			*pStereoActiveThisFrame = m_pStereoTexUpdater->IsStereoActive();
+		}
+
+		// We always want to call this so it can deal with a lost device
+		m_pStereoTexUpdater->UpdateStereoTexture( Dx9Device(), pTex, devLost );
+	}
+#else
+	if ( pStereoActiveThisFrame != NULL )
+	{
+		*pStereoActiveThisFrame = false;
+	}
+#endif
+}
 
 void D3DDeviceWrapper::Synchronize( void )
 {
@@ -430,7 +445,7 @@ void D3DDeviceWrapper::HandleAsynchronousUnLockVBCommand( uint32 const *dptr )
 		Assert( ! lb.m_pPushBuffer );
 		if ( locked_data )
 			memcpy( locked_data, lb.m_pMallocedMemory, unlock_size );
-		delete[] ((uint8 *) lb.m_pMallocedMemory);
+		delete[] lb.m_pMallocedMemory;
 	}
 	// now, actually unlock
 	RememberLockedPointer( vb, NULL );
@@ -473,7 +488,7 @@ void D3DDeviceWrapper::HandleAsynchronousUnLockIBCommand( uint32 const *dptr )
 		Assert( ! lb.m_pPushBuffer );
 		if ( locked_data )
 			memcpy( locked_data, lb.m_pMallocedMemory, unlock_size );
-		delete[] ((uint8 *) lb.m_pMallocedMemory);
+		delete[] lb.m_pMallocedMemory;
 	}
 	// now, actually unlock
 	RememberLockedPointer( ib, NULL );
@@ -822,4 +837,4 @@ void D3DDeviceWrapper::ExecutePushBuffer( PushBuffer const* pb)
 
 #endif
 
-#endif // D3D_ASYNC_SUPPORTED
+#endif

@@ -112,9 +112,10 @@ public:
 	void		PreTranslate(const Vector &vTrans);
 	void		PostTranslate(const Vector &vTrans);
 
+	matrix3x4_t& As3x4();
 	const matrix3x4_t& As3x4() const;
 	void		CopyFrom3x4( const matrix3x4_t &m3x4 );
-	void		Set3x4( const matrix3x4_t& matrix3x4 );
+	void		Set3x4( matrix3x4_t& matrix3x4 ) const;
 
 	bool		operator==( const VMatrix& src ) const {
 		return src.m[0][0] == m[0][0] && src.m[0][1] == m[0][1] && src.m[0][2] == m[0][2] && src.m[0][3] == m[0][3] &&
@@ -832,6 +833,11 @@ inline void VMatrix::PostTranslate(const Vector &vTrans)
 	m[2][3] += vTrans.z;
 }
 
+inline matrix3x4_t& VMatrix::As3x4()
+{
+	return *((matrix3x4_t*)this);
+}
+
 inline const matrix3x4_t& VMatrix::As3x4() const
 {
 	return *((const matrix3x4_t*)this);
@@ -842,11 +848,9 @@ inline void VMatrix::CopyFrom3x4( const matrix3x4_t &m3x4 )
 	Init(m3x4);
 }	
 
-inline void	VMatrix::Set3x4( const matrix3x4_t& _m )
+inline void	VMatrix::Set3x4( matrix3x4_t& matrix3x4 ) const
 {
-	m[0][0] = _m[0][0]; m[0][1] = _m[0][1]; m[0][2] = _m[0][2]; m[0][3] = _m[0][3]; 
-	m[1][0] = _m[1][0]; m[1][1] = _m[1][1]; m[1][2] = _m[1][2]; m[1][3] = _m[1][3]; 
-	m[2][0] = _m[2][0]; m[2][1] = _m[2][1]; m[2][2] = _m[2][2]; m[2][3] = _m[2][3]; 
+	memcpy( matrix3x4.Base(), m, sizeof( matrix3x4_t ) );
 }
 
 #ifndef VECTOR_NO_SLOW_OPERATIONS
@@ -1652,6 +1656,8 @@ inline VMatrix SetupMatrixProjection(const Vector &vOrigin, const VPlane &thePla
 
 	return mRet;
 }
+
+VMatrix		SetupMatrixAxisToAxisRot(const Vector &vFromAxis, const Vector &vToAxis);
 
 inline VMatrix SetupMatrixAxisRot(const Vector &vAxis, vec_t fDegrees)
 {

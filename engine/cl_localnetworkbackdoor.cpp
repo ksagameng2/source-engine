@@ -35,7 +35,7 @@ void CL_SetupLocalNetworkBackDoor( bool bUseBackDoor )
 			// stop using localbackdooor mode
 			g_pLocalNetworkBackdoor->StopBackdoorMode();
 			g_pLocalNetworkBackdoor = NULL;
-			cl.ForceFullUpdate(); // clear baselines, request full packet update
+			GetBaseLocalClient().ForceFullUpdate(); // clear baselines, request full packet update
 		}
 	}
 }

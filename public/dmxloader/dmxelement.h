@@ -32,11 +32,31 @@ public:
 	}
 };
 
+enum BitfieldType_t
+{
+	BITFIELD_TYPE_NONE,
+	BITFIELD_TYPE_BOOL,
+	BITFIELD_TYPE_CHAR,
+	BITFIELD_TYPE_UNSIGNED_CHAR,
+	BITFIELD_TYPE_BYTE = BITFIELD_TYPE_UNSIGNED_CHAR,
+	BITFIELD_TYPE_SHORT,
+	BITFIELD_TYPE_UNSIGNED_SHORT,
+	BITFIELD_TYPE_INT,
+	BITFIELD_TYPE_UNSIGNED_INT,
+};
 
 //-----------------------------------------------------------------------------
 // Used to unpack elements into a structure. Does not recurse
 // Also does not work with arrays.
 //-----------------------------------------------------------------------------
+#define NO_BIT_OFFSET	-1
+#define UTL_STRING_SIZE	-1
+#define NO_USER_DATA	NULL
+#define NO_EMBEDDED_TYPENAME	NULL
+#define NO_EMBEDDED_STRUCT_PTR	NULL
+#define NOT_A_BITFIELD	BITFIELD_TYPE_NONE
+#define NOT_AN_ARRAY 0
+
 struct DmxElementUnpackStructure_t
 {
 	const char *m_pAttributeName;
@@ -44,7 +64,12 @@ struct DmxElementUnpackStructure_t
 	DmAttributeType_t m_AttributeType;
 	int m_nOffset;
 	int m_nSize;
+	int m_nBitOffset;
+	BitfieldType_t m_BitfieldType;
 	const void *m_pUserData;	// If you want to associate some app-specific data with each field
+	const char *m_pTypeName;
+	const DmxElementUnpackStructure_t *m_pSub;
+	int m_nArrayLength;
 };
 
 #define DECLARE_DMXELEMENT_UNPACK() \
@@ -65,26 +90,36 @@ struct DmxElementUnpackStructure_t
 		{ \
 
 #define DMXELEMENT_UNPACK_FLTX4( _attributeName, _defaultString, _varName )	\
-	{ _attributeName, _defaultString, CDmAttributeInfo<float>::AttributeType(), (int)offsetof( DestStructType_t, _varName ), sizeof( fltx4 ), NULL },
+	{ _attributeName, _defaultString, CDmAttributeInfo<float>::AttributeType(), (int)offsetof( DestStructType_t, _varName ), sizeof( fltx4 ), NO_BIT_OFFSET, NOT_A_BITFIELD, NO_USER_DATA, NO_EMBEDDED_TYPENAME, NO_EMBEDDED_STRUCT_PTR, NOT_AN_ARRAY },
 #define DMXELEMENT_UNPACK_FIELD( _attributeName, _defaultString, _type, _varName )	\
-	{ _attributeName, _defaultString, CDmAttributeInfo<_type>::AttributeType(), (int)offsetof( DestStructType_t, _varName ), sizeof( ((DestStructType_t *)0)->_varName), NULL },
+	{ _attributeName, _defaultString, CDmAttributeInfo<_type>::AttributeType(), (int)offsetof( DestStructType_t, _varName ), sizeof( ((DestStructType_t *)0)->_varName), NO_BIT_OFFSET, NOT_A_BITFIELD, NO_USER_DATA, NO_EMBEDDED_TYPENAME, NO_EMBEDDED_STRUCT_PTR, NOT_AN_ARRAY },
 #define DMXELEMENT_UNPACK_FIELD_STRING( _attributeName, _defaultString, _varName )	\
-	{ _attributeName, _defaultString, AT_STRING, offsetof( DestStructType_t, _varName ), sizeof( ((DestStructType_t *)0)->_varName), NULL },
+	{ _attributeName, _defaultString, AT_STRING, (int)offsetof( DestStructType_t, _varName ), sizeof( ((DestStructType_t *)0)->_varName), NO_BIT_OFFSET, NOT_A_BITFIELD, NO_USER_DATA, NO_EMBEDDED_TYPENAME, NO_EMBEDDED_STRUCT_PTR, NOT_AN_ARRAY },
+
+// Use for CUtlString datatype
+#define DMXELEMENT_UNPACK_FIELD_UTLSTRING( _attributeName, _defaultString, _varName )	\
+	{ _attributeName, _defaultString, AT_STRING, (int)offsetof( DestStructType_t, _varName ), UTL_STRING_SIZE, NO_BIT_OFFSET, NOT_A_BITFIELD, NO_USER_DATA, NO_EMBEDDED_TYPENAME, NO_EMBEDDED_STRUCT_PTR, NOT_AN_ARRAY },
+#define DMXELEMENT_UNPACK_FIELD_UTLSTRING_USERDATA( _attributeName, _defaultString, _varName, _userData )	\
+	{ _attributeName, _defaultString, AT_STRING, (int)offsetof( DestStructType_t, _varName ), UTL_STRING_SIZE, NO_BIT_OFFSET, NOT_A_BITFIELD, _userData, NO_EMBEDDED_TYPENAME, NO_EMBEDDED_STRUCT_PTR, NOT_AN_ARRAY },
+
+// NOTE: DMXELEMENT_UNPACK_FIELD_ARRAY is for fixed-size arrays, not pointers or CUtlVectors (TODO: doesn't work for strings or bitfields yet!)
+#define DMXELEMENT_UNPACK_FIELD_ARRAY( _attributeName, _defaultString, _type, _varName )	\
+	{ _attributeName, _defaultString, CDmAttributeInfo< CUtlVector< _type > >::AttributeType(), (int)offsetof( DestStructType_t, _varName ), sizeof( ((DestStructType_t *)0)->_varName[0]), NO_BIT_OFFSET, NOT_A_BITFIELD, NO_USER_DATA, NO_EMBEDDED_TYPENAME, NO_EMBEDDED_STRUCT_PTR, (int)ARRAYSIZE( ((DestStructType_t *)0)->_varName ) },
 
 #define DMXELEMENT_UNPACK_FIELD_USERDATA( _attributeName, _defaultString, _type, _varName, _userData )	\
-	{ _attributeName, _defaultString, CDmAttributeInfo<_type>::AttributeType(), (int)offsetof( DestStructType_t, _varName ), sizeof( ((DestStructType_t *)0)->_varName), _userData },
+	{ _attributeName, _defaultString, CDmAttributeInfo<_type>::AttributeType(), (int)offsetof( DestStructType_t, _varName ), sizeof( ((DestStructType_t *)0)->_varName), NO_BIT_OFFSET, NOT_A_BITFIELD, _userData, NO_EMBEDDED_TYPENAME, NO_EMBEDDED_STRUCT_PTR, NOT_AN_ARRAY },
 #define DMXELEMENT_UNPACK_FIELD_STRING_USERDATA( _attributeName, _defaultString, _varName, _userData )	\
-	{ _attributeName, _defaultString, AT_STRING, (int)offsetof( DestStructType_t, _varName ), sizeof( ((DestStructType_t *)0)->_varName), _userData },
+	{ _attributeName, _defaultString, AT_STRING, (int)offsetof( DestStructType_t, _varName ), sizeof( ((DestStructType_t *)0)->_varName), NO_BIT_OFFSET, NOT_A_BITFIELD, _userData, NO_EMBEDDED_TYPENAME, NO_EMBEDDED_STRUCT_PTR, NOT_AN_ARRAY },
 
 #define END_DMXELEMENT_UNPACK( _structName, _varName )			\
-			{ NULL, NULL, AT_UNKNOWN, 0, 0, NULL }				\
+			{ NULL, NULL, AT_UNKNOWN, 0, 0, NO_BIT_OFFSET, NOT_A_BITFIELD, NO_USER_DATA, NO_EMBEDDED_TYPENAME, NO_EMBEDDED_STRUCT_PTR, NOT_AN_ARRAY }				\
 		};														\
 		return unpack;											\
 	}															\
 	DmxElementUnpackStructure_t *_varName = _structName##_UnpackInit::s_pUnpack;
 
 #define END_DMXELEMENT_UNPACK_TEMPLATE( _structName, _varName )			\
-			{ NULL, NULL, AT_UNKNOWN, 0, 0, NULL }				\
+			{ NULL, NULL, AT_UNKNOWN, 0, 0, NO_BIT_OFFSET, NOT_A_BITFIELD, NO_USER_DATA, NO_EMBEDDED_TYPENAME, NO_EMBEDDED_STRUCT_PTR, NOT_AN_ARRAY }				\
 		};														\
 		return unpack;											\
 	}															\
@@ -135,6 +170,7 @@ public:
 
 	// Method to unpack data into a structure
 	void UnpackIntoStructure( void *pData, size_t DataSizeInBytes, const DmxElementUnpackStructure_t *pUnpack ) const;
+	void UnpackIntoStructure( void *pData, const DmxElementUnpackStructure_t *pUnpack ) const;
 
 	// Creates attributes based on the unpack structure
 	template <typename T>

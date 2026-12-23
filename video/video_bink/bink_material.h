@@ -33,14 +33,22 @@ extern IMaterialSystem	*materials;
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/MaterialSystemUtil.h"
 
+#if defined( POSIX )
+#include <pthread.h>
+#endif
+
 extern "C"
 {
 #include <libavutil/imgutils.h>
 #include <libavutil/samplefmt.h>
 #include <libavutil/timestamp.h>
+#include <libavutil/channel_layout.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libswresample/swresample.h>
 }
+
+#include "tier1/utlvector.h"
 
 // -----------------------------------------------------------------------------
 // Texture regenerator - callback to get new movie pixels into the texture
@@ -97,6 +105,7 @@ class CBinkMaterial : public IVideoMaterial
 		virtual bool				IsMuted();											// Query muted status
 		
 		virtual VideoResult_t		SoundDeviceCommand( VideoSoundDeviceOperation_t operation, void *pDevice = nullptr, void *pData = nullptr );		// Assign Sound Device for this Video Material
+		bool						MixAudio( uint8_t *pStream, int nLen );
 		
 		// Video playback state functions
 		virtual bool				IsVideoReadyToPlay();								// Queries if the video material was initialized successfully and is ready for playback, but not playing or finished
@@ -193,6 +202,15 @@ class CBinkMaterial : public IVideoMaterial
 		float					m_MoviePauseTime; 
 
 		// AV stuff
+		void						ClearVideoPacketQueue();
+		void						InitAudio();
+		void						ShutdownAudio();
+		void						DecodeAudioPacket( AVPacket *pPkt );
+		void						FillAudioBuffer();
+		void						WriteAudioPCM( const uint8_t *pData, int nBytes );
+		int							AudioRingAvailable();
+		void						ClearAudioRing();
+
 		AVFrame *m_AVFrame;
 		AVPacket *m_AVPkt;
 		AVFormatContext *m_AVFmtCtx;
@@ -206,14 +224,30 @@ class CBinkMaterial : public IVideoMaterial
 		AVStream *m_AVVideoStream;
 		AVStream *m_AVAudioStream;
 
-		int m_AVPixFormat;
+		CUtlVector< AVPacket * > m_VideoPackets;
+		bool m_bDemuxEOF;
+
+		SwrContext *m_pSwrCtx;
+		AVFrame *m_pAudioFrame;
+		int m_nAudioSampleRate;
+		uint8_t *m_pResampleBuf;
+		int m_nResampleBufSize;
+
+		uint8_t *m_pAudioRing;
+		int m_nAudioRingCap;
+		int m_nAudioRingRead;
+		int m_nAudioRingWrite;
+		int m_nAudioRingCount;
+
+#if defined( POSIX )
+		pthread_mutex_t m_AudioMutex;
+		bool m_bAudioMutexInit;
+#endif
 
 		double m_MovieFrameDuration;
 
-		uint8_t *m_AVVideoData[4];
 		uint8_t *m_RGBData;
 
-		int m_AVVideoLinesize[4];
 
 };
 

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -31,7 +31,6 @@
 
 void Host_Say( edict_t *pEdict, bool teamonly );
 
-extern CBaseEntity*	FindPickerEntityClass( CBasePlayer *pPlayer, char *classname );
 extern bool			g_fGameOver;
 
 /*
@@ -68,6 +67,12 @@ void ClientActive( edict_t *pEdict, bool bLoadGame )
 }
 
 
+void ClientFullyConnect( edict_t *pEntity )
+{
+
+}
+
+
 /*
 ===============
 const char *GetGameDescription()
@@ -95,7 +100,11 @@ CBaseEntity* FindEntity( edict_t *pEdict, char *classname)
 	// If no name was given set bits based on the picked
 	if (FStrEq(classname,"")) 
 	{
-		return (FindPickerEntityClass( static_cast<CBasePlayer*>(GetContainingEntity(pEdict)), classname ));
+		CBasePlayer *pPlayer = static_cast<CBasePlayer*>(GetContainingEntity(pEdict));
+		if ( pPlayer )
+		{
+			return pPlayer->FindPickerEntityClass( classname );
+		}
 	}
 	return NULL;
 }
@@ -103,23 +112,26 @@ CBaseEntity* FindEntity( edict_t *pEdict, char *classname)
 //-----------------------------------------------------------------------------
 // Purpose: Precache game-specific models & sounds
 //-----------------------------------------------------------------------------
+PRECACHE_REGISTER_BEGIN( GLOBAL, ClientGamePrecache )
+	PRECACHE( MODEL, "models/player.mdl");
+	PRECACHE( MODEL, "models/gibs/agibs.mdl" );
+	PRECACHE( MODEL, "models/weapons/v_hands.mdl");
+
+	PRECACHE( GAMESOUND, "HUDQuickInfo.LowAmmo" );
+	PRECACHE( GAMESOUND, "HUDQuickInfo.LowHealth" );
+
+	PRECACHE( GAMESOUND, "FX_AntlionImpact.ShellImpact" );
+	PRECACHE( GAMESOUND, "Missile.ShotDown" );
+	PRECACHE( GAMESOUND, "Bullets.DefaultNearmiss" );
+	PRECACHE( GAMESOUND, "Bullets.GunshipNearmiss" );
+	PRECACHE( GAMESOUND, "Bullets.StriderNearmiss" );
+
+	PRECACHE( GAMESOUND, "Geiger.BeepHigh" );
+	PRECACHE( GAMESOUND, "Geiger.BeepLow" );
+PRECACHE_REGISTER_END()
+
 void ClientGamePrecache( void )
 {
-	CBaseEntity::PrecacheModel("models/player.mdl");
-	CBaseEntity::PrecacheModel( "models/gibs/agibs.mdl" );
-	CBaseEntity::PrecacheModel ("models/weapons/v_hands.mdl");
-
-	CBaseEntity::PrecacheScriptSound( "HUDQuickInfo.LowAmmo" );
-	CBaseEntity::PrecacheScriptSound( "HUDQuickInfo.LowHealth" );
-
-	CBaseEntity::PrecacheScriptSound( "FX_AntlionImpact.ShellImpact" );
-	CBaseEntity::PrecacheScriptSound( "Missile.ShotDown" );
-	CBaseEntity::PrecacheScriptSound( "Bullets.DefaultNearmiss" );
-	CBaseEntity::PrecacheScriptSound( "Bullets.GunshipNearmiss" );
-	CBaseEntity::PrecacheScriptSound( "Bullets.StriderNearmiss" );
-	
-	CBaseEntity::PrecacheScriptSound( "Geiger.BeepHigh" );
-	CBaseEntity::PrecacheScriptSound( "Geiger.BeepLow" );
 }
 
 

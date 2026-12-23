@@ -27,17 +27,22 @@ const studiohdr_t *studiohdr_t::FindModel( void **cache, char const *pModelName 
 
 virtualmodel_t *studiohdr_t::GetVirtualModel( void ) const
 {
-	return g_pMDLCache->GetVirtualModel( VoidPtrToMDLHandle( VirtualModel() ) );
+	return g_pMDLCache->GetVirtualModel( VoidPtrToMDLHandle( virtualModel) );
 }
 
-byte *studiohdr_t::GetAnimBlock( int i ) const
+byte *studiohdr_t::GetAnimBlock( int i, bool preloadIfMissing ) const
 {
-	return g_pMDLCache->GetAnimBlock( VoidPtrToMDLHandle( VirtualModel() ), i );
+	return g_pMDLCache->GetAnimBlock( VoidPtrToMDLHandle( virtualModel ), i, preloadIfMissing );
+}
+
+bool studiohdr_t::hasAnimBlockBeenPreloaded( int i ) const
+{
+	return g_pMDLCache->HasAnimBlockBeenPreloaded( VoidPtrToMDLHandle( virtualModel ), i );
 }
 
 int studiohdr_t::GetAutoplayList( unsigned short **pOut ) const
 {
-	return g_pMDLCache->GetAutoplayList( VoidPtrToMDLHandle( VirtualModel() ), pOut );
+	return g_pMDLCache->GetAutoplayList( VoidPtrToMDLHandle( virtualModel ), pOut );
 }
 
 const studiohdr_t *virtualgroup_t::GetStudioHdr( void ) const

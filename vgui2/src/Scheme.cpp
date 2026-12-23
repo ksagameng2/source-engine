@@ -818,7 +818,8 @@ void CScheme::ReloadFontGlyphs()
 		KeyValues *kv = fonts->FindKey( m_FontAliases[i]._trueFontName.String(), true );
 	
 		// walk through creating adding the first matching glyph set to the font
-		for (KeyValues *fontdata = kv->GetFirstSubKey(); fontdata != NULL; fontdata = fontdata->GetNextKey())
+		// Scalar metadata such as "isproportional" is not a glyph set.
+		for (KeyValues *fontdata = kv->GetFirstTrueSubKey(); fontdata != NULL; fontdata = fontdata->GetNextTrueSubKey())
 		{
 			// skip over fonts not meant for this resolution
 			int fontYResMin = 0, fontYResMax = 0;

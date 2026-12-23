@@ -12,6 +12,7 @@
 #include "tier1/strtools.h" 
 #include "vphysics/constraints.h"
 #include "vphysics/vehicles.h"
+#include "vphysics/collision_set.h"
 #include "filesystem_helpers.h"
 #include "bspfile.h"
 #include "utlbuffer.h"
@@ -64,6 +65,8 @@ public:
 	void		ParseVehicle( vehicleparams_t *pVehicle, IVPhysicsKeyHandler *unknownKeyHandler );
 	void		ParseCustom( void *pCustom, IVPhysicsKeyHandler *unknownKeyHandler );
 	void		SkipBlock( void ) { ParseCustom(NULL, NULL); }
+	void		ParseCollisionRules( ragdollcollisionrules_t *pRules, IVPhysicsKeyHandler *unknownKeyHandler );
+	void		ParseRagdollAnimatedFriction( ragdollanimatedfriction_t *pFriction, IVPhysicsKeyHandler *unknownKeyHandler );
 
 private:
 	void		ParseVehicleAxle( vehicle_axleparams_t &axle );
@@ -151,6 +154,10 @@ void CVPhysicsParse::ParseSolid( solid_t *pSolid, IVPhysicsKeyHandler *unknownKe
 		{
 			pSolid->index = atoi(value);
 		}
+		else if ( !Q_stricmp( key, "contents" ) )
+		{
+			pSolid->contents = atoi( value );
+		}
 		else if ( !Q_stricmp( key, "name" ) )
 		{
 			Q_strncpy( pSolid->name, value, sizeof(pSolid->name) );
@@ -183,6 +190,10 @@ void CVPhysicsParse::ParseSolid( solid_t *pSolid, IVPhysicsKeyHandler *unknownKe
 		else if ( !Q_stricmp( key, "rotdamping" ) )
 		{
 			pSolid->params.rotdamping = atof(value);
+		}
+		else if ( !Q_stricmp( key, "rotInertiaLimit" ) )
+		{
+			pSolid->params.rotInertiaLimit = atof(value);
 		}
 		else if ( !Q_stricmp( key, "volume" ) )
 		{
@@ -898,6 +909,86 @@ void CVPhysicsParse::ParseCustom( void *pCustom, IVPhysicsKeyHandler *unknownKey
 					unknownKeyHandler->ParseKeyValue( pCustom, key, value );
 				}
 			}
+		}
+	}
+}
+
+void CVPhysicsParse::ParseCollisionRules( ragdollcollisionrules_t *pRules, IVPhysicsKeyHandler *unknownKeyHandler )
+{
+	char key[MAX_KEYVALUE], value[MAX_KEYVALUE];
+	key[0] = 0;
+	if ( unknownKeyHandler )
+	{
+		unknownKeyHandler->SetDefaults( pRules );
+	}
+
+	while ( m_pText )
+	{
+		m_pText = ParseKeyvalue( m_pText, key, value );
+		if ( key[0] == '}' )
+		{
+			NextBlock();
+			return;
+		}
+		else if ( !Q_stricmp( key, "selfcollisions" ) )
+		{
+			pRules->bSelfCollisions = atoi( value );
+		}
+		else if ( !Q_stricmp( key, "collisionpair" ) )
+		{
+			int a = 0, b = 0;
+			if ( sscanf( value, "%d,%d", &a, &b ) == 2 && pRules->pCollisionSet )
+			{
+				pRules->pCollisionSet->EnableCollisions( a, b );
+			}
+		}
+		else if ( unknownKeyHandler )
+		{
+			unknownKeyHandler->ParseKeyValue( pRules, key, value );
+		}
+	}
+}
+
+void CVPhysicsParse::ParseRagdollAnimatedFriction( ragdollanimatedfriction_t *pFriction, IVPhysicsKeyHandler *unknownKeyHandler )
+{
+	char key[MAX_KEYVALUE], value[MAX_KEYVALUE];
+	key[0] = 0;
+	if ( unknownKeyHandler )
+	{
+		unknownKeyHandler->SetDefaults( pFriction );
+	}
+
+	while ( m_pText )
+	{
+		m_pText = ParseKeyvalue( m_pText, key, value );
+		if ( key[0] == '}' )
+		{
+			NextBlock();
+			return;
+		}
+		else if ( !Q_stricmp( key, "min" ) )
+		{
+			pFriction->minFriction = atof( value );
+		}
+		else if ( !Q_stricmp( key, "max" ) )
+		{
+			pFriction->maxFriction = atof( value );
+		}
+		else if ( !Q_stricmp( key, "timein" ) )
+		{
+			pFriction->timeIn = atof( value );
+		}
+		else if ( !Q_stricmp( key, "timeout" ) )
+		{
+			pFriction->timeOut = atof( value );
+		}
+		else if ( !Q_stricmp( key, "timehold" ) )
+		{
+			pFriction->timeHold = atof( value );
+		}
+		else if ( unknownKeyHandler )
+		{
+			unknownKeyHandler->ParseKeyValue( pFriction, key, value );
 		}
 	}
 }

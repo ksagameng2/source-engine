@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright � 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -6,7 +6,7 @@
 // $NoKeywords: $
 //=============================================================================//
 #include "cbase.h"
-#include "engine/IEngineSound.h"
+#include "engine/ienginesound.h"
 #include "view.h"
 
 #include "fx_line.h"
@@ -14,21 +14,21 @@
 #include "fx_quad.h"
 #include "clientsideeffects.h"
 
-#include "SoundEmitterSystem/isoundemittersystembase.h"
+#include "soundemittersystem/isoundemittersystembase.h"
 #include "tier0/vprof.h"
 #include "collisionutils.h"
-#include "clienteffectprecachesystem.h"
+#include "precache_register.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
 //FIXME: All these functions will be moved out to FX_Main.CPP or a individual folder
 
-CLIENTEFFECT_REGISTER_BEGIN( PrecacheEffectsTest )
-CLIENTEFFECT_MATERIAL( "effects/spark" )
-CLIENTEFFECT_MATERIAL( "effects/gunshiptracer" )
-CLIENTEFFECT_MATERIAL( "effects/bluespark" )
-CLIENTEFFECT_REGISTER_END()
+PRECACHE_REGISTER_BEGIN( GLOBAL, PrecacheEffectsTest )
+PRECACHE( MATERIAL, "effects/spark" )
+PRECACHE( MATERIAL, "effects/gunshiptracer" )
+PRECACHE( MATERIAL, "effects/bluespark" )
+PRECACHE_REGISTER_END()
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -208,19 +208,22 @@ CBulletWhizTimer g_BulletWhiz( "CBulletWhizTimer" );
 //-----------------------------------------------------------------------------
 #define LISTENER_HEIGHT 24
 
+ConVar cl_tracer_whiz_distance( "cl_tracer_whiz_distance", "72" );	// putting TRACER_MAX_HEAR_DIST on a cvar, so KellyT can find a good value
+
 void FX_TracerSound( const Vector &start, const Vector &end, int iTracerType )
 {
 	const char *pszSoundName = NULL;
 	float flWhizDist = TRACER_MAX_HEAR_DIST;
 	float flMinWhizTime = TRACER_SOUND_TIME_MIN;
 	float flMaxWhizTime = TRACER_SOUND_TIME_MAX;
-	Vector vecListenOrigin = MainViewOrigin();
+	HACK_GETLOCALPLAYER_GUARD( "FX_TracerSound" );
+	Vector vecListenOrigin = MainViewOrigin(GET_ACTIVE_SPLITSCREEN_SLOT());
 	switch( iTracerType )
 	{
 	case TRACER_TYPE_DEFAULT:
 		{
 			pszSoundName = "Bullets.DefaultNearmiss";
-			flWhizDist = 24;
+			flWhizDist = cl_tracer_whiz_distance.GetFloat();	// was 24
 
 			Ray_t bullet, listener;
 			bullet.Init( start, end );
@@ -231,7 +234,7 @@ void FX_TracerSound( const Vector &start, const Vector &end, int iTracerType )
 
 			float s, t;
 			IntersectRayWithRay( bullet, listener, s, t );
-			t = clamp( t, 0.f, 1.f );
+			t = clamp( t, 0, 1 );
 			vecListenOrigin.z -= t * LISTENER_HEIGHT;
 		}
 		break;
@@ -277,8 +280,8 @@ void FX_TracerSound( const Vector &start, const Vector &end, int iTracerType )
 		VectorNormalize( shotDir );
 
 		CLocalPlayerFilter filter;
-		enginesound->EmitSound(	filter, SOUND_FROM_WORLD, CHAN_STATIC, params.soundname, 
-			params.volume, SNDLVL_TO_ATTN(params.soundlevel), 0, params.pitch, 0, &start, &shotDir, NULL);
+		enginesound->EmitSound(	filter, SOUND_FROM_WORLD, CHAN_STATIC, pszSoundName, SOUNDEMITTER_INVALID_HASH, params.soundname, 
+			params.volume, SNDLVL_TO_ATTN(params.soundlevel), params.m_nRandomSeed, 0, params.pitch, &start, &shotDir, NULL );
 	}
 
 	// FIXME: This has a bad behavior when both bullet + strider shots are whizzing by at the same time
@@ -298,15 +301,31 @@ void FX_Tracer( Vector& start, Vector& end, int velocity, bool makeWhiz )
 
 	VectorSubtract( end, start, dir );
 	dist = VectorNormalize( dir );
+	int minDist;
+	float flMinWidth;
+	float flMaxWidth;
 
+#if defined( CSTRIKE2_DLL )
+	// we want short tracers for CS2 - mtw
+	// NOTE: should this all be done with the new particle system now?
+	minDist = 128;
+	// testing fatter tracers for CS2 - mtw
+	flMinWidth = 3.75;
+	flMaxWidth = 5.0;
+#else			
 	// Don't make short tracers.
-	if ( dist >= 256 )
+	minDist = 256;
+	flMinWidth = 0.75;
+	flMaxWidth = 0.9;
+#endif
+
+	if ( dist >= minDist )
 	{
 		float length = random->RandomFloat( 64.0f, 128.0f );
 		float life = ( dist + length ) / velocity;	//NOTENOTE: We want the tail to finish its run as well
 		
 		//Add it
-		FX_AddDiscreetLine( start, dir, velocity, length, dist, random->RandomFloat( 0.75f, 0.9f ), life, "effects/spark" );
+		FX_AddDiscreetLine( start, dir, velocity, length, dist, random->RandomFloat( flMinWidth, flMaxWidth ), life, "effects/spark" );
 	}
 
 	if( makeWhiz )

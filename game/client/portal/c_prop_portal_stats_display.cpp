@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -9,10 +9,10 @@
 #include "c_prop_portal_stats_display.h"
 #include "c_te_legacytempents.h"
 #include "tempent.h"
-#include "engine/IEngineSound.h"
+#include "engine/ienginesound.h"
 #include "dlight.h"
 #include "iefx.h"
-#include "SoundEmitterSystem/isoundemittersystembase.h"
+#include "soundemittersystem/isoundemittersystembase.h"
 #include "point_bonusmaps_accessor.h"
 
 // memdbgon must be the last include file in a .cpp file!!!

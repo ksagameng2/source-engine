@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -6,7 +6,7 @@
 
 #include "imagepacker.h"
 #include "materialsystem_global.h"
-#include "IHardwareConfigInternal.h"
+#include "ihardwareconfiginternal.h"
 
 // NOTE: This has to be the last file included
 #include "tier0/memdbgon.h"

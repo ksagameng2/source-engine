@@ -151,6 +151,14 @@ int CDmxAttribute::AttributeDataSize( DmAttributeType_t type )
 	return s_pAttributeSize[type];
 }
 
+DmAttributeType_t CDmxAttribute::ArrayAttributeBasicType( DmAttributeType_t type )
+{
+	COMPILE_TIME_ASSERT( ( AT_FIRST_ARRAY_TYPE - AT_FIRST_VALUE_TYPE ) == ( AT_TYPE_COUNT - AT_FIRST_ARRAY_TYPE ) );
+	if ( IsArrayType( type ) )
+		type = (DmAttributeType_t)( type - ( AT_FIRST_ARRAY_TYPE - AT_FIRST_VALUE_TYPE ) );
+	return type;
+}
+
 
 //-----------------------------------------------------------------------------
 // Allocate, free memory for data
@@ -161,6 +169,48 @@ void CDmxAttribute::AllocateDataMemory( DmAttributeType_t type )
 
 	m_Type = type;
 	m_pData = DMXAlloc( s_pAttributeSize[m_Type] );
+}
+
+#define CONSTRUCT_ARRAY( _dataType ) \
+case CDmAttributeInfo< CUtlVector< _dataType > >::ATTRIBUTE_TYPE: \
+	Construct( ( CUtlVector< _dataType >* )m_pData ); \
+	break;
+
+void CDmxAttribute::AllocateDataMemory_AndConstruct( DmAttributeType_t type )
+{
+	AllocateDataMemory( type );
+	Assert( m_pData != NULL );
+	if ( !IsArrayType( m_Type ) )
+	{
+		if ( m_Type == AT_STRING )
+		{
+			Construct( (CUtlString*)m_pData );
+		}
+		else if ( m_Type == AT_VOID )
+		{
+			Construct( (CUtlBinaryBlock*)m_pData );
+		}
+	}
+	else
+	{
+		switch ( m_Type )
+		{
+			CONSTRUCT_ARRAY( int );
+			CONSTRUCT_ARRAY( float );
+			CONSTRUCT_ARRAY( bool );
+			CONSTRUCT_ARRAY( CUtlString );
+			CONSTRUCT_ARRAY( CUtlBinaryBlock );
+			CONSTRUCT_ARRAY( DmObjectId_t );
+			CONSTRUCT_ARRAY( Color );
+			CONSTRUCT_ARRAY( Vector2D );
+			CONSTRUCT_ARRAY( Vector );
+			CONSTRUCT_ARRAY( Vector4D );
+			CONSTRUCT_ARRAY( QAngle );
+			CONSTRUCT_ARRAY( Quaternion );
+			CONSTRUCT_ARRAY( VMatrix );
+			CONSTRUCT_ARRAY( CDmxElement* );
+		}
+	}
 }
 
 #define DESTRUCT_ARRAY( _dataType )									\
@@ -261,6 +311,67 @@ int CDmxAttribute::GetArrayCount() const
 	}
 
 	return 0;
+}
+
+#define SET_ARRAY_COUNT( _dataType ) \
+	case CDmAttributeInfo< CUtlVector< _dataType > >::ATTRIBUTE_TYPE: \
+	{ \
+		(( CUtlVector< _dataType >* )m_pData)->SetCountNonDestructively( nArrayCount ); \
+		break; \
+	}
+
+void CDmxAttribute::SetArrayCount( int nArrayCount )
+{
+	if ( !IsArrayType( m_Type ) || !m_pData )
+		return;
+
+	switch( m_Type )
+	{
+		SET_ARRAY_COUNT( int );
+		SET_ARRAY_COUNT( float );
+		SET_ARRAY_COUNT( bool );
+		SET_ARRAY_COUNT( CUtlString );
+		SET_ARRAY_COUNT( CUtlBinaryBlock );
+		SET_ARRAY_COUNT( DmObjectId_t );
+		SET_ARRAY_COUNT( Color );
+		SET_ARRAY_COUNT( Vector2D );
+		SET_ARRAY_COUNT( Vector );
+		SET_ARRAY_COUNT( Vector4D );
+		SET_ARRAY_COUNT( QAngle );
+		SET_ARRAY_COUNT( Quaternion );
+		SET_ARRAY_COUNT( VMatrix );
+		SET_ARRAY_COUNT( CDmxElement* );
+	}
+}
+
+#define GET_ARRAY_BASE( _dataType ) \
+	case CDmAttributeInfo< CUtlVector< _dataType > >::ATTRIBUTE_TYPE: \
+		return (( const CUtlVector< _dataType >* )m_pData)->Base();
+
+const void *CDmxAttribute::GetArrayBase( void ) const
+{
+	if ( !IsArrayType( m_Type ) || !m_pData )
+		return NULL;
+
+	switch( m_Type )
+	{
+		GET_ARRAY_BASE( int );
+		GET_ARRAY_BASE( float );
+		GET_ARRAY_BASE( bool );
+		GET_ARRAY_BASE( CUtlString );
+		GET_ARRAY_BASE( CUtlBinaryBlock );
+		GET_ARRAY_BASE( DmObjectId_t );
+		GET_ARRAY_BASE( Color );
+		GET_ARRAY_BASE( Vector2D );
+		GET_ARRAY_BASE( Vector );
+		GET_ARRAY_BASE( Vector4D );
+		GET_ARRAY_BASE( QAngle );
+		GET_ARRAY_BASE( Quaternion );
+		GET_ARRAY_BASE( VMatrix );
+		GET_ARRAY_BASE( CDmxElement* );
+	}
+
+	return NULL;
 }
 
 
@@ -552,6 +663,92 @@ void CDmxAttribute::SetValue( DmAttributeType_t type, const void *pSrc, int nLen
 		nLen = CDmxAttribute::AttributeDataSize( type );
 	}
 	memcpy( m_pData, pSrc, nLen );
+}
+
+void CDmxAttribute::SetArrayValue( DmAttributeType_t type, const void *pSrc, int nDataTypeSize, int nArrayLength, int nSrcStride )
+{
+	if ( !IsArrayType( type ) )
+		return;
+
+	if ( m_Type != type )
+	{
+		AllocateDataMemory_AndConstruct( type );
+	}
+
+	DmAttributeType_t basicType = ArrayAttributeBasicType( type );
+	int nDestStride = CDmxAttribute::AttributeDataSize( basicType );
+	Assert( nDataTypeSize <= nDestStride );
+	nDataTypeSize = MIN( nDataTypeSize, nDestStride );
+
+	SetArrayCount( nArrayLength );
+	void *pDest = (void *)GetArrayBase();
+	if ( !pDest )
+		return;
+	if ( nDataTypeSize != nDestStride )
+	{
+		Q_memset( pDest, 0, nDestStride*nArrayLength );
+	}
+	if ( ( nSrcStride == nDestStride ) && ( nDataTypeSize == nSrcStride ) )
+	{
+		memcpy( pDest, pSrc, nDestStride*nArrayLength );
+	}
+	else
+	{
+		byte *pByteDest = (byte *)pDest;
+		const byte *pByteSrc = (const byte *)pSrc;
+		for ( int i = 0; i < nArrayLength; i++ )
+		{
+			memcpy( pByteDest, pByteSrc, nDataTypeSize );
+			pByteDest += nDestStride;
+			pByteSrc += nSrcStride;
+		}
+	}
+}
+
+void CDmxAttribute::GetArrayValue( DmAttributeType_t type, void *pDest, int nDataTypeSize, int nDestArrayLength, const char *pDefaultString ) const
+{
+	if ( !IsArrayType( type ) || ( m_Type != type ) )
+		return;
+
+	DmAttributeType_t basicType = ArrayAttributeBasicType( type );
+	int nSrcStride = CDmxAttribute::AttributeDataSize( basicType );
+	Assert( nDataTypeSize <= nSrcStride );
+	nDataTypeSize = MIN( nDataTypeSize, nSrcStride );
+
+	int nSrcArrayLength = GetArrayCount();
+	const void *pSrc = GetArrayBase();
+	if ( nSrcArrayLength && pSrc )
+	{
+		int nCopyCount = MIN( nSrcArrayLength, nDestArrayLength );
+		if ( nSrcStride == nDataTypeSize )
+		{
+			memcpy( pDest, pSrc, nCopyCount*nDataTypeSize );
+		}
+		else
+		{
+			byte *pByteDst = (byte *)pDest;
+			const byte *pByteSrc = (const byte *)pSrc;
+			for ( int i = 0; i < nCopyCount; i++ )
+			{
+				memcpy( pByteDst, pByteSrc, nDataTypeSize );
+				pByteDst += nDataTypeSize;
+				pByteSrc += nSrcStride;
+			}
+		}
+	}
+	if ( ( nSrcArrayLength < nDestArrayLength ) && pDefaultString )
+	{
+		CDmxAttribute temp( NULL );
+		temp.AllocateDataMemory_AndConstruct( basicType );
+		temp.SetValueFromString( pDefaultString );
+
+		byte *pByteDst = ( (byte *)pDest ) + nSrcArrayLength*nDataTypeSize;
+		for ( int i = nSrcArrayLength; i < nDestArrayLength; i++ )
+		{
+			memcpy( pByteDst, temp.m_pData, nDataTypeSize );
+			pByteDst += nDataTypeSize;
+		}
+	}
 }
 
 

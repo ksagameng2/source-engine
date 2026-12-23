@@ -1,8 +1,15 @@
+// ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
+// defined $PIXELFOGTYPE && defined $WRITEWATERFOGTODESTALPHA && ( $PIXELFOGTYPE != 1 ) && $WRITEWATERFOGTODESTALPHA
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPTINT && $LIGHTING_PREVIEW && $FASTPATHENVMAPTINT
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPCONTRAST && $LIGHTING_PREVIEW && $FASTPATHENVMAPCONTRAST
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
+// ($FLASHLIGHT || $FLASHLIGHTSHADOWS) && $LIGHTING_PREVIEW
 #include "shaderlib/cshader.h"
 class white_ps20_Static_Index
 {
 public:
-	white_ps20_Static_Index( )
+	// CONSTRUCTOR
+	white_ps20_Static_Index( IShaderShadow *pShaderShadow, IMaterialVar **params )
 	{
 	}
 	int GetIndex()
@@ -18,7 +25,8 @@ public:
 class white_ps20_Dynamic_Index
 {
 public:
-	white_ps20_Dynamic_Index()
+	// CONSTRUCTOR
+	white_ps20_Dynamic_Index( IShaderDynamicAPI *pShaderAPI )
 	{
 	}
 	int GetIndex()
@@ -31,3 +39,18 @@ public:
 	}
 };
 #define shaderDynamicTest_white_ps20 0
+static const ShaderComboSemantics_t white_ps20_combos =
+{
+	"white_ps20", NULL, 0, NULL, 0 
+};
+
+class ConstructMe_white_ps20
+{
+public:
+	ConstructMe_white_ps20()
+	{
+		GetShaderDLL()->AddShaderComboInformation( &white_ps20_combos );
+	}
+};
+
+static ConstructMe_white_ps20 s_ConstructMe_white_ps20;

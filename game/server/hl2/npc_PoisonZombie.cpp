@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: A hideous, putrescent, pus-filled undead carcass atop which a vile
 //			nest of filthy poisonous headcrabs lurks.
@@ -32,14 +32,14 @@
 //
 // Controls how soon he throws the first headcrab after seeing his enemy (also when the first headcrab leaps off)
 //
-#define ZOMBIE_THROW_FIRST_MIN_DELAY	1	// min seconds before first crab throw
-#define ZOMBIE_THROW_FIRST_MAX_DELAY	2	// max seconds before first crab throw
+#define ZOMBIE_THROW_FIRST_MIN_DELAY	1	// MIN seconds before first crab throw
+#define ZOMBIE_THROW_FIRST_MAX_DELAY	2	// MAX seconds before first crab throw
 
 //
 // Controls how often he throws headcrabs (also how often headcrabs leap off)
 //
-#define ZOMBIE_THROW_MIN_DELAY	4			// min seconds between crab throws
-#define ZOMBIE_THROW_MAX_DELAY	10			// max seconds between crab throws
+#define ZOMBIE_THROW_MIN_DELAY	4			// MIN seconds between crab throws
+#define ZOMBIE_THROW_MAX_DELAY	10			// MAX seconds between crab throws
 
 //
 // Ranges for throwing headcrabs.
@@ -453,7 +453,7 @@ void CNPC_PoisonZombie::Event_Killed( const CTakeDamageInfo &info )
 int CNPC_PoisonZombie::OnTakeDamage_Alive( const CTakeDamageInfo &inputInfo )
 {
 	//
-	// Calculate what percentage of the creature's max health
+	// Calculate what percentage of the creature's MAX health
 	// this amount of damage represents (clips at 1.0).
 	//
 	float flDamagePercent = MIN( 1, inputInfo.GetDamage() / m_iMaxHealth );
@@ -648,29 +648,30 @@ void CNPC_PoisonZombie::BreatheOffShort( void )
 //-----------------------------------------------------------------------------
 void CNPC_PoisonZombie::HandleAnimEvent( animevent_t *pEvent )
 {
-	
-	if ( pEvent->event == AE_ZOMBIE_POISON_PICKUP_CRAB )
+	int nEvent = pEvent->Event();
+
+	if ( nEvent == AE_ZOMBIE_POISON_PICKUP_CRAB )
 	{
 		EnableCrab( m_nThrowCrab, false );
 		SetBodygroup( ZOMBIE_BODYGROUP_THROW, 1 );
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_POISON_THROW_WARN_SOUND )
+	if ( nEvent == AE_ZOMBIE_POISON_THROW_WARN_SOUND )
 	{
 		BreatheOffShort();
 		EmitSound( "NPC_PoisonZombie.ThrowWarn" );
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_POISON_THROW_SOUND )
+	if ( nEvent == AE_ZOMBIE_POISON_THROW_SOUND )
 	{
 		BreatheOffShort();
 		EmitSound( "NPC_PoisonZombie.Throw" );
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_POISON_THROW_CRAB )
+	if ( nEvent == AE_ZOMBIE_POISON_THROW_CRAB )
 	{
 		SetBodygroup( ZOMBIE_BODYGROUP_THROW, 0 );
 
@@ -716,7 +717,7 @@ void CNPC_PoisonZombie::HandleAnimEvent( animevent_t *pEvent )
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_POISON_SPIT )
+	if ( nEvent == AE_ZOMBIE_POISON_SPIT )
 	{
 		Vector forward;
 		QAngle qaPunch( 45, random->RandomInt(-5, 5), random->RandomInt(-5, 5) );

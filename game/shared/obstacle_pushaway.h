@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -13,7 +13,7 @@
 #include "props_shared.h"
 #ifndef CLIENT_DLL
 #include "func_breakablesurf.h"
-#include "BasePropDoor.h"
+#include "basepropdoor.h"
 #include "doors.h"
 #endif // CLIENT_DLL
 

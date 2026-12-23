@@ -414,7 +414,7 @@ bool CGameEventManager::FireEventIntern( IGameEvent *event, bool bServerOnly, bo
 	{
 		if ( bClientOnly )
 		{
-			ConMsg( "Game event \"%s\", Tick %i:\n", descriptor->name, cl.GetClientTickCount() );
+			ConMsg( "Game event \"%s\", Tick %i:\n", descriptor->name, GetBaseLocalClient().GetClientTickCount() );
 			ConPrintEvent( event );
 		}
 		else if ( net_showevents.GetInt() > 1 )

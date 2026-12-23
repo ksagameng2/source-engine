@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -11,7 +11,7 @@
 #pragma once
 #endif
 
-#include "SoundEmitterSystem/isoundemittersystembase.h"
+#include "soundemittersystem/isoundemittersystembase.h"
 
 namespace physicssound
 {
@@ -73,6 +73,8 @@ namespace physicssound
 				ep.m_SoundLevel = params.soundlevel;
 				ep.m_nPitch = params.pitch;
 				ep.m_pOrigin = &sound.origin;
+				ep.m_hSoundScriptHash = params.m_hSoundScriptHash;
+				ep.m_nSoundEntryVersion = params.m_nSoundEntryVersion;
 
 				CBaseEntity::EmitSound( filter, 0 /*sound.entityIndex*/, ep );
 			}
@@ -167,6 +169,9 @@ namespace physicssound
 			ep.m_SoundLevel = params.soundlevel;
 			ep.m_nPitch = params.pitch;
 			ep.m_pOrigin = &sound.origin;
+			ep.m_hSoundScriptHash = params.m_hSoundScriptHash;
+			ep.m_nSoundEntryVersion = params.m_nSoundEntryVersion;
+
 			CBaseEntity::EmitSound( filter, 0 /*sound.entityIndex*/, ep );
 		}
 		list.RemoveAll();

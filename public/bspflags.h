@@ -60,6 +60,7 @@
 
 // currents can be added to any other contents, and may be mixed
 #define	CONTENTS_CURRENT_0		0x40000
+#define	CONTENTS_BRUSH_PAINT	0x40000	// Brush contributes to a painted surface
 #define	CONTENTS_CURRENT_90		0x80000
 #define	CONTENTS_CURRENT_180	0x100000
 #define	CONTENTS_CURRENT_270	0x200000
@@ -93,6 +94,7 @@
 #define SURF_BUMPLIGHT	0x0800	// calculate three lightmaps for the surface for bumpmapping
 #define SURF_NOSHADOWS	0x1000	// Don't receive shadows
 #define SURF_NODECALS	0x2000	// Don't receive decals
+#define SURF_NOPAINT	SURF_NODECALS	// the surface can not have paint placed on it
 #define SURF_NOCHOP		0x4000	// Don't subdivide patches on this surface 
 #define SURF_HITBOX		0x8000	// surface is part of a hitbox
 
@@ -135,6 +137,7 @@
 // everything normally solid for npc movement, except monsters (world+brush only)
 #define MASK_NPCSOLID_BRUSHONLY		(CONTENTS_SOLID|CONTENTS_MOVEABLE|CONTENTS_WINDOW|CONTENTS_MONSTERCLIP|CONTENTS_GRATE)
 // just the world, used for route rebuilding
+#define MASK_NPCWORLDSTATIC_FLUID	(CONTENTS_SOLID|CONTENTS_WINDOW|CONTENTS_MONSTERCLIP)
 #define MASK_NPCWORLDSTATIC			(CONTENTS_SOLID|CONTENTS_WINDOW|CONTENTS_MONSTERCLIP|CONTENTS_GRATE)
 // These are things that can split areaportals
 #define MASK_SPLITAREAPORTAL		(CONTENTS_WATER|CONTENTS_SLIME)

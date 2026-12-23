@@ -34,6 +34,10 @@ extern	dlight_t		cl_dlights[MAX_DLIGHTS];
 extern	dlight_t		cl_elights[MAX_ELIGHTS];
 extern bool g_bActiveDlights;
 extern bool g_bActiveElights;
+extern int g_ActiveDLightIndex[MAX_DLIGHTS];
+extern int g_ActiveELightIndex[MAX_ELIGHTS];
+extern int g_nNumActiveDLights;
+extern int g_nNumActiveELights;
 
 // These can be used for fast access to the leaf indices of each light.
 extern CFastPointLeafNum g_DLightLeafAccessors[MAX_DLIGHTS];
@@ -179,6 +183,8 @@ bool CL_ShouldLoadBackgroundLevel( const CCommand &args );
 bool CL_IsHL2Demo();
 bool CL_IsPortalDemo();
 void CL_SetSteamCrashComment();
+
+void CL_GetStartupImage( char *pOutBuffer, int nOutBufferSize );
 
 void CL_CheckForPureServerWhitelist( /* out */ IFileList *&pFilesToReload );
 void CL_ReloadFilesInList( IFileList *pFilesToReload );

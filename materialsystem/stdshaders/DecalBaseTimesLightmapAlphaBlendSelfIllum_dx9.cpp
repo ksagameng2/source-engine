@@ -5,6 +5,7 @@
 //===========================================================================//
 
 #include "BaseVSShader.h"
+
 #include "mathlib/bumpvects.h"
 #include "cpp_shader_constant_register_map.h"
 
@@ -87,17 +88,17 @@ BEGIN_VS_SHADER( DecalBaseTimesLightmapAlphaBlendSelfIllum_DX9, "" )
 			int pTexCoords[3] = { 2, 2, 1 };
 			pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION | VERTEX_COLOR, 3, pTexCoords, 0 );
 
-			DECLARE_STATIC_VERTEX_SHADER( lightmappedgeneric_decal_vs20 );
+			lightmappedgeneric_decal_vs20_Static_Index _vshIndex( pShaderShadow, params ); int vshlightmappedgeneric_decal_vs20 = 0;
 			SET_STATIC_VERTEX_SHADER( lightmappedgeneric_decal_vs20 );
 
 			if( g_pHardwareConfig->SupportsPixelShaders_2_b() )
 			{
-				DECLARE_STATIC_PIXEL_SHADER( lightmappedgeneric_decal_ps20b );
+				lightmappedgeneric_decal_ps20b_Static_Index _pshIndex( pShaderShadow, params ); int pshlightmappedgeneric_decal_ps20b = 0;
 				SET_STATIC_PIXEL_SHADER( lightmappedgeneric_decal_ps20b );
 			}
 			else
 			{
-				DECLARE_STATIC_PIXEL_SHADER( lightmappedgeneric_decal_ps20 );
+				lightmappedgeneric_decal_ps20_Static_Index _pshIndex( pShaderShadow, params ); int pshlightmappedgeneric_decal_ps20 = 0;
 				SET_STATIC_PIXEL_SHADER( lightmappedgeneric_decal_ps20 );
 			}
 
@@ -122,7 +123,7 @@ BEGIN_VS_SHADER( DecalBaseTimesLightmapAlphaBlendSelfIllum_DX9, "" )
 			SetVertexShaderTextureTransform( VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, BASETEXTURETRANSFORM );
 			SetModulationPixelShaderDynamicState( 3 );
 
-			DECLARE_DYNAMIC_VERTEX_SHADER( lightmappedgeneric_decal_vs20 );
+			lightmappedgeneric_decal_vs20_Dynamic_Index _vshIndex( pShaderAPI ); int vshlightmappedgeneric_decal_vs20 = 0;
 			SET_DYNAMIC_VERTEX_SHADER_COMBO( DOWATERFOG, pShaderAPI->GetSceneFogMode() == MATERIAL_FOG_LINEAR_BELOW_FOG_Z );
 			SET_DYNAMIC_VERTEX_SHADER( lightmappedgeneric_decal_vs20 );
 
@@ -135,13 +136,13 @@ BEGIN_VS_SHADER( DecalBaseTimesLightmapAlphaBlendSelfIllum_DX9, "" )
 
 			if( g_pHardwareConfig->SupportsPixelShaders_2_b() )
 			{
-				DECLARE_DYNAMIC_PIXEL_SHADER( lightmappedgeneric_decal_ps20b );
+				lightmappedgeneric_decal_ps20b_Dynamic_Index _pshIndex( pShaderAPI ); int pshlightmappedgeneric_decal_ps20b = 0;
 				SET_DYNAMIC_PIXEL_SHADER_COMBO( PIXELFOGTYPE, pShaderAPI->GetPixelFogCombo() );
 				SET_DYNAMIC_PIXEL_SHADER( lightmappedgeneric_decal_ps20b );
 			}
 			else
 			{
-				DECLARE_DYNAMIC_PIXEL_SHADER( lightmappedgeneric_decal_ps20 );
+				lightmappedgeneric_decal_ps20_Dynamic_Index _pshIndex( pShaderAPI ); int pshlightmappedgeneric_decal_ps20 = 0;
 				SET_DYNAMIC_PIXEL_SHADER_COMBO( PIXELFOGTYPE, pShaderAPI->GetPixelFogCombo() );
 				SET_DYNAMIC_PIXEL_SHADER( lightmappedgeneric_decal_ps20 );
 			}
@@ -164,16 +165,19 @@ BEGIN_VS_SHADER( DecalBaseTimesLightmapAlphaBlendSelfIllum_DX9, "" )
 
 			pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION, 1, 0, 0 );
 
-			DECLARE_STATIC_VERTEX_SHADER( lightmappedgeneric_vs20 );
+			lightmappedgeneric_vs20_Static_Index _vshIndex( pShaderShadow, params ); int vshlightmappedgeneric_vs20 = 0;
 			SET_STATIC_VERTEX_SHADER_COMBO( ENVMAP_MASK, false );
 			SET_STATIC_VERTEX_SHADER_COMBO( TANGENTSPACE, false );
 			SET_STATIC_VERTEX_SHADER_COMBO( BUMPMAP, false );
-			SET_STATIC_VERTEX_SHADER_COMBO( DIFFUSEBUMPMAP,  false );
-			SET_STATIC_VERTEX_SHADER_COMBO( VERTEXCOLOR,  false );
-			SET_STATIC_VERTEX_SHADER_COMBO( VERTEXALPHATEXBLENDFACTOR,  false );
-			SET_STATIC_VERTEX_SHADER_COMBO( RELIEF_MAPPING,  false );
-			SET_STATIC_VERTEX_SHADER_COMBO( SEAMLESS,  false );
-			SET_STATIC_VERTEX_SHADER_COMBO( BUMPMASK,  false );
+			SET_STATIC_VERTEX_SHADER_COMBO( DETAILTEXTURE, false );
+			SET_STATIC_VERTEX_SHADER_COMBO( VERTEXCOLOR, false );
+			SET_STATIC_VERTEX_SHADER_COMBO( VERTEXALPHATEXBLENDFACTOR, false );
+			SET_STATIC_VERTEX_SHADER_COMBO( SEAMLESS, false );
+			SET_STATIC_VERTEX_SHADER_COMBO( BUMPMASK, false );
+			SET_STATIC_VERTEX_SHADER_COMBO( FANCY_BLENDING, false );
+			SET_STATIC_VERTEX_SHADER_COMBO( SELFILLUM, false );
+			SET_STATIC_VERTEX_SHADER_COMBO( LIGHTING_PREVIEW, false );
+			SET_STATIC_VERTEX_SHADER_COMBO( PAINT, false );
 #ifdef _X360
 			SET_STATIC_VERTEX_SHADER_COMBO( FLASHLIGHT,  0 );
 #endif
@@ -196,10 +200,9 @@ BEGIN_VS_SHADER( DecalBaseTimesLightmapAlphaBlendSelfIllum_DX9, "" )
 		{
 			BindTexture( SHADER_SAMPLER0, SELFILLUMTEXTURE, SELFILLUMTEXTUREFRAME );
 
-			DECLARE_DYNAMIC_VERTEX_SHADER( lightmappedgeneric_vs20 );
+			lightmappedgeneric_vs20_Dynamic_Index _vshIndex( pShaderAPI ); int vshlightmappedgeneric_vs20 = 0;
 			SET_DYNAMIC_VERTEX_SHADER_COMBO( FASTPATH, false );
 			SET_DYNAMIC_VERTEX_SHADER_COMBO( DOWATERFOG, pShaderAPI->GetSceneFogMode() == MATERIAL_FOG_LINEAR_BELOW_FOG_Z );
-			SET_DYNAMIC_VERTEX_SHADER_COMBO( LIGHTING_PREVIEW, false );
 			SET_DYNAMIC_VERTEX_SHADER( lightmappedgeneric_vs20 );
 
 			pShaderAPI->SetPixelShaderFogParams( PSREG_FOG_PARAMS );					

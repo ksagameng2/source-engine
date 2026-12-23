@@ -240,8 +240,6 @@ void Con_ShowConsole_f( void )
 		return;
 	}
 
-	if ( !g_ClientDLL->ShouldAllowConsole() )
-		return;
 
 	// make sure we're allowed to see the console
 	if ( con_enable.GetBool() || developer.GetInt() || CommandLine()->CheckParm("-console") || CommandLine()->CheckParm("-rpt") )
@@ -554,7 +552,7 @@ void Con_ColorPrint( const Color& clr, char const *msg )
 			if ( g_fIsDebugPrint )
 			{
 				// Don't spew debug stuff to actual console once in game, unless console isn't up
-				if ( !cl.IsActive() || !convisible )
+				if ( !GetBaseLocalClient().IsActive() || !convisible )
 				{
 					g_pCVar->ConsoleDPrintf( "%s", msg );
 				}
@@ -1284,15 +1282,15 @@ void CConPanel::PaintBackground()
 	int x = wide - DrawTextLen( m_hFont, unicode ) - 2;
 	DrawText( m_hFont, x, 0, unicode );
 
-	if ( cl.IsActive() )
+	if ( GetBaseLocalClient().IsActive() )
 	{
-		if ( cl.m_NetChannel->IsLoopback() )
+		if ( GetBaseLocalClient().m_NetChannel->IsLoopback() )
 		{
-			Q_snprintf(ver, sizeof( ver ), "Map '%s'", cl.m_szLevelBaseName );
+			Q_snprintf(ver, sizeof( ver ), "Map '%s'", GetBaseLocalClient().m_szLevelBaseName );
 		}
 		else
 		{
-			Q_snprintf(ver, sizeof( ver ), "Server '%s' Map '%s'", cl.m_NetChannel->GetRemoteAddress().ToString(), cl.m_szLevelBaseName );
+			Q_snprintf(ver, sizeof( ver ), "Server '%s' Map '%s'", GetBaseLocalClient().m_NetChannel->GetRemoteAddress().ToString(), GetBaseLocalClient().m_szLevelBaseName );
 		}
 		wchar_t wUnicode[ 200 ];
 		g_pVGuiLocalize->ConvertANSIToUnicode( ver, wUnicode, sizeof( wUnicode ) );

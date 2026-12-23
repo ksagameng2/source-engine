@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 // Implements local hooks into named renderable textures.
@@ -8,14 +8,14 @@
 
 #include "materialsystem/imesh.h"
 #include "materialsystem/itexture.h"
-#include "materialsystem/MaterialSystemUtil.h"
+#include "materialsystem/materialsystemutil.h"
 #include "tier1/strtools.h"
 #include "rendertexture.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-void ReleaseRenderTargets( void );
+void ReleaseRenderTargets( int nChangeFlags );
 
 void AddReleaseFunc( void )
 {
@@ -28,12 +28,28 @@ void AddReleaseFunc( void )
 }
 
 //=============================================================================
+// Stereo Param Texture
+//=============================================================================
+static CTextureReference s_pStereoParamTexture;
+ITexture *GetStereoParamTexture( void )
+{
+	if ( !s_pStereoParamTexture )
+	{
+		s_pStereoParamTexture.Init( materials->FindTexture( "stereoparam", TEXTURE_GROUP_OTHER ) );
+		Assert( !IsErrorTexture( s_pStereoParamTexture ) );
+		AddReleaseFunc();
+	}
+
+	return s_pStereoParamTexture;
+}
+
+//=============================================================================
 // Power of Two Frame Buffer Texture
 //=============================================================================
 static CTextureReference s_pPowerOfTwoFrameBufferTexture;
 ITexture *GetPowerOfTwoFrameBufferTexture( void )
 {
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		return GetFullFrameFrameBufferTexture( 1 );
 	}
@@ -107,7 +123,7 @@ ITexture *GetFullFrameFrameBufferTexture( int textureIndex )
 		char name[256];
 		if( textureIndex != 0 )
 		{
-			sprintf( name, "_rt_FullFrameFB%d", textureIndex );
+			Q_snprintf( name, ARRAYSIZE( name ), "_rt_FullFrameFB%d", textureIndex );
 		}
 		else
 		{
@@ -224,7 +240,7 @@ ITexture *GetSmallBuffer1( void )
 static CTextureReference s_TeenyTextures[MAX_TEENY_TEXTURES];
 ITexture *GetTeenyTexture( int which )
 {
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		Assert( 0 );
 		return NULL;
@@ -235,7 +251,7 @@ ITexture *GetTeenyTexture( int which )
 	if ( !s_TeenyTextures[which] )
 	{
 		char nbuf[20];
-		sprintf( nbuf, "_rt_TeenyFB%d", which );
+		Q_snprintf( nbuf, ARRAYSIZE( nbuf ), "_rt_TeenyFB%d", which );
 		s_TeenyTextures[which].Init( materials->FindTexture( nbuf, TEXTURE_GROUP_RENDER_TARGET ) );
 		Assert( !IsErrorTexture( s_TeenyTextures[which] ) );
 		AddReleaseFunc();
@@ -245,6 +261,14 @@ ITexture *GetTeenyTexture( int which )
 
 void ReleaseRenderTargets( void )
 {
+	ReleaseRenderTargets( 0 );
+}
+
+void ReleaseRenderTargets( int nChangeFlags )
+{
+	if ( nChangeFlags & MATERIAL_RESTORE_VERTEX_FORMAT_CHANGED )
+		return;
+
 	s_pPowerOfTwoFrameBufferTexture.Shutdown();
 	s_pCameraTexture.Shutdown();
 	s_pWaterReflectionTexture.Shutdown();
@@ -254,5 +278,7 @@ void ReleaseRenderTargets( void )
 	s_pFullFrameDepthTexture.Shutdown();
 
 	for (int i=0; i<MAX_FB_TEXTURES; ++i)
+	{
 		s_pFullFrameFrameBufferTexture[i].Shutdown();
+	}
 }

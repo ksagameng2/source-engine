@@ -41,6 +41,7 @@ public:
 	virtual void			GetModSaveContainerNames( const char *pchModName, const wchar_t **ppchDisplayName, const char **ppchName ) = 0;
 	virtual uint			GetContainerRemainingSpace( void ) = 0;
 	virtual bool			DeviceCapacityAdequate( DWORD nStorageID, const char *pModName ) = 0;
+	virtual bool			DeviceCapacityAdequate( int iController, DWORD nDeviceID, const char *pModName ) = 0;
 	virtual DWORD			DiscoverUserData( DWORD nUserID, const char *pModName ) = 0;
 
 	// XUI

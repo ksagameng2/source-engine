@@ -4,6 +4,7 @@
 //
 //===============================================================================
 
+#include "cl_splitscreen.h"
 #include "client_pch.h"
 #include "baseclientstate.h"
 #include "vstdlib/random.h"
@@ -72,8 +73,7 @@ void SetNameToSteamIDName( IConVar *pConVar )
 	}
 #endif // SWDS
 }
-#endif // NO_STEAM
-
+#endif
 
 void CL_NameCvarChanged( IConVar *pConVar, const char *pOldString, float flOldValue )
 {
@@ -115,7 +115,7 @@ void askconnect_accept_f()
 	{
 		char szCommand[512];
 		V_snprintf( szCommand, sizeof( szCommand ), "connect %s redirect", szHostName );
-		Cbuf_AddText( szCommand );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), szCommand );
 		HideAskConnectPanel();
 	}
 }
@@ -286,6 +286,7 @@ static inline void CL_ParseDeltaHeader( CEntityReadInfo &u )
 
 CBaseClientState::CBaseClientState()
 {
+	m_bSplitScreenUser = false;
 	m_Socket = NS_CLIENT;
 	m_pServerClasses = NULL;
 	m_StringTableContainer = NULL;
@@ -308,6 +309,7 @@ CBaseClientState::CBaseClientState()
 	m_nPlayerSlot = 0;
 	m_szLevelFileName[0] = 0;
 	m_szLevelBaseName[0] = 0;
+	m_nSplitScreenSlot = 0;
 	m_nMaxClients = 0;
 	Q_memset( m_pEntityBaselines, 0, sizeof( m_pEntityBaselines ) );
 	m_nServerClasses = 0;
@@ -318,6 +320,11 @@ CBaseClientState::CBaseClientState()
 CBaseClientState::~CBaseClientState()
 {
 
+}
+
+void CBaseClientState::SetConnectionPassword( char const *pchCurrentPW )
+{
+	password.SetValue( pchCurrentPW );
 }
 
 void CBaseClientState::Clear( void )
@@ -333,6 +340,7 @@ void CBaseClientState::Clear( void )
 	m_nPlayerSlot = 0;
 	m_szLevelFileName[0] = 0;
 	m_szLevelBaseName[ 0 ] = 0;
+	m_nSplitScreenSlot = 0;
 	m_nMaxClients = 0;
 
 	if ( m_pServerClasses )
@@ -352,7 +360,10 @@ void CBaseClientState::Clear( void )
 
 	FreeEntityBaselines();
 
-	RecvTable_Term( false );
+	if ( !m_bSplitScreenUser )
+	{
+		RecvTable_Term( false );
+	}
 
 	if ( m_NetChannel ) 
 		m_NetChannel->Reset();
@@ -402,6 +413,7 @@ void CBaseClientState::ConnectionStart(INetChannel *chan)
 	REGISTER_NET_MSG( StringCmd );
 	REGISTER_NET_MSG( SetConVar );
 	REGISTER_NET_MSG( SignonState );
+	REGISTER_NET_MSG( SplitScreenUser );
 
 	REGISTER_SVC_MSG( Print );
 	REGISTER_SVC_MSG( ServerInfo );
@@ -426,7 +438,9 @@ void CBaseClientState::ConnectionStart(INetChannel *chan)
 	REGISTER_SVC_MSG( Menu );
 	REGISTER_SVC_MSG( GameEventList );
 	REGISTER_SVC_MSG( GetCvarValue );
+	REGISTER_SVC_MSG( SplitScreen );
 	REGISTER_SVC_MSG( CmdKeyValues );
+	REGISTER_SVC_MSG( PaintmapData );
 	REGISTER_SVC_MSG( SetPauseTimed );
 }
 
@@ -526,8 +540,9 @@ void CBaseClientState::SendConnectPacket (int challengeNr, int authProtocol, uin
 	msg.WriteLong( m_retryChallenge );
 	msg.WriteString( GetClientName() );	// Name
 	msg.WriteString( password.GetString() );		// password
-	msg.WriteString( GetSteamInfIDVersionInfo().szVersionString );	// product version
-//	msg.WriteByte( ( g_pServerPluginHandler->GetNumLoadedPlugins() > 0 ) ? 1 : 0 ); // have any client-side server plug-ins been loaded?
+
+	// Match the SDK server's C2S_CONNECT layout in CBaseServer::ProcessConnectionlessPacket.
+	msg.WriteString( GetSteamInfIDVersionInfo().szVersionString );
 
 	switch ( authProtocol )
 	{
@@ -586,7 +601,15 @@ bool CBaseClientState::PrepareSteamConnectResponse( uint64 unGSSteamID, bool bGS
 		checkAdr.SetIP( net_local_adr.GetIPHostByteOrder() );
 	}
 
-#if 0 // #ifndef SWDS
+#ifdef PORTAL2
+	// Portal 2 doesn't support joining friends from Friends UI by IP:port, must go exclusively via lobby invites
+	if ( GetSteamUniverse() != k_EUniverseBeta && GetSteamUniverse() != k_EUniverseInternal )
+	{
+		checkAdr.Clear();
+	}
+#endif
+
+#ifndef DEDICATED
 	// now append the steam3 cookie
 	char steam3Cookie[ STEAM_KEYSIZE ];
 	uint32 steam3CookieLen = 0;
@@ -766,6 +789,31 @@ void CBaseClientState::Disconnect( const char *pszReason, bool bShowMainMenu )
 		m_NetChannel->Shutdown( ( pszReason && *pszReason ) ? pszReason : "Disconnect by user." );
 		m_NetChannel = NULL;
 	}
+
+#ifndef DEDICATED
+	// Get rid of any whitelist in our filesystem and reload any files that the previous whitelist forced 
+	// to come from Steam.
+	// MD: This causes an annoying pause when you disconnect from a server, so just leave the last whitelist active
+	// until you connect to a new server.
+	//CL_HandlePureServerWhitelist( NULL );
+#endif
+
+#ifndef DEDICATED
+	if ( m_bSplitScreenUser && 
+		splitscreen->IsValidSplitScreenSlot( m_nSplitScreenSlot ) )
+	{
+		splitscreen->RemoveSplitScreenUser( m_nSplitScreenSlot, m_nPlayerSlot + 1 );
+	}
+#endif
+
+#ifndef DEDICATED
+	if ( m_bSplitScreenUser && 
+		splitscreen->IsValidSplitScreenSlot( m_nSplitScreenSlot ) )
+	{
+		splitscreen->RemoveSplitScreenUser( m_nSplitScreenSlot, m_nPlayerSlot + 1 );
+	}
+#endif
+
 }
 
 void CBaseClientState::RunFrame (void)
@@ -1037,19 +1085,29 @@ bool CBaseClientState::ProcessStringCmd( NET_StringCmd *msg )
 	// Don't restrict commands from the server in single player or if cl_restrict_stuffed_commands is 0.
 	if ( !m_bRestrictServerCommands || sv.IsActive() )
 	{
-		Cbuf_AddText ( msg->m_szCommand );
-		return true;
+		Cbuf_AddText ( Cbuf_GetCurrentPlayer(), msg->m_szCommand );
+		return true;	
 	}
 
-	// Check that we can add the two execution markers
-	if ( !Cbuf_HasRoomForExecutionMarkers( 2 ) )
+	CCommand args;
+	args.Tokenize( msg->m_szCommand );
+
+	if ( args.ArgC() <= 0 )
+		return true;
+
+	// HLTV servers may need to put us on a different server
+	// so HLTV is allowed to execute the connect command in any case.
+	if ( false && Q_stricmp( args[0], "Connect" ) == 0 )
 	{
-		AssertMsg( false, "CBaseClientState::ProcessStringCmd called but there is no room for the execution markers. Ignoring command." );
+		// We let HLTV servers move us to other ones.
+		Cbuf_AddText ( Cbuf_GetCurrentPlayer(), msg->m_szCommand );
 		return true;
 	}
 
 	// Run the command, but make sure the command parser knows to only execute commands marked with FCVAR_SERVER_CAN_EXECUTE.
-	Cbuf_AddTextWithMarkers( eCmdExecutionMarker_Enable_FCVAR_SERVER_CAN_EXECUTE, msg->m_szCommand, eCmdExecutionMarker_Disable_FCVAR_SERVER_CAN_EXECUTE );
+	Cbuf_AddExecutionMarker( Cbuf_GetCurrentPlayer(), eCmdExecutionMarker_Enable_FCVAR_SERVER_CAN_EXECUTE );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), msg->m_szCommand );
+	Cbuf_AddExecutionMarker( Cbuf_GetCurrentPlayer(), eCmdExecutionMarker_Disable_FCVAR_SERVER_CAN_EXECUTE );
 
 	return true;
 }
@@ -1194,6 +1252,9 @@ bool CBaseClientState::ProcessServerInfo( SVC_ServerInfo *msg )
 	// force changed flag to being reset
 	g_GameEventManager.HasClientListenersChanged( true );
 	
+#ifndef DEDICATED
+	splitscreen->AddBaseUser( 0, msg->m_nPlayerSlot + 1 );
+#endif
 	m_nPlayerSlot = msg->m_nPlayerSlot;
 	m_nViewEntity = m_nPlayerSlot + 1; 
 	
@@ -1453,8 +1514,9 @@ bool CBaseClientState::ProcessUpdateStringTable( SVC_UpdateStringTable *msg )
 
 bool CBaseClientState::ProcessSetView( SVC_SetView *msg )
 {
-	VPROF( "ProcessSetView" );
+	ASSERT_LOCAL_PLAYER_RESOLVABLE();
 
+	VPROF( "ProcessSetView" );
 	m_nViewEntity = msg->m_nEntityIndex;
 	return true;
 }
@@ -1847,6 +1909,43 @@ int CBaseClientState::GetDemoProtocolVersion() const
 	return PROTOCOL_VERSION;
 }
 
+bool CBaseClientState::ProcessSplitScreenUser( NET_SplitScreenUser *msg )
+{
+#ifndef DEDICATED
+	Assert( splitscreen->IsValidSplitScreenSlot( msg->m_nSlot ) );
+	if ( !splitscreen->IsValidSplitScreenSlot( msg->m_nSlot ) )
+		return true;
+
+	// Msg( "Networking changing slot to %d\n", msg->m_nSlot );
+	splitscreen->SetActiveSplitScreenPlayerSlot( msg->m_nSlot );
+#endif
+	return true;
+}
+
+bool CBaseClientState::ProcessSplitScreen( SVC_SplitScreen *msg )
+{
+#ifndef DEDICATED
+	switch ( msg->m_Type )
+	{
+	default:
+		Assert( 0 );
+		break;
+	case SVC_SplitScreen::MSG_ADDUSER:
+		{
+			splitscreen->AddSplitScreenUser( msg->m_nSlot, msg->m_nPlayerIndex );
+		}
+		break;
+	case SVC_SplitScreen::MSG_REMOVEUSER:
+		{
+			splitscreen->RemoveSplitScreenUser( msg->m_nSlot, msg->m_nPlayerIndex );
+		}
+		break;
+	}
+#endif
+
+	return true;
+}
+
 bool CBaseClientState::ProcessCmdKeyValues( SVC_CmdKeyValues *msg )
 {
 	return true;
@@ -1857,4 +1956,23 @@ bool CBaseClientState::IsClientConnectionViaMatchMaking( void )
 	return ( V_strnistr( cl_connectmethod.GetString(), "quickplay", 9 ) || V_strnistr( cl_connectmethod.GetString(), "matchmaking", 11 ) );
 }
 
+#ifndef DEDICATED
+CSetActiveSplitScreenPlayerGuard::CSetActiveSplitScreenPlayerGuard( char const *pchContext, int nLine, int slot )
+{
+	m_pchContext = pchContext;
+	m_nLine = nLine;
+	m_nSaveSlot = splitscreen->SetActiveSplitScreenPlayerSlot( slot );
+	m_bResolvable = splitscreen->SetLocalPlayerIsResolvable( pchContext, nLine, true );
+}
 
+CSetActiveSplitScreenPlayerGuard::~CSetActiveSplitScreenPlayerGuard()
+{
+	splitscreen->SetActiveSplitScreenPlayerSlot( m_nSaveSlot );
+	splitscreen->SetLocalPlayerIsResolvable( m_pchContext, m_nLine, m_bResolvable );
+}
+#endif
+
+int CBaseClientState::GetViewEntity()
+{
+	return m_nViewEntity;
+}

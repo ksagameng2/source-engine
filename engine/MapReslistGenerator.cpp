@@ -536,7 +536,7 @@ char const *CMapReslistGenerator::GetResListDirectory() const
 
 void CMapReslistGenerator::DoQuit()
 {
-	Cbuf_AddText( "quit\n" );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), "quit\n" );
 	// remove the logging
 	g_pFileSystem->RemoveLoggingFunc(&FileSystemLoggingFunc);
 	m_bLogToEngineList = true;
@@ -572,7 +572,7 @@ void CMapReslistGenerator::RunFrame()
 
 			if ( !m_bRestartOnTransition )
 			{
-				Cbuf_AddText( va( "map %s\n", m_Maps[m_iCurrentMap].name ) );
+				Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "map %s\n", m_Maps[m_iCurrentMap].name ) );
 
 				SetPrefix( m_Maps[m_iCurrentMap].name );
 

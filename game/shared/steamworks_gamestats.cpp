@@ -1,10 +1,13 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//====== Copyright © 1996-2005, Valve Corporation, All rights reserved. =======
 //
 // Purpose: Uploads KeyValue stats to the new SteamWorks gamestats system.
 //
 //=============================================================================
 
 #include "cbase.h"
+
+#if !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
+
 #include "cdll_int.h"
 #include "tier2/tier2.h"
 #include <time.h>
@@ -15,16 +18,12 @@
 #include "c_playerresource.h"
 #endif
 
-#include "steam/isteamutils.h"
-
 #include "steamworks_gamestats.h"
-#include "achievementmgr.h"
-#include "icommandline.h"
 
 // NOTE: This has to be the last file included!
 #include "tier0/memdbgon.h"
 
-#if defined(CLIENT_DLL) || defined(CSTRIKE_DLL)
+#ifdef	CLIENT_DLL
 ConVar	steamworks_sessionid_client( "steamworks_sessionid_client", "0", FCVAR_HIDDEN, "The client session ID for the new steamworks gamestats." );
 #endif
 
@@ -32,48 +31,19 @@ ConVar	steamworks_sessionid_client( "steamworks_sessionid_client", "0", FCVAR_HI
 ConVar	steamworks_sessionid_server( "steamworks_sessionid_server", "0", FCVAR_REPLICATED | FCVAR_HIDDEN, "The server session ID for the new steamworks gamestats." );
 
 // This is used to show when the steam works is uploading stats
-#define steamworks_show_uploads 0
+ConVar	steamworks_show_uploads( "steamworks_show_uploads", "0", FCVAR_REPLICATED | FCVAR_DEVELOPMENTONLY, "If set to non-zero, will show when submitting tables." );
 
 // This is a stop gap to disable the steam works game stats from ever initializing in the event that we need it
-#if defined(CSTRIKE_DLL)
-	#define steamworks_stats_disable 1
-#else
-	#define steamworks_stats_disable 0
-#endif
+ConVar	steamworks_stats_disable( "steamworks_stats_disable", "0", FCVAR_REPLICATED | FCVAR_HIDDEN, "If set to non-zero then no steam works game stats will be used." );
 
 // This is used to control when the stats get uploaded. If we wait until the end of the session, we miss out on all the stats if the server crashes. If we upload as we go, then we will have the data
-#define steamworks_immediate_upload 1
-
-// If set to zero all cvars will be tracked.
-#define steamworks_track_cvar 0
-
-// If set to non zero only cvars that are don't have default values will be tracked, but only if steamworks_track_cvar is also not zero.
-#define steamworks_track_cvar_diff_only 1
-
-// Methods that clients connect to servers.  note that positive numbers are reserved
-// for quickplay sessions
-enum
-{
-	k_ClientJoinMethod_Unknown = -1,
-	k_ClientJoinMethod_ListenServer = -2,
-	k_ClientJoinMethod_ServerBrowser_UNKNOWN = -3, // server browser, unknown tab
-	k_ClientJoinMethod_Steam = -4,
-	k_ClientJoinMethod_Matchmaking = -5,
-	k_ClientJoinMethod_Coaching = -6,
-	k_ClientJoinMethod_Redirect = -7,
-	k_ClientJoinMethod_ServerBrowserInternet = -10,
-	k_ClientJoinMethod_ServerBrowserFriends = -11,
-	k_ClientJoinMethod_ServerBrowserFavorites = -12,
-	k_ClientJoinMethod_ServerBrowserHistory = -13,
-	k_ClientJoinMethod_ServerBrowserLAN = -14,
-	k_ClientJoinMethod_ServerBrowserSpectator = -15
-};
+ConVar	steamworks_immediate_upload( "steamworks_immediate_upload","1", FCVAR_REPLICATED | FCVAR_HIDDEN, "If set to zero the stats will only be uploaded at the end of the session. If set to non-zero, stats will immediately be uploaded." );
 
 static CSteamWorksGameStatsUploader g_SteamWorksGameStats;
 
 extern ConVar developer;
 
-#if defined(CLIENT_DLL) || defined(CSTRIKE_DLL)
+#ifdef	CLIENT_DLL
 void Show_Steam_Stats_Session_ID( void )
 {
 	DevMsg( "Client session ID (%s).\n", steamworks_sessionid_client.GetString() );
@@ -142,90 +112,28 @@ CSteamWorksGameStatsUploader::CSteamWorksGameStatsUploader() : CAutoGameSystemPe
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Checks to see if Cvar diff tracking is enabled and if so uploads the diffs
-//-----------------------------------------------------------------------------
-void CSteamWorksGameStatsUploader::UploadCvars()
-{
-	if ( steamworks_track_cvar )
-	{
-		bool bOnlyDiffCvars = steamworks_track_cvar_diff_only;
-
-		// Get all the Cvar Differences...
-		const ConCommandBase *var = g_pCVar->GetCommands();
-
-		// Loop through vars and print out findings
-		for ( ; var; var=var->GetNext() )
-		{
-			if ( var->IsCommand() )
-				continue;
-
-			if ( var->IsFlagSet(FCVAR_DEVELOPMENTONLY) || var->IsFlagSet(FCVAR_NEVER_AS_STRING) )
-				continue;
-
-			const char* pDefValue = ((ConVar*)var)->GetDefault();
-			const char* pValue = ((ConVar*)var)->GetString();
-			if ( bOnlyDiffCvars && !Q_stricmp( pDefValue, pValue ) )
-				continue;
-
-			KeyValues *pKV = new KeyValues( "Cvars" );
-			pKV->SetUint64( "TimeSubmitted", GetTimeSinceEpoch() );
-			pKV->SetString( "CvarID", var->GetName() );
-			pKV->SetString( "CvarDefValue", pDefValue );
-			pKV->SetString( "CvarValue", pValue );
-
-			ParseKeyValuesAndSendStats( pKV, false );
-			pKV->deleteThis();
-		}
-
-		static const char* csCLcvars[] =
-		{
-			"-threads",
-			"-high",
-			"-heap",
-			"-dxlevel"
-		};
-	
-		for ( int hh=0; hh <ARRAYSIZE(csCLcvars) ; ++hh )
-		{
-			const char *pszParamValue = CommandLine()->ParmValue( csCLcvars[hh] );
-			if ( pszParamValue )
-			{
-				KeyValues *pKV = new KeyValues( "Cvars" );
-				pKV->SetUint64( "TimeSubmitted", GetTimeSinceEpoch() );
-				pKV->SetString( "CvarID", csCLcvars[hh] );
-				pKV->SetString( "CvarDefValue", "commandline" );
-				pKV->SetString( "CvarValue", pszParamValue );
-
-				ParseKeyValuesAndSendStats( pKV, false );
-				pKV->deleteThis();
-			}
-		}
-	}
-}
-
-//-----------------------------------------------------------------------------
 // Purpose: Reset uploader state.
 //-----------------------------------------------------------------------------
 void CSteamWorksGameStatsUploader::Reset()
 {
-	ClearSessionID();
+	steamworks_sessionid_server.SetValue( 0 );
 
 #ifdef	CLIENT_DLL
 	steamworks_sessionid_client.SetValue( 0 );
-	ClearServerSessionID();
+	m_ServerSessionID = 0;
 #endif
 
 	m_ServiceTicking = false;
 	m_LastServiceTick = 0;
 	m_SessionIDRequestUnsent = false;
 	m_SessionIDRequestPending = false;
+	m_SessionID = 0;
 	m_UploadedStats = false;
 	m_bCollectingAny = false;
 	m_bCollectingDetails = false;
 	m_UserID = 0;
 	m_iAppID = 0;
 	m_iServerIP = 0;
-	m_nClientJoinMethod = k_ClientJoinMethod_Unknown;
 	memset( m_pzServerIP, 0, ARRAYSIZE(m_pzServerIP) );
 	memset( m_pzMapStart, 0, ARRAYSIZE(m_pzMapStart) );
 	memset( m_pzHostName, 0, ARRAYSIZE(m_pzHostName) );
@@ -233,9 +141,6 @@ void CSteamWorksGameStatsUploader::Reset()
 	m_EndTime = 0;
 	m_HumanCntInGame = 0;
 	m_FriendCntInGame = 0;
-
-	m_ActiveSession.Reset();
-	m_iServerConnectCount = 0;
 
 	for ( int i=0; i<m_StatsToSend.Count(); ++i )
 	{
@@ -250,12 +155,10 @@ void CSteamWorksGameStatsUploader::Reset()
 //-----------------------------------------------------------------------------
 bool CSteamWorksGameStatsUploader::Init()
 {
-//	ListenForGameEvent( "hostname_changed" );
 	ListenForGameEvent( "server_spawn" );
 
 #ifdef CLIENT_DLL
 	ListenForGameEvent( "client_disconnect" );
-	ListenForGameEvent( "client_beginconnect" );
 	steamworks_sessionid_server.InstallChangeCallback( ServerSessionIDChangeCallback );
 #endif
 
@@ -273,8 +176,20 @@ void CSteamWorksGameStatsUploader::FireGameEvent( IGameEvent *event )
 	}
 
 	const char *pEventName = event->GetName();
-	if ( FStrEq( "hostname_changed", pEventName ) )
+	if ( FStrEq( "server_spawn", pEventName ) )
 	{
+		const char *pzAddress = event->GetString( "address" );
+		if ( pzAddress )
+		{
+			V_snprintf( m_pzServerIP, ARRAYSIZE(m_pzServerIP), "%s:%d", pzAddress, event->GetInt( "port" ) );
+			ServerAddressToInt();
+		}
+		else
+		{
+			V_strncpy( m_pzServerIP, "No Server Address", sizeof( m_pzServerIP ) );
+			m_iServerIP = 0;
+		}
+
 		const char *pzHostname = event->GetString( "hostname" );
 		if ( pzHostname )
 		{
@@ -284,85 +199,19 @@ void CSteamWorksGameStatsUploader::FireGameEvent( IGameEvent *event )
 		{
 			V_strncpy( m_pzHostName, "No Host Name", sizeof( m_pzHostName ) );
 		}
-	}
-	else if ( FStrEq( "server_spawn", pEventName ) )
-	{
-
-#if 0		// the next three disabled if()'s are in the latest l4d2 branch, I'm not sure if they should be brought over
-		if ( !m_pzServerIP[0] )
-#endif
+		const char *pzMapName = event->GetString( "mapname" );
+		if ( pzMapName )
 		{
-			const char *pzAddress = event->GetString( "address" );
-			if ( pzAddress )
-			{
-				V_snprintf( m_pzServerIP, ARRAYSIZE(m_pzServerIP), "%s:%d", pzAddress, event->GetInt( "port" ) );
-				ServerAddressToInt();
-			}
-			else
-			{
-				V_strncpy( m_pzServerIP, "No Server Address", sizeof( m_pzServerIP ) );
-				m_iServerIP = 0;
-			}
+			V_strncpy( m_pzMapStart, pzMapName, sizeof( m_pzMapStart ) );
 		}
-
-#if 0
-		if ( !m_pzHostName[0] )
-#endif
+		else
 		{
-			const char *pzHostname = event->GetString( "hostname" );
-			if ( pzHostname )
-			{
-				V_strncpy( m_pzHostName, pzHostname, sizeof( m_pzHostName ) );
-			}
-			else
-			{
-				V_strncpy( m_pzHostName, "No Host Name", sizeof( m_pzHostName ) );
-			}
-		}
-
-#if 0
-		if ( !m_pzMapStart[0] )
-#endif
-		{
-			const char *pzMapName = event->GetString( "mapname" );
-			if ( pzMapName )
-			{
-				V_strncpy( m_pzMapStart, pzMapName, sizeof( m_pzMapStart ) );
-			}
-			else
-			{
-				V_strncpy( m_pzMapStart, "No Map Name", sizeof( m_pzMapStart ) );
-			}
+			V_strncpy( m_pzMapStart, "No Map Name", sizeof( m_pzMapStart ) );
 		}
 
 		m_bPassword = event->GetBool( "password" );
 	}
 #ifdef CLIENT_DLL
-	// Started attempting connection to gameserver
-	else if ( FStrEq( "client_beginconnect", pEventName ) )
-	{
-		const char *pszSource = event->GetString( "source", "" );
-		m_nClientJoinMethod = k_ClientJoinMethod_Unknown;
-		if ( pszSource[0] != '\0' )
-		{
-			if ( FStrEq( "listenserver", pszSource ) )                 m_nClientJoinMethod = k_ClientJoinMethod_ListenServer;
-			else if ( FStrEq( "serverbrowser", pszSource ) )           m_nClientJoinMethod = k_ClientJoinMethod_ServerBrowser_UNKNOWN;
-			else if ( FStrEq( "serverbrowser_internet", pszSource ) )  m_nClientJoinMethod = k_ClientJoinMethod_ServerBrowserInternet;
-			else if ( FStrEq( "serverbrowser_friends", pszSource ) )   m_nClientJoinMethod = k_ClientJoinMethod_ServerBrowserFriends;
-			else if ( FStrEq( "serverbrowser_favorites", pszSource ) ) m_nClientJoinMethod = k_ClientJoinMethod_ServerBrowserFavorites;
-			else if ( FStrEq( "serverbrowser_history", pszSource ) )   m_nClientJoinMethod = k_ClientJoinMethod_ServerBrowserHistory;
-			else if ( FStrEq( "serverbrowser_lan", pszSource ) )       m_nClientJoinMethod = k_ClientJoinMethod_ServerBrowserLAN;
-			else if ( FStrEq( "serverbrowser_spectator", pszSource ) ) m_nClientJoinMethod = k_ClientJoinMethod_ServerBrowserSpectator;
-			else if ( FStrEq( "steam", pszSource ) )                   m_nClientJoinMethod = k_ClientJoinMethod_Steam;
-			else if ( FStrEq( "matchmaking", pszSource ) )             m_nClientJoinMethod = k_ClientJoinMethod_Matchmaking;
-			else if ( FStrEq( "coaching", pszSource ) )                m_nClientJoinMethod = k_ClientJoinMethod_Coaching;
-			else if ( FStrEq( "redirect", pszSource ) )                m_nClientJoinMethod = k_ClientJoinMethod_Redirect;
-			else if ( sscanf( pszSource, "quickplay_%d", &m_nClientJoinMethod ) == 1 )
-				Assert( m_nClientJoinMethod > 0 );
-			else
-				Warning("Unrecognized client_beginconnect event 'source' argument: '%s'\n", pszSource );
-		}
-	}
 	else if ( FStrEq( "client_disconnect", pEventName ) )
 	{
 		ClientDisconnect();
@@ -379,19 +228,16 @@ void CSteamWorksGameStatsUploader::FireGameEvent( IGameEvent *event )
 //-----------------------------------------------------------------------------
 void CSteamWorksGameStatsUploader::SetServerSessionID( uint64 serverSessionID )
 {
-	if ( !serverSessionID )
-		return;
-
-	if ( serverSessionID != m_ActiveSession.m_ServerSessionID )
+	if ( serverSessionID && (serverSessionID != m_ServerSessionID) )
 	{
-		m_ActiveSession.m_ServerSessionID = serverSessionID;
-		m_ActiveSession.m_ConnectTime = GetTimeSinceEpoch();
-		m_ActiveSession.m_DisconnectTime = 0;
+		ClientServerSession_t newSession;
+		newSession.m_ServerSessionID = serverSessionID;
+		newSession.m_ConnectTime = GetTimeSinceEpoch();
+		newSession.m_DisconnectTime = 0;
 
-		m_iServerConnectCount++;
+		m_ServerSessions.AddToTail( newSession );
+		m_ServerSessionID = serverSessionID;
 	}
-
-	m_ServerSessionID = serverSessionID;
 }
 
 //-----------------------------------------------------------------------------
@@ -399,45 +245,18 @@ void CSteamWorksGameStatsUploader::SetServerSessionID( uint64 serverSessionID )
 //-----------------------------------------------------------------------------
 void CSteamWorksGameStatsUploader::ClientDisconnect()
 {
-
-	// Save client join method, reset it to make sure it gets set properly
-	// next time and we don't just reuse the current method
-	int nClientJoinMethod = m_nClientJoinMethod;
-	m_nClientJoinMethod = k_ClientJoinMethod_Unknown;
-
-	if ( m_ActiveSession.m_ServerSessionID == 0 )
+	if ( m_ServerSessions.Count() == 0 )
 		return;
 
-	m_SteamWorksInterface = GetInterface();
-	if ( !m_SteamWorksInterface )
-		return;
-
-	if ( !IsCollectingAnyData() )
-		return;
-
-	uint64 ulRowID = 0;
-	m_SteamWorksInterface->AddNewRow( &ulRowID,	m_SessionID, "ClientSessionLookup" );
-	WriteInt64ToTable(	m_SessionID,							ulRowID,	"SessionID" );
-	WriteInt64ToTable(	m_ActiveSession.m_ServerSessionID,		ulRowID,	"ServerSessionID" );
-	WriteIntToTable(	m_ActiveSession.m_ConnectTime,			ulRowID,	"ConnectTime" );
-	WriteIntToTable(	GetTimeSinceEpoch(),					ulRowID,	"DisconnectTime" );
-	WriteIntToTable(	nClientJoinMethod,						ulRowID,	"ClientJoinMethod" );
-	m_SteamWorksInterface->CommitRow( ulRowID );
-
-	m_ActiveSession.Reset();
+	int iIndex = m_ServerSessions.Count() - 1;
+	if ( m_ServerSessions[iIndex].m_DisconnectTime == 0 )
+	{
+		m_ServerSessions[iIndex].m_DisconnectTime = GetTimeSinceEpoch();
+	}
+	m_ServerSessionID = 0;
 }
 
 #endif
-
-//-----------------------------------------------------------------------------
-// Purpose: Called when the level shuts down.
-//-----------------------------------------------------------------------------
-void CSteamWorksGameStatsUploader::LevelShutdown()
-{
-#ifdef CLIENT_DLL
-	ClearServerSessionID();
-#endif
-}
 
 //-----------------------------------------------------------------------------
 // Purpose: Requests a session ID from steam.
@@ -445,7 +264,7 @@ void CSteamWorksGameStatsUploader::LevelShutdown()
 EResult	CSteamWorksGameStatsUploader::RequestSessionID()
 {
 	// If we have disabled steam works game stats, don't request ids.
-	if ( steamworks_stats_disable )
+	if ( steamworks_stats_disable.GetBool() )
 	{
 		DevMsg( "Steamworks Stats: No stats collection because steamworks_stats_disable is set to 1.\n" );
 		return k_EResultAccessDenied;
@@ -510,15 +329,6 @@ EResult	CSteamWorksGameStatsUploader::RequestSessionID()
 	return k_EResultOK;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: Clears our session id and session id convar.
-//-----------------------------------------------------------------------------
-void CSteamWorksGameStatsUploader::ClearSessionID()
-{
-	m_SessionID = 0;
-	steamworks_sessionid_server.SetValue( 0 );
-}
-
 #ifndef	NO_STEAM
 
 //-----------------------------------------------------------------------------
@@ -537,7 +347,6 @@ void CSteamWorksGameStatsUploader::Steam_OnSteamSessionInfoIssued( GameStatsSess
 	if ( !pGameStatsSessionInfo )
 	{
 		// Empty callback!
-		ClearSessionID();
 		return;
 	}
 
@@ -549,14 +358,13 @@ void CSteamWorksGameStatsUploader::Steam_OnSteamSessionInfoIssued( GameStatsSess
 		DevMsg( "Steamworks Stats: SERVER session id not available.\n" );
 #endif
 		m_SessionIDRequestUnsent = true; // Queue to re-request a session ID.
-		ClearSessionID();
 		return;
 	}
 
 #ifdef CLIENT_DLL
-	DevMsg( "Steamworks Stats: Received CLIENT session id: %llu\n", pGameStatsSessionInfo->m_ulSessionID );
+	DevMsg( "Steamworks Stats: Received CLIENT session id: %i\n", pGameStatsSessionInfo->m_ulSessionID );
 #else
-	DevMsg( "Steamworks Stats: Received SERVER session id: %llu\n", pGameStatsSessionInfo->m_ulSessionID );
+	DevMsg( "Steamworks Stats: Received SERVER session id: %i\n", pGameStatsSessionInfo->m_ulSessionID );
 #endif
 
 	m_StartTime = GetTimeSinceEpoch();
@@ -566,7 +374,7 @@ void CSteamWorksGameStatsUploader::Steam_OnSteamSessionInfoIssued( GameStatsSess
 	m_bCollectingDetails = pGameStatsSessionInfo->m_bCollectingDetails;
 
 	char sessionIDString[ 32 ];
-	Q_snprintf( sessionIDString, sizeof( sessionIDString ), "%llu", m_SessionID );
+	Q_snprintf( sessionIDString, sizeof( sessionIDString ), "%d", m_SessionID );
 
 #ifdef CLIENT_DLL
 	steamworks_sessionid_client.SetValue( sessionIDString );
@@ -575,8 +383,6 @@ void CSteamWorksGameStatsUploader::Steam_OnSteamSessionInfoIssued( GameStatsSess
 #else
 	steamworks_sessionid_server.SetValue( sessionIDString );
 #endif
-
-	UploadCvars();
 }
 
 //-----------------------------------------------------------------------------
@@ -645,6 +451,11 @@ void CSteamWorksGameStatsUploader::EndSession()
 	{
 #ifdef CLIENT_DLL
 		DevMsg( "Steamworks Stats: Ending CLIENT session id: %llu\n", m_SessionID );
+
+		#ifdef TF_CLIENT_DLL
+		// Write client specific end session rows.
+		WriteClientSessionLookupTable();
+		#endif
 #else
 		DevMsg( "Steamworks Stats: Ending SERVER session id: %llu\n", m_SessionID );
 #endif
@@ -655,6 +466,8 @@ void CSteamWorksGameStatsUploader::EndSession()
 		// Always need some data in the session row or we'll crash steam.
 		WriteSessionRow();
 		m_SteamWorksInterface->EndSession( m_SessionID, m_EndTime, 0 );
+		m_SessionID = 0;
+
 		Reset();
 	}
 }
@@ -685,29 +498,104 @@ void CSteamWorksGameStatsUploader::WriteSessionRow()
 	// The Session row is common to both client and server sessions.
 	// It enables keying to other tables.
 	
-	// Don't send SessionID. It's provided by steam. Same with the account's id and type.
-//	m_SteamWorksInterface->AddSessionAttributeInt64( m_SessionID, "SessionID", m_SessionID );
-
 #ifdef CLIENT_DLL
-//	m_SteamWorksInterface->AddSessionAttributeInt64( m_SessionID, "ServerSessionID", m_ServerSessionID );
+	m_SteamWorksInterface->AddSessionAttributeInt64( m_SessionID, "ServerSessionID", m_ServerSessionID );
 #endif
 
 	m_SteamWorksInterface->AddSessionAttributeInt( m_SessionID, "AppID", m_iAppID );
 	m_SteamWorksInterface->AddSessionAttributeInt( m_SessionID, "StartTime", m_StartTime );		
 	m_SteamWorksInterface->AddSessionAttributeInt( m_SessionID, "EndTime", m_EndTime );
 
-#ifndef CLIENT_DLL
+
 	m_SteamWorksInterface->AddSessionAttributeString( m_SessionID, "ServerIP", m_pzServerIP );
 	m_SteamWorksInterface->AddSessionAttributeString( m_SessionID, "ServerName", m_pzHostName );
-	m_SteamWorksInterface->AddSessionAttributeString( m_SessionID, "StartMap", m_pzMapStart );
-#endif
 
-#ifdef CLIENT_DLL
-	// TODO CAB: Need to get these added into the clientsessionlookup table
+	// Maybe use these for client sessions?
+	m_SteamWorksInterface->AddSessionAttributeString( m_SessionID, "StartMap", m_pzMapStart );
 	m_SteamWorksInterface->AddSessionAttributeInt( m_SessionID, "PlayersInGame", m_HumanCntInGame );
 	m_SteamWorksInterface->AddSessionAttributeInt( m_SessionID, "FriendsInGame", m_FriendCntInGame );
-#endif
 }
+
+#ifdef CLIENT_DLL
+//-----------------------------------------------------------------------------
+// Purpose: Return duration in seconds of most recent server session. 
+// If still connected to a server, returns duration since connection.
+// Returns -1 if no server sessions exist.
+//-----------------------------------------------------------------------------
+int CSteamWorksGameStatsUploader::GetMostRecentServerSessionDuration()
+{
+	if ( m_ServerSessions.Count() == 0 )
+	{
+		return -1;
+	}
+
+	const ClientServerSession_t &lastSession = m_ServerSessions.Tail();
+
+	if ( lastSession.m_DisconnectTime > 0 )
+	{
+		return lastSession.m_DisconnectTime - lastSession.m_ConnectTime;
+	}
+
+	// session still ongoing
+	return GetTimeSinceEpoch() - lastSession.m_ConnectTime;
+}
+
+
+//-----------------------------------------------------------------------------
+// Purpose: Returns true if a server session is currently in progress
+//-----------------------------------------------------------------------------
+bool CSteamWorksGameStatsUploader::IsSessionInProgress() const
+{
+	if ( m_ServerSessions.Count() == 0 )
+	{
+		return false;
+	}
+
+	return ( m_ServerSessions.Tail().m_DisconnectTime == 0 );
+}
+
+
+//-----------------------------------------------------------------------------
+// Purpose: Rows in the client session lookup table keep track of every server the client connected to.
+//-----------------------------------------------------------------------------
+void CSteamWorksGameStatsUploader::WriteClientSessionLookupTable()
+{
+	m_SteamWorksInterface = GetInterface();
+	if ( !m_SteamWorksInterface )
+		return;
+
+	if ( !IsCollectingAnyData() )
+		return;
+
+	uint64 uSessionID = m_SessionID;
+	uint64 ulRowID = 0;
+
+	for ( int i=0; i<m_ServerSessions.Count(); ++i )
+	{
+		if ( m_ServerSessions[i].m_ServerSessionID == 0 )
+			return;
+
+		m_SteamWorksInterface->AddNewRow( &ulRowID, uSessionID, "ClientSessionLookup" );
+
+		WriteInt64ToTable(	uSessionID,		ulRowID,	"SessionID" );
+		WriteInt64ToTable(	m_ServerSessions[i].m_ServerSessionID,		ulRowID,	"ServerSessionID" );
+
+		if ( m_ServerSessions[i].m_ConnectTime > 0 )
+		{
+			WriteIntToTable( m_ServerSessions[i].m_ConnectTime,			ulRowID,	"ConnectTime" );
+		}
+
+		if ( m_ServerSessions[i].m_DisconnectTime > 0 )
+		{
+			WriteIntToTable( m_ServerSessions[i].m_DisconnectTime,		ulRowID,	"DisconnectTime" );
+		}
+
+		m_SteamWorksInterface->CommitRow( ulRowID );
+	}
+	m_ServerSessions.Purge();
+}
+
+#endif
 
 //-----------------------------------------------------------------------------
 // DATA ACCESS UTILITIES
@@ -774,44 +662,6 @@ EResult CSteamWorksGameStatsUploader::WriteStringToTable( const char *value, uin
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Wrapper function to search a KeyValues for a value with the given keyName and add the result to the 
-// row. If the key isn't present, return ResultNoMatch to indicate such. 
-//-----------------------------------------------------------------------------
-EResult	CSteamWorksGameStatsUploader::WriteOptionalFloatToTable( KeyValues *pKV, const char* keyName, uint64 iTableID, const char *pzRow )
-{
-	if ( !VerifyInterface() )
-		return k_EResultNoConnection;
-
-	KeyValues* key = pKV->FindKey( keyName );
-	if ( !key )
-		return k_EResultNoMatch;
-
-	float value = key->GetFloat();
-
-	return m_SteamWorksInterface->AddRowAttributeFloat( iTableID, pzRow, value );
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: Wrapper function to search a KeyValues for a value with the given keyName and add the result to the 
-// row. If the key isn't present, return ResultNoMatch to indicate such. 
-//-----------------------------------------------------------------------------
-EResult	CSteamWorksGameStatsUploader::WriteOptionalIntToTable( KeyValues *pKV, const char* keyName, uint64 iTableID, const char *pzRow )
-{
-	if ( !VerifyInterface() )
-		return k_EResultNoConnection;
-
-	KeyValues* key = pKV->FindKey( keyName );
-	if ( !key )
-		return k_EResultNoMatch;
-
-	int value = key->GetInt();
-
-	return m_SteamWorksInterface->AddRowAttributeInt( iTableID, pzRow, value );
-}
-
-
-
-//-----------------------------------------------------------------------------
 // STEAM ACCESS UTILITIES
 //-----------------------------------------------------------------------------
 
@@ -820,10 +670,12 @@ EResult	CSteamWorksGameStatsUploader::WriteOptionalIntToTable( KeyValues *pKV, c
 //-----------------------------------------------------------------------------
 bool CSteamWorksGameStatsUploader::AccessToSteamAPI( void )
 {
+#if !defined( NO_STEAM )
 #ifdef	GAME_DLL
 	return ( steamgameserverapicontext && steamgameserverapicontext->SteamGameServer() && g_pSteamClientGameServer && steamgameserverapicontext->SteamGameServerUtils() );
 #elif	CLIENT_DLL
 	return ( steamapicontext && steamapicontext->SteamUser() && steamapicontext->SteamUser()->BLoggedOn() && steamapicontext->SteamFriends() && steamapicontext->SteamMatchmaking() );
+#endif
 #endif
 	return false;
 }
@@ -834,6 +686,7 @@ bool CSteamWorksGameStatsUploader::AccessToSteamAPI( void )
 //-----------------------------------------------------------------------------
 ISteamGameStats* CSteamWorksGameStatsUploader::GetInterface( void )
 {
+#if !defined( NO_STEAM )
 	HSteamUser hSteamUser = 0;
 	HSteamPipe hSteamPipe = 0;
 
@@ -847,7 +700,7 @@ ISteamGameStats* CSteamWorksGameStatsUploader::GetInterface( void )
 	}
 
 	// Now let's get the interface for dedicated servers
-	if ( g_pSteamClientGameServer && engine && (/*engine->IsDedicatedServerForXbox() ||*/ engine->IsDedicatedServer()) )
+	if ( g_pSteamClientGameServer && engine )
 	{
 		return (ISteamGameStats*)g_pSteamClientGameServer->GetISteamGenericInterface( hSteamUser, hSteamPipe, STEAMGAMESTATS_INTERFACE_VERSION );
 	}	
@@ -866,6 +719,8 @@ ISteamGameStats* CSteamWorksGameStatsUploader::GetInterface( void )
 	{
 		return (ISteamGameStats*)SteamClient()->GetISteamGenericInterface( hSteamUser, hSteamPipe, STEAMGAMESTATS_INTERFACE_VERSION );
 	}
+#endif
+
 	// If we haven't returned already, then we can't get access to the interface
 	return NULL;
 }
@@ -876,7 +731,7 @@ ISteamGameStats* CSteamWorksGameStatsUploader::GetInterface( void )
 EResult CSteamWorksGameStatsUploader::AddStatsForUpload( KeyValues *pKV, bool bSendImmediately )
 {
 	// If the stat system is disabled, then don't accept the keyvalue
-	if ( steamworks_stats_disable )
+	if ( steamworks_stats_disable.GetBool() )
 	{
 		if ( pKV )
 		{
@@ -889,7 +744,7 @@ EResult CSteamWorksGameStatsUploader::AddStatsForUpload( KeyValues *pKV, bool bS
 	if ( pKV )
 	{
 		// Do we want to immediately upload the stats?
-		if ( bSendImmediately && steamworks_immediate_upload )
+		if ( bSendImmediately && steamworks_immediate_upload.GetBool() )
 		{
 			ParseKeyValuesAndSendStats( pKV );
 			pKV->deleteThis();
@@ -907,10 +762,9 @@ EResult CSteamWorksGameStatsUploader::AddStatsForUpload( KeyValues *pKV, bool bS
 //-----------------------------------------------------------------------------
 // Purpose: Parses all the keyvalue files we've been sent and creates tables from them and uploads them
 //-----------------------------------------------------------------------------
-double g_rowCommitTime = 0.0f;
-double g_rowWriteTime = 0.0f;
-EResult CSteamWorksGameStatsUploader::ParseKeyValuesAndSendStats( KeyValues *pKV, bool bIncludeClientsServerSessionID )
+EResult CSteamWorksGameStatsUploader::ParseKeyValuesAndSendStats( KeyValues *pKV )
 {
+
 	if ( !pKV )
 	{
 		return k_EResultFail;
@@ -931,16 +785,16 @@ EResult CSteamWorksGameStatsUploader::ParseKeyValuesAndSendStats( KeyValues *pKV
 	}
 
 	const char *pzTable = pKV->GetName();
-/*
-	if ( steamworks_show_uploads )
+
+	if ( steamworks_show_uploads.GetBool() )
 	{
 #ifdef	CLIENT_DLL
-//		DevMsg( "Client submitting row (%s).\n", pzTable );
+		DevMsg( "Client submitting row (%s).\n", pzTable );
 #elif	GAME_DLL
-//		DevMsg( "Server submitting row (%s).\n", pzTable );
+		DevMsg( "Server submitting row (%s).\n", pzTable );
 #endif
 	}
-*/
+
 	uint64 iTableID = 0;
 	m_SteamWorksInterface->AddNewRow( &iTableID, m_SessionID, pzTable );
 
@@ -951,19 +805,13 @@ EResult CSteamWorksGameStatsUploader::ParseKeyValuesAndSendStats( KeyValues *pKV
 
 	WriteInt64ToTable( m_SessionID, iTableID, "SessionID" );
 #ifdef	CLIENT_DLL
-	if ( bIncludeClientsServerSessionID )
-	{
-		WriteInt64ToTable( m_ServerSessionID, iTableID, "ServerSessionID" );
-	}
+	WriteInt64ToTable( m_ServerSessionID, iTableID, "ServerSessionID" );
 #endif
 
 	// Now we need to loop over all the keys in pKV and add the name and value
 	for ( KeyValues *pData = pKV->GetFirstSubKey() ; pData != NULL ; pData = pData->GetNextKey() )
 	{
 		const char *name = pData->GetName();
-
-		CFastTimer writeTimer;
-		writeTimer.Start();
 		switch ( pData->GetDataType() )
 		{
 		case KeyValues::TYPE_STRING:	WriteStringToTable( pKV->GetString( name ), iTableID, name );
@@ -975,20 +823,14 @@ EResult CSteamWorksGameStatsUploader::ParseKeyValuesAndSendStats( KeyValues *pKV
 		case KeyValues::TYPE_UINT64:	WriteInt64ToTable( pKV->GetUint64( name ), iTableID, name );
 			break;
 		};
-
-		writeTimer.End();
-		g_rowWriteTime += writeTimer.GetDuration().GetMillisecondsF();
 	}
 
-	CFastTimer commitTimer;
-	commitTimer.Start();
 	EResult res = m_SteamWorksInterface->CommitRow( iTableID );
-	commitTimer.End();
-	g_rowCommitTime += commitTimer.GetDuration().GetMillisecondsF();
-
 	if ( res != k_EResultOK )
 	{
-		AssertMsg( false, "Failed To Submit table %s", pzTable );
+		char pzMessage[MAX_PATH] = {0};
+		V_snprintf( pzMessage, ARRAYSIZE(pzMessage), "Failed To Submit table %s", pzTable );
+		Assert( pzMessage );
 	}
 	return res;
 }
@@ -996,7 +838,7 @@ EResult CSteamWorksGameStatsUploader::ParseKeyValuesAndSendStats( KeyValues *pKV
 #ifdef	CLIENT_DLL
 //-----------------------------------------------------------------------------
 // Purpose: Reports client's perf data at the end of a client session.
-//---------------------------------`--------------------------------------------
+//-----------------------------------------------------------------------------
 void CSteamWorksGameStatsUploader::AddClientPerfData( KeyValues *pKV )
 {
 	m_SteamWorksInterface = GetInterface();
@@ -1011,7 +853,7 @@ void CSteamWorksGameStatsUploader::AddClientPerfData( KeyValues *pKV )
 	uint64 uSessionID = m_SessionID;
 	uint64 ulRowID = 0;
 
-	m_SteamWorksInterface->AddNewRow( &ulRowID, uSessionID, "TF2ClientPerfData" );
+	m_SteamWorksInterface->AddNewRow( &ulRowID, uSessionID, "ClientPerfData" );
 
 	if ( !ulRowID )
 		return;
@@ -1024,15 +866,8 @@ void CSteamWorksGameStatsUploader::AddClientPerfData( KeyValues *pKV )
 	WriteFloatToTable(	pKV->GetFloat( "Map/perfdata/AvgFPS" ), ulRowID, "AvgFPS");
 	WriteFloatToTable(	pKV->GetFloat( "map/perfdata/MinFPS" ), ulRowID, "MinFPS");
 	WriteFloatToTable(	pKV->GetFloat( "Map/perfdata/MaxFPS" ), ulRowID, "MaxFPS");
-	WriteFloatToTable(	pKV->GetFloat( "Map/perfdata/StdDevFPS" ), ulRowID, "StdDevFPS");
-
 	WriteStringToTable( pKV->GetString( "CPUID" ),			ulRowID,	"CPUID");
 	WriteFloatToTable(	pKV->GetFloat( "CPUGhz" ),			ulRowID,	"CPUGhz");
-	WriteInt64ToTable( pKV->GetUint64( "CPUModel" ),		ulRowID, "CPUModel" );
-	WriteInt64ToTable( pKV->GetUint64( "CPUFeatures0" ),	ulRowID, "CPUFeatures0" );
-	WriteInt64ToTable( pKV->GetUint64( "CPUFeatures1" ),	ulRowID, "CPUFeatures1" );
-	WriteInt64ToTable( pKV->GetUint64( "CPUFeatures2" ),	ulRowID, "CPUFeatures2" );
-
 	WriteIntToTable(	pKV->GetInt( "NumCores" ),			ulRowID,	"NumCores");
 	WriteStringToTable( pKV->GetString( "GPUDrv" ),			ulRowID,	"GPUDrv");
 	WriteIntToTable(	pKV->GetInt( "GPUVendor" ),			ulRowID,	"GPUVendor");
@@ -1045,25 +880,12 @@ void CSteamWorksGameStatsUploader::AddClientPerfData( KeyValues *pKV )
 	WriteIntToTable(	pKV->GetInt( "height" ),			ulRowID,	"Height");
 	WriteIntToTable(	pKV->GetInt( "Map/UsedVoice" ),		ulRowID,	"Usedvoiced");
 	WriteStringToTable( pKV->GetString( "Map/Language" ),	ulRowID,	"Language");
-	WriteFloatToTable(	pKV->GetFloat( "Map/perfdata/AvgServerPing" ),	ulRowID, "AvgServerPing");
+	WriteFloatToTable(	pKV->GetFloat( "Map/perfdata/AvgServerPing" ), ulRowID, "AvgServerPing");
 	WriteIntToTable(	pKV->GetInt( "Map/Caption" ),		ulRowID,	"IsCaptioned");
 	WriteIntToTable(	pKV->GetInt( "IsPC" ),				ulRowID,	"IsPC");
-	WriteIntToTable(	pKV->GetBool( "Windowed" ),			ulRowID,	"Windowed");
+	WriteIntToTable(	pKV->GetBool( "Windowed" ),		ulRowID,	"Windowed");
 	WriteIntToTable(	pKV->GetInt( "Map/Cheats" ),		ulRowID,	"Cheats");
 	WriteIntToTable(	pKV->GetInt( "Map/MapTime" ),		ulRowID,	"MapTime");
-	WriteIntToTable(	pKV->GetInt( "MaxDxLevel" ),		ulRowID,	"MaxDxLvl" );
-
-	WriteIntToTable( pKV->GetBool( "Map/SteamControllerActive" ), ulRowID, "UsingController" );
-	
-	// Loading time information
-
-	// If a player exits a map and then exits the game, LoadTimeMap will not be in the key list the second time
-	// (when we are sending for app shutdown), so only write it if it's here.
-	WriteOptionalFloatToTable( pKV,  "Map/LoadTimeMap",			ulRowID,	"SessionLoadTime");
-
-	// Main menu load time is only added once, even if we play many games in a row. This prevents a stats bias for
-	// people who replay over and over again.
-	WriteOptionalFloatToTable( pKV,  "Map/LoadTimeMainMenu",	ulRowID,	"MainmenuLoadTime");
 
 	m_SteamWorksInterface->CommitRow( ulRowID );
 }
@@ -1133,7 +955,7 @@ int CSteamWorksGameStatsUploader::GetFriendCountInGame()
 
 void CSteamWorksGameStatsUploader::ServerAddressToInt()
 {
-	CUtlStringList IPs;
+	CUtlVector<char*> IPs;
 	V_SplitString( m_pzServerIP, ".", IPs );
 
 	if ( IPs.Count() < 4 )
@@ -1152,3 +974,4 @@ void CSteamWorksGameStatsUploader::ServerAddressToInt()
 	m_iServerIP = (ip[0]<<24) + (ip[1]<<16) + (ip[2]<<8) + ip[3];
 }
 
+#endif

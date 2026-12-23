@@ -1,0 +1,238 @@
+#include "cbase.h"
+#include "world.h"
+#include "asw_barrel_explosive.h"
+#include "asw_marine.h"
+#include "asw_gamerules.h"
+#include "particle_parse.h"
+#include "asw_util_shared.h"
+
+// memdbgon must be the last include file in a .cpp file!!!
+#include "tier0/memdbgon.h"
+
+#define ASW_EXPLOSIVE_BARREL_MODEL_NAME "models/swarm/Barrel/barrel.mdl"
+
+LINK_ENTITY_TO_CLASS( asw_barrel_explosive, CASW_Barrel_Explosive );
+PRECACHE_REGISTER( asw_barrel_explosive );
+
+BEGIN_DATADESC( CASW_Barrel_Explosive )	
+	
+END_DATADESC()
+
+extern ConVar asw_barrel_health_base;
+extern ConVar asw_barrel_health_growth;
+
+CASW_Barrel_Explosive::CASW_Barrel_Explosive()
+{
+	m_iExplosionDamage = 200;
+}
+
+void CASW_Barrel_Explosive::Spawn()
+{
+	DisableAutoFade();
+	SetModelName( AllocPooledString( ASW_EXPLOSIVE_BARREL_MODEL_NAME ) );
+	AddSpawnFlags( SF_PHYSPROP_AIMTARGET );
+	BaseClass::Spawn();
+	
+
+	InitHealth();
+}
+
+int CASW_Barrel_Explosive::OnTakeDamage( const CTakeDamageInfo &info )
+{
+	int saveFlags = m_takedamage;
+	// don't burst open if kicked by a marine
+	if (info.GetAttacker() && info.GetAttacker()->Classify() == CLASS_ASW_MARINE
+		&& (info.GetDamageType() & (DMG_CLUB | DMG_SLASH)))
+		m_takedamage = DAMAGE_EVENTS_ONLY;
+
+	if (info.GetAttacker() && info.GetAttacker()->Classify() == CLASS_ASW_MARINE)
+	{
+		CASW_Marine* pMarine = dynamic_cast<CASW_Marine*>(info.GetAttacker());
+		if (pMarine)
+			pMarine->HurtJunkItem(this, info);
+	}
+
+	// skip the breakable prop's complex damage handling and just hurt us
+	int iResult = CBaseEntity::OnTakeDamage(info);
+	m_takedamage = saveFlags;
+	//Msg("%d Barrel took %d damage\n", entindex(), iDamage);
+
+	return iResult;
+}
+
+void CASW_Barrel_Explosive::Event_Killed( const CTakeDamageInfo &info )
+{
+	IPhysicsObject *pPhysics = VPhysicsGetObject();
+	if ( pPhysics && !pPhysics->IsMoveable() )
+	{
+		pPhysics->EnableMotion( true );
+		VPhysicsTakeDamage( info );
+	}
+
+	QueueForExplode( info );
+
+	// Break( info.GetInflictor(), info );
+	// DoExplosion();
+}
+
+void CASW_Barrel_Explosive::ExplodeNow( const CTakeDamageInfo &info )
+{
+	Break( info.GetInflictor(), info );
+	DoExplosion( &info );
+}
+
+void CASW_Barrel_Explosive::DoExplosion( const CTakeDamageInfo *pInfo )
+{
+	DoExplosionDecalShake();
+	DoExplosionFXDamage( pInfo );
+}
+
+void CASW_Barrel_Explosive::DoExplosionDecalShake()
+{
+	// scorch the ground
+	trace_t		tr;
+	UTIL_TraceLine ( GetAbsOrigin(), GetAbsOrigin() + Vector( 0, 0, -80 ), MASK_SHOT, 
+		this, COLLISION_GROUP_NONE, &tr);
+
+	if ((tr.m_pEnt != GetWorldEntity()) || (tr.hitbox != 0))
+	{
+		// non-world needs smaller decals
+		if( tr.m_pEnt && !tr.m_pEnt->IsNPC() )
+		{
+			UTIL_DecalTrace( &tr, "SmallScorch" );
+		}
+	}
+	else
+	{
+		UTIL_DecalTrace( &tr, "Scorch" );
+	}
+
+	UTIL_ASW_ScreenShake( GetAbsOrigin(), 25.0, 150.0, 1.0, 750, SHAKE_START );
+}
+
+void CASW_Barrel_Explosive::DoExplosionFXDamage(  const CTakeDamageInfo *pInfo  )
+{
+	// explosion effects
+	DispatchParticleEffect( "explosion_barrel", GetAbsOrigin(), Vector( 160.0f, 0, 0 ), QAngle( 0, 0, 0 ) );
+	EmitSound( "ASWBarrel.Explode" );
+
+	CBaseEntity *pAttacker = pInfo ? pInfo->GetAttacker() : this;
+
+	// damage to nearby things
+	ASWGameRules()->RadiusDamage( CTakeDamageInfo( this, pAttacker, m_iExplosionDamage, DMG_BLAST ), GetAbsOrigin(), 160.0f, CLASS_NONE, NULL, true );
+}
+
+void CASW_Barrel_Explosive::OnDifficultyChanged( int iDifficulty )
+{
+	InitHealth();
+}
+
+void CASW_Barrel_Explosive::InitHealth()
+{
+	m_iMinHealthDmg = 0;
+	m_iHealth = asw_barrel_health_base.GetInt();
+	const float flHealthGrowth = asw_barrel_health_growth.GetFloat();
+	m_iHealth = m_iHealth + m_iHealth * flHealthGrowth * ( ASWGameRules()->GetMissionDifficulty() - 1 );
+	SetMaxHealth( m_iHealth );
+
+	int iExplosiveDamage = 120.0f;
+	m_iExplosionDamage = iExplosiveDamage + iExplosiveDamage * flHealthGrowth * ( ASWGameRules()->GetMissionDifficulty() - 1 );
+	//SetExplosiveRadius( 160.0f );
+}
+
+
+
+// the queue of explodable objects
+class CDeferredExplosionQueue : public CAutoGameSystemPerFrame
+{
+public:
+	CDeferredExplosionQueue() : CAutoGameSystemPerFrame("CDeferredExplosionQueue"), m_fNextExplosionTime(0) {};
+
+	/// enqueue an object for explosion. may call ExplodeNow() immediately
+	/// if nothing has or is slated to detonate this frame.
+	void Enqueue( CASW_Exploding_Prop *pBoom, const CTakeDamageInfo &damageInfo, bool bImmediateExplosionAllowed = true );
+
+	// game system interface
+	virtual void FrameUpdatePreEntityThink( );
+	virtual void LevelInitPreEntity();
+	virtual void LevelShutdownPostEntity();
+
+	float m_fNextExplosionTime; //< the gpglobals->tickcount when we're next allowed to explode
+protected:
+	// tell an enqued object to detonate. 
+	inline void Detonate( CASW_Exploding_Prop *pBoom, const CTakeDamageInfo &damageInfo );
+
+	class QueueCell_t
+	{
+	public:
+		QueueCell_t(){};
+		QueueCell_t( const CHandle<CASW_Exploding_Prop> &handle, const CTakeDamageInfo &damageInfo ) : m_hHandle(handle), m_damageInfo(damageInfo)
+		{};
+
+		CHandle<CASW_Exploding_Prop> m_hHandle;
+		CTakeDamageInfo m_damageInfo;
+	};
+
+	CUtlQueue< QueueCell_t > m_Explodables;
+};
+CDeferredExplosionQueue g_ASWDeferredExplosionQueue;
+
+
+void CDeferredExplosionQueue::Enqueue( CASW_Exploding_Prop *pBoom, const CTakeDamageInfo &damageInfo, bool bImmediateExplosionAllowed )
+{
+	// can it detonate immediately?
+	if ( bImmediateExplosionAllowed && 
+		 m_fNextExplosionTime <= gpGlobals->curtime && 
+		 m_Explodables.Count() == 0 )
+	{
+		Detonate( pBoom, damageInfo );
+	}
+	else
+	{
+		// must be queued for later detonation. (unless it's already queued)
+		const int count = m_Explodables.Count();
+		for ( int i = 0 ; i < count ; ++i )
+		{
+			if ( m_Explodables[i].m_hHandle == pBoom )
+				return; // bail out
+		}
+		m_Explodables.Insert( QueueCell_t(pBoom, damageInfo) );
+	}
+}
+
+inline void CDeferredExplosionQueue::Detonate( CASW_Exploding_Prop *pBoom, const CTakeDamageInfo &damageInfo )
+{
+	m_fNextExplosionTime = gpGlobals->curtime + ASW_EXPLODING_PROP_INTERVAL * RandomFloat( 1-0.33f, 1+0.33f );
+	pBoom->ExplodeNow( damageInfo );
+}
+
+void CDeferredExplosionQueue::FrameUpdatePreEntityThink( )
+{
+	// if nothing has exploded this frame and we've got something in the queue, blow it up
+	if ( m_fNextExplosionTime <= gpGlobals->curtime && 
+		 m_Explodables.Count() > 0 )
+	{
+		CASW_Exploding_Prop *pBoom = m_Explodables.Head().m_hHandle.Get();
+		if ( pBoom ) 
+		{
+			Detonate( pBoom, m_Explodables.Head().m_damageInfo );
+		}
+		m_Explodables.RemoveAtHead();
+	}
+}
+
+void CDeferredExplosionQueue::LevelInitPreEntity()
+{
+	m_fNextExplosionTime = 0;
+}
+
+void CDeferredExplosionQueue::LevelShutdownPostEntity()
+{
+	// empty out everything in the queue
+	m_Explodables.Purge();
+}
+
+void CASW_Exploding_Prop::QueueForExplode( const CTakeDamageInfo &damageInfo )
+{
+	g_ASWDeferredExplosionQueue.Enqueue( this, damageInfo );
+}

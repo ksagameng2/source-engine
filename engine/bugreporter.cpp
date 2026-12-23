@@ -5,6 +5,7 @@
 //=============================================================================//
 
 
+#include "cmd.h"
 #undef PROTECT_FILEIO_FUNCTIONS
 #ifndef _LINUX
 #undef fopen
@@ -1170,7 +1171,7 @@ void CBugUIPanel::OnTakeSnapshot()
 		quality = 40;
 	}
 
-	Cbuf_AddText( va( "jpeg \"%s\" %i\n", m_szScreenShotName, quality ) );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "jpeg \"%s\" %i\n", m_szScreenShotName, quality ) );
 }
 
 //-----------------------------------------------------------------------------
@@ -1183,11 +1184,11 @@ void CBugUIPanel::OnSaveGame()
 	if ( m_pBugReporter && m_pBugReporter->IsPublicUI() )
 	{
 		// External users send us a "minisave" file which doesn't contain data from other previously encoudntered/connected levels
-		Cbuf_AddText( va( "minisave %s\n", m_szSaveGameName ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "minisave %s\n", m_szSaveGameName ) );
 	}
 	else
 	{
-		Cbuf_AddText( va( "save %s notmostrecent copymap\n", m_szSaveGameName ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "save %s notmostrecent copymap\n", m_szSaveGameName ) );
 	}
 
 	m_pSaveGameURL->SetText( m_szSaveGameName );
@@ -1249,7 +1250,7 @@ void CBugUIPanel::OnChooseArea(vgui::Panel *panel)
 		int area_index = m_pGameArea->GetActiveItem();
 		int c = m_pBugReporter->GetLevelCount(area_index);
 		int item = -1;
-		const char *currentLevel = cl.IsActive() ? cl.m_szLevelBaseName : "console";
+		const char *currentLevel = GetBaseLocalClient().IsActive() ? GetBaseLocalClient().m_szLevelBaseName : "console";
 
 		m_pMapNumber->DeleteAllItems();
 		
@@ -1407,7 +1408,7 @@ void CBugUIPanel::Activate()
 
 	{
 		int c = m_pMapNumber->GetItemCount();
-		const char *currentLevel = cl.IsActive() ? cl.m_szLevelBaseName : "console";
+		const char *currentLevel = GetBaseLocalClient().IsActive() ? GetBaseLocalClient().m_szLevelBaseName : "console";
 		int item = -1;
 
 		for ( int i = 0; i < c; i++ )
@@ -1431,13 +1432,13 @@ void CBugUIPanel::Activate()
 		}
 	}
 
-	if ( cl.IsActive() )
+	if ( GetBaseLocalClient().IsActive() )
 	{
 		Vector org = MainViewOrigin();
 		QAngle ang;
 		VectorAngles( MainViewForward(), ang );
 
-		IClientEntity *localPlayer = entitylist->GetClientEntity( cl.m_nPlayerSlot + 1 );
+		IClientEntity *localPlayer = entitylist->GetClientEntity( GetLocalClient().m_nPlayerSlot + 1 );
 		if ( localPlayer )
 		{
 			org = localPlayer->GetAbsOrigin();
@@ -1446,8 +1447,8 @@ void CBugUIPanel::Activate()
 		m_pPosition->SetText( va( "%f %f %f", org.x, org.y, org.z ) );
 		m_pOrientation->SetText( va( "%f %f %f", ang.x, ang.y, ang.z ) );
 
-		m_pLevelName->SetText( cl.m_szLevelBaseName );
-		m_pSaveGame->SetEnabled( ( cl.m_nMaxClients == 1 ) ? true : false );
+		m_pLevelName->SetText( GetBaseLocalClient().m_szLevelBaseName );
+		m_pSaveGame->SetEnabled( ( GetBaseLocalClient().m_nMaxClients == 1 ) ? true : false );
 		m_pSaveBSP->SetEnabled( true );
 		m_pSaveVMF->SetEnabled( true );
 		m_pChooseVMFFolder->SetEnabled( true );
@@ -1833,9 +1834,9 @@ void CBugUIPanel::OnSubmit()
 	Msg( "%s", driverinfo );
 
 	int latency = 0;
-	if ( cl.m_NetChannel )
+	if ( GetBaseLocalClient().m_NetChannel )
 	{
-		latency = (int)( 1000.0f * cl.m_NetChannel->GetAvgLatency( FLOW_OUTGOING ) );
+		latency = (int)( 1000.0f * GetBaseLocalClient().m_NetChannel->GetAvgLatency( FLOW_OUTGOING ) );
 	}
 	
 	ConVarRef host_thread_mode( "host_thread_mode" );
@@ -1854,7 +1855,7 @@ void CBugUIPanel::OnSubmit()
 		ai_strong_optimizations.GetInt()
 	);
 
-	if ( cl.IsActive() && g_ServerGlobalVariables.mapversion != 0 && host_state.worldmodel )
+	if ( GetBaseLocalClient().IsActive() && g_ServerGlobalVariables.mapversion != 0 && host_state.worldmodel )
 	{
 		// Note, this won't work in multiplayer, oh well...
 		extern CGlobalVars g_ServerGlobalVariables;
@@ -2093,7 +2094,7 @@ void CBugUIPanel::OnSubmit()
 		}
 
 		// Only attach .sav files in single player
-		if ( ( cl.m_nMaxClients == 1 ) && m_szSaveGameName[ 0 ] )
+		if ( ( GetBaseLocalClient().m_nMaxClients == 1 ) && m_szSaveGameName[ 0 ] )
 		{
 			Q_snprintf( fn, sizeof( fn ), "save/%s.sav", m_szSaveGameName );
 			Q_FixSlashes( fn );
@@ -2142,11 +2143,11 @@ void CBugUIPanel::OnSubmit()
 	else
 	{
 		// Notify other players that we've submitted a bug
-		if ( cl.IsActive() && cl.m_nMaxClients > 1 )
+		if ( GetBaseLocalClient().IsActive() && GetBaseLocalClient().m_nMaxClients > 1 )
 		{
 			char buf[256];
 			Q_snprintf( buf, sizeof(buf), "say \"Bug Submitted: \'%s\'\"", title );
-			Cbuf_AddText( buf );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), buf );
 		}
 
 		if ( m_szSaveGameName[ 0 ] )
@@ -2558,7 +2559,7 @@ void CBugUIPanel::DetermineSubmitterName()
 		{
 			ConColorMsg( clr, "Username '%s' -- '%s'\n", pUserName, pUserDisplayName );
 		}
-		else if ( cl.IsActive() )
+		else if ( GetBaseLocalClient().IsActive() )
 		{
 			m_bUseNameForSubmitter = true;
 			pUserDisplayName = cl_name.GetString();
@@ -2661,7 +2662,7 @@ char const *CBugUIPanel::GetSubmitter()
 //-----------------------------------------------------------------------------
 void CBugUIPanel::DenySound()
 {
-	Cbuf_AddText( va( "play %s\n", DENY_SOUND ) );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "play %s\n", DENY_SOUND ) );
 }
 
 //-----------------------------------------------------------------------------
@@ -2679,7 +2680,7 @@ void CBugUIPanel::SuccessSound( int bugId )
 	{
 		ConColorMsg( clr, "Bug submission succeeded for bug (%i)\n", bugId );
 	}
-	Cbuf_AddText( va( "play %s\n", SUCCEED_SOUND ) );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "play %s\n", SUCCEED_SOUND ) );
 }
 
 void CBugUIPanel::OnKeyCodePressed(KeyCode code)
@@ -2996,7 +2997,7 @@ void CEngineBugReporter::Restart( IEngineBugReporter::BR_TYPE type )
 
 bool CEngineBugReporter::ShouldPause() const
 {
-	return g_pBugUI && ( g_pBugUI->IsVisible() || g_pBugUI->IsTakingSnapshot() ) && (cl.m_nMaxClients == 1);
+	return g_pBugUI && ( g_pBugUI->IsVisible() || g_pBugUI->IsTakingSnapshot() ) && (GetBaseLocalClient().m_nMaxClients == 1);
 }
 
 

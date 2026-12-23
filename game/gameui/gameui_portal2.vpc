@@ -1,0 +1,39 @@
+//-----------------------------------------------------------------------------
+//	GAMEUI_PORTAL2.VPC
+//
+//	Project Script
+//-----------------------------------------------------------------------------
+
+$Macro SRCDIR		"..\.."
+$Macro GAMENAME 	"portal2"
+
+$Include "$SRCDIR\game\gameui\gameui_base.vpc"
+
+$Configuration
+{
+	$Compiler
+	{
+		$AdditionalIncludeDirectories	"$BASE;$SRCDIR\game\gameui\portal2"
+		$PreprocessorDefinitions	"$BASE;PORTAL2;PORTAL"
+	}
+}
+
+$Project "GameUI (Portal 2)"
+{
+	$Folder	"Portal 2"
+	{
+		$Folder	"Source Files"
+		{
+			$File   "portal2/portal2matchmakingdialog.cpp"
+			$File   "portal2/portal2matchmakinglobby.cpp"
+			$File   "portal2/portal2basepanel.cpp"
+		}
+
+		$Folder	"Header Files"
+		{
+			$File   "portal2/portal2matchmakingdialog.h"
+			$File   "portal2/portal2matchmakinglobby.h" 
+			$File   "portal2/portal2basepanel.h"
+		}
+	}
+}

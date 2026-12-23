@@ -1,0 +1,252 @@
+//-----------------------------------------------------------------------------
+//	SERVER_DOTA.VPC
+//
+//	Project Script
+//-----------------------------------------------------------------------------
+
+$Macro SRCDIR		"..\.."
+$Macro GAMENAME 	"dota"
+
+$Include "$SRCDIR\game\server\server_base.vpc"
+
+$Configuration
+{
+	$Compiler
+	{
+		$AdditionalIncludeDirectories	"$BASE;$SRCDIR\game\server\dota;$SRCDIR\game\server\dota\npc;$SRCDIR\game\shared;$SRCDIR\game\shared\dota;$SRCDIR\statemachine"
+		$PreprocessorDefinitions	"$BASE;DOTA_SERVER_DLL;DOTA_DLL"
+	}
+}
+
+$Include "$SRCDIR\game\server\server_nextbot_include.vpc"
+
+$Project "Server (DOTA)"
+{
+	$Folder	"Source Files"
+	{
+		$Folder	"dota"
+		{
+			$File	"dota\dota_client.cpp"
+			$File	"dota\dota_eventlog.cpp"
+			$File	"dota\dota_playermove.cpp"
+			$File	"dota\dota_gameinterface.cpp"
+			$File	"dota\dota_gameinterface.h"
+			$File	"dota\dota_player.cpp"
+			$File	"dota\dota_player.h"
+
+			$File	"dota\dota_team.cpp"
+			$File	"dota\dota_team.h"
+
+			$File	"dota\dota_bot.cpp"
+			$File	"dota\dota_bot.h"
+			$File	"dota\dota_bot_commander.cpp"
+			$File	"dota\dota_bot_commander.h"
+
+			$File	"dota\dota_projectile_follow.cpp"
+			$File	"dota\dota_projectile_follow.h"
+
+			$File	"dota\dota_projectile.cpp"
+			$File	"dota\dota_projectile.h"
+
+			$File	"dota\dota_colorcorrection.cpp"
+			$File	"dota\dota_colorcorrection.h"
+
+			$File	"dota\dota_fog_of_war.cpp"
+			$File	"dota\dota_fog_of_war.h"
+
+			$File	"dota\dota_base_ability.cpp"	
+			$File	"dota\dota_base_ability.h"	
+
+			$File	"dota\dota_item.cpp"
+			$File	"dota\dota_item.h"
+
+			$File	"dota\dota_script_thinker.cpp"
+
+			$File	"dota\dota_player_resource.cpp"
+			$File	"dota\dota_player_resource.h"
+
+			$File	"dota\dota_tree.cpp"
+			$File	"dota\dota_tree.h"
+			
+			$File	"dota\dota_gridnav.cpp"
+			$File	"dota\dota_gridnav.h"
+			
+			$File	"dota\dota_obstructionmanager.cpp"
+			$File	"dota\dota_obstructionmanager.h"
+			
+			$File	"dota\dota_path.cpp"
+			$File	"dota\dota_path.h"
+
+			//Shared
+			$File	"$SRCDIR\game\shared\dota\dota_usermessages.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_gamemovement.cpp"	
+			$File	"$SRCDIR\game\shared\dota\dota_gamemovement.h"		
+			$File	"$SRCDIR\game\shared\dota\dota_gamerules.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_gamerules.h"
+			$File	"$SRCDIR\game\shared\dota\dota_shareddefs.h"
+			$File	"$SRCDIR\game\shared\dota\dota_shareddefs.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_attack_records.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_attack_records.h"
+			$File	"$SRCDIR\game\shared\dota\dota_base_ability_shared.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_base_ability_shared.h"
+			$File	"$SRCDIR\game\shared\dota\dota_unit_inventory.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_unit_inventory.h"
+			$File	"$SRCDIR\game\shared\dota\dota_binary_object_system.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_binary_object_system.h"
+			$File	"$SRCDIR\game\shared\dota\dota_modifier_manager.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_modifier_manager.h"
+			$File	"$SRCDIR\game\shared\dota\dota_modifier_buff.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_modifier_buff.h"
+			$File	"$SRCDIR\game\shared\dota\dota_misc_modifiers.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_dicts.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_dicts.h"
+			$File	"$SRCDIR\game\shared\dota\dota_animation.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_animation.h"
+			$File	"$SRCDIR\game\shared\dota\dota_particle_manager.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_particle_manager.h"
+			$File	"$SRCDIR\game\shared\dota\dota_utils.cpp"
+			$File	"$SRCDIR\game\shared\dota\dota_utils.h"
+
+			
+			
+
+			$Folder	"characters"
+			{
+				$File	"dota\npc\dota_npc_base.cpp"
+				$File	"dota\npc\dota_npc_base.h"
+				$File	"dota\npc\dota_npc_base_vars.cpp"
+				$File	"dota\npc\dota_npc_base_vars.h"
+				$File	"dota\npc\dota_npc_creep.cpp"
+				$File	"dota\npc\dota_npc_creep.h"
+				$File	"dota\npc\dota_npc_building.h"
+				$File	"dota\npc\dota_npc_building.cpp"
+				$File	"dota\npc\dota_npc_hero.cpp"
+				$File	"dota\npc\dota_npc_hero.h"
+				$File	"dota\npc\dota_npc_shop.cpp"
+				$File	"dota\npc\dota_npc_shop.h"
+				$File	"dota\npc\dota_npc_spawner.cpp"
+				$File	"dota\npc\dota_npc_spawner.h"
+				$File	"dota\npc\dota_npc_pathfinder.cpp"
+				$File	"dota\npc\dota_npc_pathfinder.h"
+
+				$File	"$SRCDIR\game\shared\dota\units\dota_unit_hero_bane.cpp"
+				$File	"$SRCDIR\game\shared\dota\units\dota_unit_hero_pudge.cpp"
+				$File	"$SRCDIR\game\shared\dota\units\dota_unit_hero_juggernaut.cpp"
+				$File	"$SRCDIR\game\shared\dota\units\dota_unit_hero_nevermore.cpp"
+				$File	"$SRCDIR\game\shared\dota\units\dota_unit_hero_sand_king.cpp"
+				$File	"$SRCDIR\game\shared\dota\units\dota_unit_hero_mirana.cpp"
+				$File	"$SRCDIR\game\shared\dota\units\dota_unit_hero_sven.cpp"
+				$File	"$SRCDIR\game\shared\dota\units\dota_unit_hero_storm_spirit.cpp"
+				$File	"$SRCDIR\game\shared\dota\dota_base_ability_attributes.cpp"
+			}
+
+			$Folder	"item"
+			{
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_bracer.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_gauntlets.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_circlet.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_slippers.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_wraith_band.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_mantle.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_null_talisman.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_tango.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_clarity.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_flask.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_boots.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_gloves_of_haste.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_belt_of_strength.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_robe_of_magi.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_boots_of_elven.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_blades_of_attack.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_empty_bottle.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_demon_edge.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_eaglehorn.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_reaver.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_sacred_relic.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_hyperstone.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_ring_of_health.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_void_stone.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_mystic_staff.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_boosters.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_broadsword.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_quarterstaff.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_claymore.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_ring_of_protection.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_stout_shield.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_javelin.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_mithril_hammer.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_chainmail.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_helm_of_iron_will.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_platemail.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_quelling_blade.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_ironwood_branch.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_ogre_axe.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_blade_of_alacrity.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_staff_of_wizardry.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_ultimate_orb.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_mask_of_death.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_ring_of_regeneration.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_blink_dagger.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_sobi_mask.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_gem_of_true_sight.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_planeswalkers_cloak.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_magic_stick.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_talisman_of_evasion.cpp"
+				$File	"$SRCDIR\game\shared\dota\items\dota_item_ghost_scepter.cpp"
+			}
+
+			$Folder	"bot"
+			{
+				$Folder	"behavior"
+				{
+					$File	"dota\bot\behavior\dota_behavior_global.cpp"
+					$File	"dota\bot\behavior\dota_behavior_global.h"			
+					$File	"dota\bot\behavior\dota_behavior_die.cpp"
+					$File	"dota\bot\behavior\dota_behavior_die.h"			
+					$File	"dota\bot\behavior\dota_behavior_idle.cpp"
+					$File	"dota\bot\behavior\dota_behavior_idle.h"			
+					$File	"dota\bot\behavior\dota_behavior_chase.cpp"
+					$File	"dota\bot\behavior\dota_behavior_chase.h"			
+					$File	"dota\bot\behavior\dota_behavior_attack.cpp"
+					$File	"dota\bot\behavior\dota_behavior_attack.h"			
+					$File	"dota\bot\behavior\dota_behavior_invade.cpp"
+					$File	"dota\bot\behavior\dota_behavior_invade.h"			
+					$File	"dota\bot\behavior\dota_behavior_move_to.cpp"
+					$File	"dota\bot\behavior\dota_behavior_move_to.h"			
+					$File	"dota\bot\behavior\dota_behavior_action_phase.cpp"
+					$File	"dota\bot\behavior\dota_behavior_action_phase.h"
+
+					$Folder	"abilities"
+					{
+						$File	"dota\bot\behavior\abilities\dota_behavior_move_to_cast_range.cpp"
+						$File	"dota\bot\behavior\abilities\dota_behavior_move_to_cast_range.h"
+						$File	"dota\bot\behavior\abilities\dota_behavior_chase_to_cast_range.cpp"
+						$File	"dota\bot\behavior\abilities\dota_behavior_chase_to_cast_range.h"
+						$File	"dota\bot\behavior\abilities\dota_behavior_ability.cpp"
+						$File	"dota\bot\behavior\abilities\dota_behavior_ability.h"
+
+						$Folder	"casting"
+						{
+							$File	"dota\bot\behavior\abilities\casting\dota_behavior_ability_cast.cpp"
+							$File	"dota\bot\behavior\abilities\casting\dota_behavior_ability_cast.h"
+							$File	"dota\bot\behavior\abilities\casting\dota_behavior_ability_charge.cpp"
+							$File	"dota\bot\behavior\abilities\casting\dota_behavior_ability_charge.h"
+							$File	"dota\bot\behavior\abilities\casting\dota_behavior_ability_channel.cpp"
+							$File	"dota\bot\behavior\abilities\casting\dota_behavior_ability_channel.h"
+						}
+					}
+				}
+				
+				$File	"dota\bot\dota_body.cpp"
+				$File	"dota\bot\dota_body.h"
+				$File	"dota\bot\dota_locomotor.cpp"
+				$File	"dota\bot\dota_locomotor.h"
+			}
+		}
+	}
+
+	$Folder	"Link Libraries"
+	{
+		$lib	fow
+	}
+}

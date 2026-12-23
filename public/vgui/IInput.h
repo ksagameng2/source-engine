@@ -181,8 +181,10 @@ public:
 	// Sends a "ModalSubTree", state message
 	virtual void	SetModalSubTreeReceiveMessages( bool state ) = 0;
 	virtual bool	ShouldModalSubTreeReceiveMessages() const = 0;
-
+	
 	virtual VPANEL 	GetMouseCapture() = 0;
+
+	virtual VPANEL  GetMouseFocus() = 0;
 };
 
 #define VGUI_INPUT_INTERFACE_VERSION "VGUI_Input005"

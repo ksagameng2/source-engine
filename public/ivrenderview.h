@@ -44,7 +44,11 @@ enum
 	DRAWWORLDLISTS_DRAW_SHADOWDEPTH				= 0x040,
 	DRAWWORLDLISTS_DRAW_REFRACTION				= 0x080,
 	DRAWWORLDLISTS_DRAW_REFLECTION				= 0x100,
-	DRAWWORLDLISTS_DRAW_SSAO					= 0x800,
+	DRAWWORLDLISTS_DRAW_WORLD_GEOMETRY			= 0x200,
+	DRAWWORLDLISTS_DRAW_DECALS_AND_OVERLAYS		= 0x400,
+	DRAWWORLDLISTS_DRAW_SIMPLE_WORLD_MODEL		= 0x800,
+	DRAWWORLDLISTS_DRAW_SIMPLE_WORLD_MODEL_WATER= 0x1000,
+	DRAWWORLDLISTS_DRAW_SSAO					= 0x2000,
 };
 
 enum
@@ -80,6 +84,14 @@ enum
 	INVALID_LEAF_INDEX = (LeafIndex_t)~0
 };
 
+// Per-leaf data passed while building a world render list.
+struct WorldListLeafData_t
+{
+	LeafIndex_t leafIndex;
+	int16 waterData;
+	uint16 firstTranslucentSurface;
+	uint16 translucentSurfaceCount;
+};
 
 //-----------------------------------------------------------------------------
 // Describes the leaves to be rendered this view, set by BuildWorldLists
@@ -88,8 +100,10 @@ struct WorldListInfo_t
 {
 	int		m_ViewFogVolume;
 	int		m_LeafCount;
+	bool	m_bHasWater;
 	LeafIndex_t*		m_pLeafList;
 	LeafFogVolume_t*	m_pLeafFogVolume;
+	WorldListLeafData_t	*m_pLeafDataList;
 };
 
 class IWorldRenderList : public IRefCounted
@@ -133,6 +147,11 @@ struct VisOverrideData_t
 {
 	Vector		m_vecVisOrigin;					// The point to to use as the viewpoint for area portal backface cull checks.
 	float		m_fDistToAreaPortalTolerance;	// The distance from an area portal before using the full screen as the viewable portion.
+	Vector		m_vPortalCorners[4];
+	bool		m_bTrimFrustumToPortalCorners;
+	Vector		m_vPortalOrigin;
+	Vector		m_vPortalForward;
+	float		m_flPortalRadius;
 };
 
 
@@ -181,6 +200,14 @@ enum DrawBrushModelMode_t
 	DBM_DRAW_TRANSLUCENT_ONLY,
 };
 
+struct BrushArrayInstanceData_t
+{
+	matrix3x4a_t *m_pBrushToWorld;
+	const model_t *m_pBrushModel;
+	Vector4D m_DiffuseModulation;
+	ShaderStencilState_t *m_pStencilState;
+};
+
 class IVRenderView
 {
 public:
@@ -188,6 +215,8 @@ public:
 	// Draw normal brush model.
 	// If pMaterialOverride is non-null, then all the faces of the bmodel will
 	// set this material rather than their regular material.
+	virtual void			DrawBrushModelArray( IMatRenderContext* pContext, int nCount, const BrushArrayInstanceData_t *pInstanceData, int nModelTypeFlags ) = 0;
+
 	virtual void			DrawBrushModel( 
 		IClientEntity *baseentity, 
 		model_t *model, 
@@ -217,7 +246,7 @@ public:
 	virtual void			SceneEnd( void ) = 0;
 
 	// Gets the fog volume for a particular point
-	virtual void			GetVisibleFogVolume( const Vector& eyePoint, VisibleFogVolumeInfo_t *pInfo ) = 0;
+	virtual void			GetVisibleFogVolume( const Vector& eyePoint, const VisOverrideData_t *pVisOverrideData, VisibleFogVolumeInfo_t *pInfo ) = 0;
 
 	// Wraps world drawing
 	// If iForceViewLeaf is not -1, then it uses the specified leaf as your starting area for setting up area portal culling.
@@ -227,6 +256,7 @@ public:
 
 	virtual void			BuildWorldLists( IWorldRenderList *pList, WorldListInfo_t* pInfo, int iForceFViewLeaf, const VisOverrideData_t* pVisData = NULL, bool bShadowDepth = false, float *pReflectionWaterHeight = NULL ) = 0;
 	virtual void			DrawWorldLists( IWorldRenderList *pList, unsigned long flags, float waterZAdjust ) = 0;
+	virtual void			DrawWorldLists( IMatRenderContext *pRenderContext, IWorldRenderList *pList, unsigned long flags, float waterZAdjust ) { DrawWorldLists( pList, flags, waterZAdjust ); }
 
 	// Optimization for top view
 	virtual void			DrawTopView( bool enable ) = 0;
@@ -239,6 +269,7 @@ public:
 
 	// Draw surfaces with alpha
 	virtual void			DrawTranslucentSurfaces( IWorldRenderList *pList, int sortIndex, unsigned long flags, bool bShadowDepth ) = 0;
+	virtual void			DrawTranslucentSurfaces( IMatRenderContext *pRenderContext, IWorldRenderList *pList, int *pSortList, int sortCount, unsigned long flags ) { for ( int i = 0; i < sortCount; ++i ) DrawTranslucentSurfaces( pList, pSortList[i], flags, false ); }
 
 	// Draw Particles ( just draws the linefine for debugging map leaks )
 	virtual void			DrawLineFile( void ) = 0;
@@ -286,9 +317,9 @@ public:
 	virtual void			VGui_Paint( int mode ) = 0;
 
 	// Push, pop views (see PushViewFlags_t above for flags)
-	virtual void			Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes ) = 0;
-	virtual void			Push2DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes ) = 0;
-	virtual void			PopView( Frustum frustumPlanes ) = 0;
+	virtual void			Push3DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes ) = 0;
+	virtual void			Push2DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes ) = 0;
+	virtual void			PopView( IMatRenderContext *pRenderContext, Frustum frustumPlanes ) = 0;
 
 	// Sets the main view
 	virtual void			SetMainView( const Vector &vecOrigin, const QAngle &angles ) = 0;
@@ -310,9 +341,13 @@ public:
 	virtual void			EndUpdateLightmaps( void ) = 0;
 	virtual void			OLD_SetOffCenterProjectionMatrix( float fov, float zNear, float zFar, float flAspectRatio, float flBottom, float flTop, float flLeft, float flRight ) = 0;
 	virtual void			OLD_SetProjectionMatrixOrtho( float left, float top, float right, float bottom, float zNear, float zFar ) = 0;
-	virtual void			Push3DView( const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes, ITexture* pDepthTexture ) = 0;
+	virtual void			Push3DView( IMatRenderContext *pRenderContext, const CViewSetup &view, int nFlags, ITexture* pRenderTarget, Frustum frustumPlanes, ITexture* pDepthTexture ) = 0;
 	virtual void			GetMatricesForView( const CViewSetup &view, VMatrix *pWorldToView, VMatrix *pViewToProjection, VMatrix *pWorldToProjection, VMatrix *pWorldToPixels ) = 0;
 	virtual void			DrawBrushModelEx( IClientEntity *baseentity, model_t *model, const Vector& origin, const QAngle& angles, DrawBrushModelMode_t mode ) = 0;
+public:
+	virtual bool IsViewEntity( int entindex );
+	virtual bool DoesBrushModelNeedPowerOf2Framebuffer( const model_t *model );
+	virtual void DrawBrushModelShadowDepth( IClientEntity *ent, model_t *model, const Vector &origin, const QAngle &angles, bool translucent );
 };
 
 // change this when the new version is incompatable with the old

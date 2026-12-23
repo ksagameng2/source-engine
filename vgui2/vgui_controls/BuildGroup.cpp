@@ -39,9 +39,6 @@
 #include <vgui_controls/EditablePanel.h>
 #include <vgui_controls/MessageBox.h>
 #include "filesystem.h"
-#include "tier0/icommandline.h"
-#include "const.h"
-#include "vprof.h"
 
 #if defined( _X360 )
 #include "xbox/xbox_win32stubs.h"
@@ -50,8 +47,6 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include <tier0/memdbgon.h>
 
-ConVar vgui_cache_res_files( "vgui_cache_res_files", "1" );
-
 using namespace vgui;
 
 //-----------------------------------------------------------------------------
@@ -59,7 +54,6 @@ using namespace vgui;
 //-----------------------------------------------------------------------------
 IMPLEMENT_HANDLES( BuildGroup, 20 )
 
-CUtlDict< KeyValues* > BuildGroup::m_dictCachedResFiles;
 
 //-----------------------------------------------------------------------------
 // Purpose: Constructor
@@ -880,71 +874,24 @@ void BuildGroup::LoadControlSettings(const char *controlResourceName, const char
 
 	// Use the keyvalues they passed in or load them.
 	KeyValues *rDat = pPreloadedKeyValues;
-
-	bool bUsePrecaching = vgui_cache_res_files.GetBool();
-	bool bUsingPrecachedSourceKeys = false;
-	bool bShouldCacheKeys = true;
-	bool bDeleteKeys = false;
-
-	while ( !rDat )
+	if ( !rDat )
 	{
-		if ( bUsePrecaching )
-		{
-			int nIndex = m_dictCachedResFiles.Find( controlResourceName );
-			if ( nIndex != m_dictCachedResFiles.InvalidIndex() )
-			{
-				rDat = m_dictCachedResFiles[nIndex];
-				bUsingPrecachedSourceKeys = true;
-				bDeleteKeys = false;
-				bShouldCacheKeys = false;
-				break;
-			}
-		}
-
 		// load the resource data from the file
-		rDat = new KeyValues( controlResourceName );
+		rDat  = new KeyValues(controlResourceName);
 
 		// check the skins directory first, if an explicit pathID hasn't been set
 		bool bSuccess = false;
-		if ( !pathID )
+		if (!pathID)
 		{
-			bSuccess = rDat->LoadFromFile( g_pFullFileSystem, controlResourceName, "SKIN" );
+			bSuccess = rDat->LoadFromFile(g_pFullFileSystem, controlResourceName, "SKIN");
 		}
-
-		if ( !V_stricmp( CommandLine()->ParmValue( "-game", "hl2" ), "tf" ) )
+		if (!bSuccess)
 		{
-			if ( !bSuccess )
-			{
-				bSuccess = rDat->LoadFromFile( g_pFullFileSystem, controlResourceName, "custom_mod" );
-			}
-			if ( !bSuccess )
-			{
-				bSuccess = rDat->LoadFromFile( g_pFullFileSystem, controlResourceName, "vgui" );
-			}
-			if ( !bSuccess )
-			{
-				bSuccess = rDat->LoadFromFile( g_pFullFileSystem, controlResourceName, "BSP" );
-			}
-			// only allow to load loose files when using insecure mode
-			if ( !bSuccess && CommandLine()->FindParm( "-insecure" ) )
-			{
-				bSuccess = rDat->LoadFromFile( g_pFullFileSystem, controlResourceName, pathID );
-			}
-		}
-		else
-		{
-			if ( !bSuccess )
-			{
-				bSuccess = rDat->LoadFromFile( g_pFullFileSystem, controlResourceName, pathID );
-			}
+			bSuccess = rDat->LoadFromFile(g_pFullFileSystem, controlResourceName, pathID);
 		}
 
 		if ( bSuccess )
 		{
-			if ( IsX360() )
-			{
-				rDat->ProcessResolutionKeys( surface()->GetResolutionKey() );
-			}
 			if ( IsPC() )
 			{
 				ConVarRef cl_hud_minmode( "cl_hud_minmode", true );
@@ -953,28 +900,12 @@ void BuildGroup::LoadControlSettings(const char *controlResourceName, const char
 					rDat->ProcessResolutionKeys( "_minmode" );
 				}
 			}
-			bDeleteKeys = true;
-			bShouldCacheKeys = true;
-		}
-		else
-		{
-			Warning( "Failed to load %s\n", controlResourceName );
-		}
-		break;
-	}
 
-	if ( pConditions && pConditions->GetFirstSubKey() )
-	{
-		if ( bUsingPrecachedSourceKeys )
-		{
-			// ProcessConditionalKeys modifies the KVs in place.  We dont want
-			// that to happen to our cached keys
-			rDat = rDat->MakeCopy();
-			bDeleteKeys = true;
+			if ( pConditions && pConditions->GetFirstSubKey() )
+			{
+				ProcessConditionalKeys( rDat, pConditions );			
+			}
 		}
-
-		ProcessConditionalKeys(rDat, pConditions);
-		bShouldCacheKeys = false;
 	}
 
 	// save off the resource name
@@ -1001,14 +932,8 @@ void BuildGroup::LoadControlSettings(const char *controlResourceName, const char
 		m_pParentPanel->Repaint();
 	}
 
-	if ( bShouldCacheKeys && bUsePrecaching )
+	if ( rDat != pPreloadedKeyValues )
 	{
-		Assert( m_dictCachedResFiles.Find( controlResourceName ) == m_dictCachedResFiles.InvalidIndex() );
-		m_dictCachedResFiles.Insert( controlResourceName, rDat );
-	}
-	else if ( bDeleteKeys )
-	{
-		Assert( m_dictCachedResFiles.Find( controlResourceName ) != m_dictCachedResFiles.InvalidIndex() || pConditions || pPreloadedKeyValues );
 		rDat->deleteThis();
 	}
 }
@@ -1017,6 +942,36 @@ void BuildGroup::ProcessConditionalKeys( KeyValues *pData, KeyValues *pCondition
 {
 	// for each condition, look for it in keys
 	// if its a positive condition, promote all of its children, replacing values
+
+	/*
+	Example:
+	pData = "pDataRoot"
+	{
+		"folder1"
+		{
+			"file1" "a"
+			"file2" "b"
+			"?secret"
+			{
+				"file2" "secretHere"
+			}
+		}
+		"folder2"
+		{
+			"file1" "a"
+			"file2" "b"
+			"?secret"
+			{
+				"file1" "secretHere"
+				"visible" "1"
+			}
+		}
+	}
+	pConditions = "root"
+	{
+		"?secret" "1"
+	}
+	*/
 
 	if ( pData )
 	{
@@ -1037,11 +992,19 @@ void BuildGroup::ProcessConditionalKeys( KeyValues *pData, KeyValues *pCondition
 			{
 				// if we match any conditions in this sub block, copy up
 				KeyValues *pConditionBlock = pSubKey->FindKey( pCondition->GetName() );
+				/*
+					pSubKey -> "folder1"
+					pCondition -> "?secret" "1"
+					pConditionBlock -> "folder1/?secret"
+				*/
 				if ( pConditionBlock )
 				{
 					KeyValues *pOverridingKey;
 					for ( pOverridingKey = pConditionBlock->GetFirstSubKey(); pOverridingKey != NULL; pOverridingKey = pOverridingKey->GetNextKey() )
 					{
+						/*
+							Copy up all values under "folder1/?secret" into "folder1"
+						*/
 						KeyValues *pExistingKey = pSubKey->FindKey( pOverridingKey->GetName() );
 						if ( pExistingKey )
 						{
@@ -1101,19 +1064,21 @@ void BuildGroup::ReloadControlSettings()
 	// the 0th panel is always the contextPanel which is not deletable 
 	for( int i = 1; i < _panelDar.Count(); i++ )
 	{	
-		if (!_panelDar[i].Get()) // this can happen if we had two of the same handle in the list
+		Panel *pRemove = _panelDar[i].Get();
+		if ( !pRemove ) // this can happen if we had two of the same handle in the list
 		{
 			_panelDar.Remove(i);
 			--i;
 			continue;
 		}
-		
+
 		// only delete deletable panels, as the only deletable panels
 		// are the ones created using the resource file
-		if ( _panelDar[i].Get()->IsBuildModeDeletable())
+		
+		if ( pRemove->IsBuildModeDeletable() )
 		{
-			delete _panelDar[i].Get();
 			_panelDar.Remove(i);
+			delete pRemove;
 			--i;
 		}		
 	}	
@@ -1174,7 +1139,7 @@ bool BuildGroup::SaveControlSettings( void )
 
 		// get the data from our controls
 		GetSettings( rDat );
-		
+
 		char fullpath[ 512 ];
 		g_pFullFileSystem->RelativePathToFullPath( m_pResourceName, m_pResourcePathID, fullpath, sizeof( fullpath ) );
 
@@ -1201,26 +1166,28 @@ void BuildGroup::DeleteAllControlsCreatedByControlSettingsFile()
 	// the 0th panel is always the contextPanel which is not deletable 
 	for ( int i = 1; i < _panelDar.Count(); i++ )
 	{	
-		if (!_panelDar[i].Get()) // this can happen if we had two of the same handle in the list
+		Panel *pRemove = _panelDar[i].Get();
+		if ( !pRemove ) // this can happen if we had two of the same handle in the list
 		{
 			_panelDar.Remove(i);
 			--i;
 			continue;
 		}
-		
+
 		// only delete deletable panels, as the only deletable panels
 		// are the ones created using the resource file
-		if ( _panelDar[i].Get()->IsBuildModeDeletable())
+
+		if ( pRemove->IsBuildModeDeletable() )
 		{
-			delete _panelDar[i].Get();
 			_panelDar.Remove(i);
+			delete pRemove;
 			--i;
-		}		
+		}			
 	}
 
 	_currentPanel = m_pBuildContext;
 	_currentPanel->InvalidateLayout();
-    m_pBuildContext->Repaint();
+	m_pBuildContext->Repaint();
 }
 
 //-----------------------------------------------------------------------------
@@ -1228,8 +1195,6 @@ void BuildGroup::DeleteAllControlsCreatedByControlSettingsFile()
 //-----------------------------------------------------------------------------
 void BuildGroup::ApplySettings( KeyValues *resourceData )
 {
-	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );
-
 	// loop through all the keys, applying them wherever
 	for (KeyValues *controlKeys = resourceData->GetFirstSubKey(); controlKeys != NULL; controlKeys = controlKeys->GetNextKey())
 	{
@@ -1419,9 +1384,9 @@ void BuildGroup::GetSettings( KeyValues *resourceData )
 		// do not get setting for ruler labels.
 		if (_showRulers) // rulers are visible
 		{
-			for (int j = 0; j < 4; j++)
+			for (int i = 0; i < 4; i++)
 			{
-				if (panel == _rulerNumber[j])
+				if (panel == _rulerNumber[i])
 				{
 					isRuler = true;
 					break;
@@ -1472,14 +1437,14 @@ void BuildGroup::RemoveSettings()
 	{
 		if ( !_panelDar[i].Get() )	
 		{	
-		  _panelDar.Remove(i);
-		  --i;
+			_panelDar.Remove(i);
+			--i;
 		}
 	}
 
 	_currentPanel = m_pBuildContext;
 	_currentPanel->InvalidateLayout();
-    m_pBuildContext->Repaint();
+	m_pBuildContext->Repaint();
 }
 
 //-----------------------------------------------------------------------------
@@ -1518,28 +1483,4 @@ KeyValues *BuildGroup::GetDialogVariables()
 	}
 
 	return NULL;
-}
-
-bool BuildGroup::PrecacheResFile( const char* pszResFileName )
-{
-	KeyValues *pkvResFile = new KeyValues( pszResFileName );
-	if ( pkvResFile->LoadFromFile( g_pFullFileSystem, pszResFileName, "GAME" ) )
-	{
-		Assert( m_dictCachedResFiles.Find( pszResFileName ) == m_dictCachedResFiles.InvalidIndex() );
-		m_dictCachedResFiles.Insert( pszResFileName, pkvResFile );
-		return true;
-	}
-
-	return false;
-}
-
-void BuildGroup::ClearResFileCache()
-{
-	int nIndex = m_dictCachedResFiles.First();
-	while( m_dictCachedResFiles.IsValidIndex( nIndex ) )
-	{
-		m_dictCachedResFiles[ nIndex ]->deleteThis();
-		nIndex = m_dictCachedResFiles.Next( nIndex );
-	}
-	m_dictCachedResFiles.Purge();
 }

@@ -664,8 +664,11 @@ void CBaseFileSystem::InitAsync()
 #endif
 	{
 		// create the i/o thread pool
+#ifdef OSX
+		m_pThreadPool = V_CreateThreadPool();
+#else
 		m_pThreadPool = CreateThreadPool();
-
+#endif
 		ThreadPoolStartParams_t params;
 		params.iThreadPriority = 0;
 		params.bIOThreads = true;

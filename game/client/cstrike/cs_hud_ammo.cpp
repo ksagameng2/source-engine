@@ -179,17 +179,17 @@ void CHudAmmo::SetAmmo(int ammo, bool playAnimation)
 	{
 		if (ammo == 0)
 		{
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("PrimaryAmmoEmpty");
+			GetClientMode()->GetViewportAnimationController()->StartAnimationSequence("PrimaryAmmoEmpty");
 		}
 		else if (ammo < m_iAmmo)
 		{
 			// ammo has decreased
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("PrimaryAmmoDecrement");
+			GetClientMode()->GetViewportAnimationController()->StartAnimationSequence("PrimaryAmmoDecrement");
 		}
 		else
 		{
 			// ammunition has increased
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("PrimaryAmmoIncrement");
+			GetClientMode()->GetViewportAnimationController()->StartAnimationSequence("PrimaryAmmoIncrement");
 		}
 
 		m_iAmmo = ammo;
@@ -207,17 +207,17 @@ void CHudAmmo::SetAmmo2(int ammo2, bool playAnimation)
 	{
 		if (ammo2 == 0)
 		{
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("SecondaryAmmoEmpty");
+			GetClientMode()->GetViewportAnimationController()->StartAnimationSequence("SecondaryAmmoEmpty");
 		}
 		else if (ammo2 < m_iAmmo2)
 		{
 			// ammo has decreased
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("SecondaryAmmoDecrement");
+			GetClientMode()->GetViewportAnimationController()->StartAnimationSequence("SecondaryAmmoDecrement");
 		}
 		else
 		{
 			// ammunition has increased
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("SecondaryAmmoIncrement");
+			GetClientMode()->GetViewportAnimationController()->StartAnimationSequence("SecondaryAmmoIncrement");
 		}
 
 		m_iAmmo2 = ammo2;

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -10,14 +10,14 @@
 #include "in_buttons.h"
 #include "beamdraw.h"
 #include "c_weapon__stubs.h"
-#include "clienteffectprecachesystem.h"
+#include "precache_register.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-CLIENTEFFECT_REGISTER_BEGIN( PrecacheEffectGravityGun )
-CLIENTEFFECT_MATERIAL( "sprites/physbeam" )
-CLIENTEFFECT_REGISTER_END()
+PRECACHE_REGISTER_BEGIN( GLOBAL, PrecacheEffectGravityGun )
+PRECACHE( MATERIAL, "sprites/physbeam" )
+PRECACHE_REGISTER_END()
 
 class C_BeamQuadratic : public CDefaultClientRenderable
 {
@@ -29,9 +29,9 @@ public:
 	virtual const Vector&			GetRenderOrigin( void ) { return m_worldPosition; }
 	virtual const QAngle&			GetRenderAngles( void ) { return vec3_angle; }
 	virtual bool					ShouldDraw( void ) { return true; }
-	virtual bool					IsTransparent( void ) { return true; }
+	virtual RenderableTranslucencyType_t ComputeTranslucencyType( void ) { return RENDERABLE_IS_TRANSLUCENT; }
 	virtual bool					ShouldReceiveProjectedTextures( int flags ) { return false; }
-	virtual int						DrawModel( int flags );
+	virtual int						DrawModel( int flags, const RenderableInstance_t &instance );
 
 	// Returns the bounds relative to the origin (render bounds)
 	virtual void	GetRenderBounds( Vector& mins, Vector& maxs )
@@ -61,16 +61,16 @@ public:
 
 	int KeyInput( int down, ButtonCode_t keynum, const char *pszCurrentBinding )
 	{
-		if ( gHUD.m_iKeyBits & IN_ATTACK )
+		if ( GetHud().m_iKeyBits & IN_ATTACK )
 		{
 			switch ( keynum )
 			{
 			case MOUSE_WHEEL_UP:
-				gHUD.m_iKeyBits |= IN_WEAPON1;
+				GetHud().m_iKeyBits |= IN_WEAPON1;
 				return 0;
 
 			case MOUSE_WHEEL_DOWN:
-				gHUD.m_iKeyBits |= IN_WEAPON2;
+				GetHud().m_iKeyBits |= IN_WEAPON2;
 				return 0;
 			}
 		}
@@ -128,7 +128,7 @@ void C_BeamQuadratic::Update( C_BaseEntity *pOwner )
 }
 
 
-int	C_BeamQuadratic::DrawModel( int )
+int	C_BeamQuadratic::DrawModel( int, const RenderableInstance_t &instance )
 {
 	Vector points[3];
 	QAngle tmpAngle;

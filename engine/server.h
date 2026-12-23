@@ -46,6 +46,7 @@ ServerClass* SV_FindServerClass( int index );
 
 class CGameServer : public CBaseServer
 {
+	typedef CBaseServer BaseClass;
 
 public:
 	CGameServer();
@@ -84,6 +85,7 @@ protected :
 
 	CBaseClient *CreateNewClient( int slot );
 	bool		FinishCertificateCheck( netadr_t &adr, int nAuthProtocol, const char *szRawCertificate, int clientChallenge );
+	void		ExecGameTypeCfg( const char *mapname );
 	void		SendClientDatagrams ( int clientCount, CGameClient** clients, CFrameSnapshot* pSnapshot );
 	void		CopyTempEntities( CFrameSnapshot* pSnapshot );
 	void		AssignClassIds();
@@ -103,6 +105,7 @@ public:
 	edict_t		*edicts;			// Can array index now, edict_t is fixed
 	IChangeInfoAccessor *edictchangeinfo; // HACK to allow backward compat since we can't change edict_t layout
 
+	int			m_nMinClientsLimit;    // Min slots allowed on server.
 	int			m_nMaxClientsLimit;    // Max allowed on server.
 	
 	bool		allowsignonwrites;

@@ -127,6 +127,8 @@ public:
 
 	// Clear all recipients and set only the specified one.
 	void	SetOnly( int iClient );
+	// Set all recipients, save for the specified one
+	void	ExcludeOnly( int iClient );
 
 public:
 	// Make sure we have enough room for the max possible player count
@@ -143,21 +145,6 @@ inline void CSendProxyRecipients::ClearAllRecipients()
 	m_Bits.ClearAll();
 }
 
-inline void CSendProxyRecipients::SetRecipient( int iClient )
-{
-	m_Bits.Set( iClient );
-}
-
-inline void	CSendProxyRecipients::ClearRecipient( int iClient )
-{
-	m_Bits.Clear( iClient );
-}
-
-inline void CSendProxyRecipients::SetOnly( int iClient )
-{
-	m_Bits.ClearAll();
-	m_Bits.Set( iClient );
-}
 
 
 
@@ -183,6 +170,16 @@ class CSendTablePrecalc;
 #define DATATABLE_PROXY_INDEX_NOPROXY	255
 #define DATATABLE_PROXY_INDEX_INVALID	254
 
+#define SENDPROP_DEFAULT_PRIORITY ((byte)128)
+#define SENDPROP_CHANGES_OFTEN_PRIORITY ((byte)64)
+
+// This adds in all the flags that we OR into the var's offset.
+#define SENDPROP_NETWORKVAR_FLAGS_SHIFT 20
+#define SENDPROP_OFFSET_MASK			( ( 1 << SENDPROP_NETWORKVAR_FLAGS_SHIFT ) - 1 )
+
+#define NETWORKVAR_OFFSET_FLAGS( className, varName ) \
+	( className::NetworkVarType_##varName::GetNetworkVarFlags() << SENDPROP_NETWORKVAR_FLAGS_SHIFT )
+
 class SendProp
 {
 public:
@@ -193,6 +190,9 @@ public:
 
 	int					GetOffset() const;
 	void				SetOffset( int i );
+	void				SetOffsetAndNetworkVarFlags( int nOffset );
+	int					GetNetworkVarFlags() const;
+	bool				AreNetworkVarFlagsSet( int nFlags ) const;
 
 	SendVarProxyFn		GetProxyFn() const;
 	void				SetProxyFn( SendVarProxyFn f );
@@ -244,6 +244,9 @@ public:
 	const void*			GetExtraData() const;
 	void				SetExtraData( const void *pData );
 
+	byte				GetPriority() const;
+	void				SetPriority( byte priority );
+
 public:
 
 	RecvProp		*m_pMatchingRecvProp;	// This is temporary and only used while precalculating
@@ -265,6 +268,8 @@ public:
 
 	const char		*m_pVarName;
 	float			m_fHighLowMul;
+
+	byte			m_priority;
 	
 private:
 
@@ -286,12 +291,27 @@ private:
 
 inline int SendProp::GetOffset() const
 {
-	return m_Offset; 
+	return m_Offset & SENDPROP_OFFSET_MASK;
 }
 
 inline void SendProp::SetOffset( int i )
 {
-	m_Offset = i; 
+	m_Offset = i;
+}
+
+inline void SendProp::SetOffsetAndNetworkVarFlags( int nOffset )
+{
+	m_Offset = nOffset;
+}
+
+inline int SendProp::GetNetworkVarFlags() const
+{
+	return m_Offset >> SENDPROP_NETWORKVAR_FLAGS_SHIFT;
+}
+
+inline bool SendProp::AreNetworkVarFlagsSet( int nFlags ) const
+{
+	return ( GetNetworkVarFlags() & nFlags ) == nFlags;
 }
 
 inline SendVarProxyFn SendProp::GetProxyFn() const
@@ -428,6 +448,16 @@ inline const void* SendProp::GetExtraData() const
 inline void SendProp::SetExtraData( const void *pData )
 {
 	m_pExtraData = pData;
+}
+
+inline byte SendProp::GetPriority() const
+{
+	return m_priority;
+}
+
+inline void SendProp::SetPriority( byte priority )
+{
+	m_priority = priority;
 }
 
 
@@ -583,7 +613,7 @@ inline void SendTable::SetHasPropsEncodedAgainstTickcount( bool bState )
 // These can simplify creating the variables.
 // Note: currentSendDTClass::MakeANetworkVar_##varName equates to currentSendDTClass. It's
 // there as a check to make sure all networked variables use the CNetworkXXXX macros in network_var.h.
-#define SENDINFO(varName)					#varName, _hacky_dtsend_offsetof(currentSendDTClass::MakeANetworkVar_##varName, varName), sizeof(((currentSendDTClass*)0)->varName)
+#define SENDINFO(varName)					#varName, (int)_hacky_dtsend_offsetof(currentSendDTClass::MakeANetworkVar_##varName, varName) | NETWORKVAR_OFFSET_FLAGS( currentSendDTClass, varName ), sizeof(((currentSendDTClass*)0)->varName)
 #define SENDINFO_ARRAY(varName)				#varName, _hacky_dtsend_offsetof(currentSendDTClass::MakeANetworkVar_##varName, varName), sizeof(((currentSendDTClass*)0)->varName[0])
 #define SENDINFO_ARRAY3(varName)			#varName, _hacky_dtsend_offsetof(currentSendDTClass::MakeANetworkVar_##varName, varName), sizeof(((currentSendDTClass*)0)->varName[0]), sizeof(((currentSendDTClass*)0)->varName)/sizeof(((currentSendDTClass*)0)->varName[0])
 #define SENDINFO_ARRAYELEM(varName, i)		#varName "[" #i "]", _hacky_dtsend_offsetof(currentSendDTClass::MakeANetworkVar_##varName, varName[i]), sizeof(((currentSendDTClass*)0)->varName[0])
@@ -591,11 +621,9 @@ inline void SendTable::SetHasPropsEncodedAgainstTickcount( bool bState )
 
 // NOTE: Be VERY careful to specify any other vector elems for the same vector IN ORDER and 
 // right after each other, otherwise it might miss the Y or Z component in SP.
-//
-// Note: this macro specifies a negative offset so the engine can detect it and setup m_pNext
-#define SENDINFO_VECTORELEM(varName, i)		#varName "[" #i "]", -(int)_hacky_dtsend_offsetof(currentSendDTClass::MakeANetworkVar_##varName, varName.m_Value[i]), sizeof(((currentSendDTClass*)0)->varName.m_Value[0])
+#define SENDINFO_VECTORELEM(varName, i)		#varName "[" #i "]", (int)_hacky_dtsend_offsetof(currentSendDTClass::MakeANetworkVar_##varName, varName.m_Value[i]) | NETWORKVAR_OFFSET_FLAGS( currentSendDTClass, varName ), sizeof(((currentSendDTClass*)0)->varName.m_Value[0])
 
-#define SENDINFO_STRUCTELEM(varName)		#varName, _hacky_dtsend_offsetof(currentSendDTClass, varName), sizeof(((currentSendDTClass*)0)->varName.m_Value)
+#define SENDINFO_STRUCTELEM(className, structVarName, varName)		#structVarName "." #varName, _hacky_dtsend_offsetof(currentSendDTClass, structVarName.varName) | NETWORKVAR_OFFSET_FLAGS( className, varName ), sizeof(((currentSendDTClass*)0)->structVarName.varName.m_Value)
 #define SENDINFO_STRUCTARRAYELEM(varName, i)#varName "[" #i "]", _hacky_dtsend_offsetof(currentSendDTClass, varName.m_Value[i]), sizeof(((currentSendDTClass*)0)->varName.m_Value[0])
 
 // Use this when you're not using a CNetworkVar to represent the data you're sending.
@@ -624,6 +652,7 @@ void SendProxy_Int32ToInt32		( const SendProp *pProp, const void *pStruct, const
 #ifdef SUPPORTS_INT64
 void SendProxy_Int64ToInt64		( const SendProp *pProp, const void *pStruct, const void *pData, DVariant *pOut, int iElement, int objectID );
 #endif
+void SendProxy_Color32ToInt32	( const SendProp *pProp, const void *pStruct, const void *pData, DVariant *pOut, int iElement, int objectID );
 void SendProxy_StringToString	( const SendProp *pProp, const void *pStruct, const void *pData, DVariant *pOut, int iElement, int objectID );
 
 // pData is the address of a data table.
@@ -633,7 +662,7 @@ void* SendProxy_DataTableToDataTable( const SendProp *pProp, const void *pStruct
 void* SendProxy_DataTablePtrToDataTable( const SendProp *pProp, const void *pStructBase, const void *pData, CSendProxyRecipients *pRecipients, int objectID );
 
 // Used on player entities - only sends the data to the local player (objectID-1).
-void* SendProxy_SendLocalDataTable( const SendProp *pProp, const void *pStruct, const void *pVarData, CSendProxyRecipients *pRecipients, int objectID );
+// SendProxy_SendLocalDataTable is defined in game/server/player.cpp
 
 
 // ------------------------------------------------------------------------ //
@@ -647,7 +676,8 @@ SendProp SendPropFloat(
 	int flags=0,
 	float fLowValue=0.0f,			// For floating point, low and high values.
 	float fHighValue=HIGH_DEFAULT,	// High value. If HIGH_DEFAULT, it's (1<<nBits).
-	SendVarProxyFn varProxy=SendProxy_FloatToFloat
+	SendVarProxyFn varProxy=SendProxy_FloatToFloat,
+	byte priority=SENDPROP_DEFAULT_PRIORITY
 	);
 
 SendProp SendPropVector(
@@ -658,7 +688,8 @@ SendProp SendPropVector(
 	int flags=SPROP_NOSCALE,
 	float fLowValue=0.0f,			// For floating point, low and high values.
 	float fHighValue=HIGH_DEFAULT,	// High value. If HIGH_DEFAULT, it's (1<<nBits).
-	SendVarProxyFn varProxy=SendProxy_VectorToVector
+	SendVarProxyFn varProxy=SendProxy_VectorToVector,
+	byte priority=SENDPROP_DEFAULT_PRIORITY
 	);
 
 SendProp SendPropVectorXY(
@@ -669,7 +700,8 @@ SendProp SendPropVectorXY(
 	int flags=SPROP_NOSCALE,
 	float fLowValue=0.0f,			// For floating point, low and high values.
 	float fHighValue=HIGH_DEFAULT,	// High value. If HIGH_DEFAULT, it's (1<<nBits).
-	SendVarProxyFn varProxy=SendProxy_VectorXYToVectorXY
+	SendVarProxyFn varProxy=SendProxy_VectorXYToVectorXY,
+	byte priority=SENDPROP_DEFAULT_PRIORITY
 	);
 
 #if 0 // We can't ship this since it changes the size of DTVariant to be 20 bytes instead of 16 and that breaks MODs!!!
@@ -691,7 +723,8 @@ SendProp SendPropAngle(
 	int sizeofVar=SIZEOF_IGNORE,
 	int nBits=32,
 	int flags=0,
-	SendVarProxyFn varProxy=SendProxy_AngleToFloat
+	SendVarProxyFn varProxy=SendProxy_AngleToFloat,
+	byte priority=SENDPROP_DEFAULT_PRIORITY
 	);
 
 SendProp SendPropQAngles(
@@ -700,7 +733,8 @@ SendProp SendPropQAngles(
 	int sizeofVar=SIZEOF_IGNORE,
 	int nBits=32,
 	int flags=0,
-	SendVarProxyFn varProxy=SendProxy_QAngles
+	SendVarProxyFn varProxy=SendProxy_QAngles,
+	byte priority=SENDPROP_DEFAULT_PRIORITY
 	);
 
 SendProp SendPropInt(
@@ -709,7 +743,8 @@ SendProp SendPropInt(
 	int sizeofVar=SIZEOF_IGNORE,	// Handled by SENDINFO macro.
 	int nBits=-1,					// Set to -1 to automatically pick (max) number of bits based on size of element.
 	int flags=0,
-	SendVarProxyFn varProxy=0
+	SendVarProxyFn varProxy=0,
+	byte priority = SENDPROP_DEFAULT_PRIORITY
 	);
 
 inline SendProp SendPropModelIndex( const char *pVarName, int offset, int sizeofVar=SIZEOF_IGNORE )

@@ -48,7 +48,6 @@
 // Load/store quaternions
 //---------------------------------------------------------------------
 #ifndef _X360
-#if ALLOW_SIMD_QUATERNION_MATH
 // Using STDC or SSE
 FORCEINLINE fltx4 LoadAlignedSIMD( const QuaternionAligned & pSIMD )
 {
@@ -58,7 +57,7 @@ FORCEINLINE fltx4 LoadAlignedSIMD( const QuaternionAligned & pSIMD )
 
 FORCEINLINE fltx4 LoadAlignedSIMD( const QuaternionAligned * RESTRICT pSIMD )
 {
-	fltx4 retval = LoadAlignedSIMD( pSIMD );
+	fltx4 retval = LoadAlignedSIMD( pSIMD->Base() );
 	return retval;
 }
 
@@ -66,7 +65,6 @@ FORCEINLINE void StoreAlignedSIMD( QuaternionAligned * RESTRICT pSIMD, const flt
 {
 	StoreAlignedSIMD( pSIMD->Base(), a );
 }
-#endif
 #else
 
 // for the transitional class -- load a QuaternionAligned
@@ -362,6 +360,659 @@ FORCEINLINE fltx4 QuaternionSlerpSIMD( const fltx4 &p, const fltx4 &q, float t )
 
 
 #endif // ALLOW_SIMD_QUATERNION_MATH
+
+
+/// class FourQuaternions stores 4 independent quaternions for use in SIMD processing.
+class ALIGN16 FourQuaternions
+{
+public:
+	fltx4 x,y,z,w;
+
+	FourQuaternions(void)
+	{
+	}
+
+	FourQuaternions( const fltx4 &_x, 
+					 const fltx4 &_y, 
+					 const fltx4 &_z, 
+					 const fltx4 &_w )
+					 : x(_x), y(_y), z(_z), w(_w)
+	{}
+
+	// four rotations around the same axis. angles should be in radians.
+	FourQuaternions ( const fltx4 &axis, 
+		const float &angle0, const float &angle1, const float &angle2, const float &angle3)
+	{
+		FromAxisAndAngles( axis, angle0, angle1, angle2, angle3 );
+	}
+
+	FourQuaternions( FourQuaternions const &src )
+	{
+		x=src.x;
+		y=src.y;
+		z=src.z;
+		w=src.w;
+	}
+
+	FORCEINLINE void operator=( FourQuaternions const &src )
+	{
+		x=src.x;
+		y=src.y;
+		z=src.z;
+		w=src.w;
+	}
+
+	/// this = this * q;
+	FORCEINLINE FourQuaternions Mul( FourQuaternions const &q ) const;
+
+	/// negate the vector part
+	FORCEINLINE FourQuaternions Conjugate() const;
+
+	/// for a quaternion representing a rotation of angle theta, return
+	/// one of angle s*theta
+	/// scale is four floats -- one for each quat
+	FORCEINLINE FourQuaternions ScaleAngle( const fltx4 &scale ) const;
+
+	/// ret = this * ( s * q ) 
+	/// In other words, for a quaternion representing a rotation of angle theta, return
+	/// one of angle s*theta
+	/// s is four floats in a fltx4 -- one for each quaternion
+	FORCEINLINE FourQuaternions MulAc( const fltx4 &s, const FourQuaternions &q ) const;
+
+	/// ret = ( s * this ) * q
+	FORCEINLINE FourQuaternions ScaleMul( const fltx4 &s, const FourQuaternions &q ) const;
+
+	/// Slerp four quaternions at once, FROM me TO the specified out.
+	FORCEINLINE FourQuaternions Slerp( const FourQuaternions &to, const fltx4 &t );
+
+	FORCEINLINE FourQuaternions SlerpNoAlign( const FourQuaternions &originalto, const fltx4 &t );
+
+	/// given an axis and four angles, populate this quaternion with the equivalent rotations
+	/// (ie, make these four quaternions represent four different rotations around the same axis)
+	/// angles should be in RADIANS
+	FORCEINLINE FourQuaternions &FromAxisAndAngles( const fltx4 &axis, 
+		const float &angle0, const float &angle1,	const float &angle2, const float &angle3 );
+	FORCEINLINE FourQuaternions &FromAxisAndAngles( const fltx4 &axis, const fltx4 &angles );
+	// one convenience imp if you're doing this in degrees
+	FORCEINLINE FourQuaternions &FromAxisAndAnglesInDegrees( const fltx4 &axis, const fltx4 &angles )
+	{
+		return FromAxisAndAngles( axis, MulSIMD(angles, ReplicateX4( M_PI_F / 180.0f )));
+	}
+
+	// rotate (in place) a FourVectors by this quaternion. there's a corresponding RotateBy in FourVectors.
+	FORCEINLINE void RotateFourVectors( FourVectors * RESTRICT vecs ) const RESTRICT ;
+
+	/// LoadAndSwizzleAligned - load 4 QuaternionAligneds into a FourQuaternions, performing transpose op.
+	/// all 4 vectors must be 128 bit boundary
+	FORCEINLINE void LoadAndSwizzleAligned(const float *RESTRICT a, const float *RESTRICT b, const float *RESTRICT c, const float *RESTRICT d)
+	{
+#if defined( _X360 )
+		fltx4 tx = LoadAlignedSIMD(a);
+		fltx4 ty = LoadAlignedSIMD(b);
+		fltx4 tz = LoadAlignedSIMD(c);
+		fltx4 tw = LoadAlignedSIMD(d);
+		fltx4 r0 = __vmrghw(tx, tz);
+		fltx4 r1 = __vmrghw(ty, tw);
+		fltx4 r2 = __vmrglw(tx, tz);
+		fltx4 r3 = __vmrglw(ty, tw);
+
+		x = __vmrghw(r0, r1);
+		y = __vmrglw(r0, r1);
+		z = __vmrghw(r2, r3);
+		w = __vmrglw(r2, r3);
+#else
+		x		= LoadAlignedSIMD(a);
+		y		= LoadAlignedSIMD(b);
+		z		= LoadAlignedSIMD(c);
+		w		= LoadAlignedSIMD(d);
+		// now, matrix is:
+		// x y z w
+		// x y z w
+		// x y z w
+		// x y z w
+		TransposeSIMD(x, y, z, w);
+#endif
+	}
+
+	FORCEINLINE void LoadAndSwizzleAligned(const QuaternionAligned * RESTRICT a, 
+		const QuaternionAligned * RESTRICT b, 
+		const QuaternionAligned * RESTRICT c, 
+		const QuaternionAligned * RESTRICT d)
+	{
+		LoadAndSwizzleAligned(a->Base(), b->Base(), c->Base(), d->Base() );
+	}
+
+
+	/// LoadAndSwizzleAligned - load 4 consecutive QuaternionAligneds into a FourQuaternions, 
+	/// performing transpose op.
+	/// all 4 vectors must be 128 bit boundary
+	FORCEINLINE void LoadAndSwizzleAligned(const QuaternionAligned *qs)
+	{
+#if defined( _X360 )
+		fltx4 tx = LoadAlignedSIMD(qs++);
+		fltx4 ty = LoadAlignedSIMD(qs++);
+		fltx4 tz = LoadAlignedSIMD(qs++);
+		fltx4 tw = LoadAlignedSIMD(qs);
+		fltx4 r0 = __vmrghw(tx, tz);
+		fltx4 r1 = __vmrghw(ty, tw);
+		fltx4 r2 = __vmrglw(tx, tz);
+		fltx4 r3 = __vmrglw(ty, tw);
+
+		x = __vmrghw(r0, r1);
+		y = __vmrglw(r0, r1);
+		z = __vmrghw(r2, r3);
+		w = __vmrglw(r2, r3);
+#else
+		x		= LoadAlignedSIMD(qs++);
+		y		= LoadAlignedSIMD(qs++);
+		z		= LoadAlignedSIMD(qs++);
+		w		= LoadAlignedSIMD(qs++);
+		// now, matrix is:
+		// x y z w
+		// x y z w
+		// x y z w
+		// x y z w
+		TransposeSIMD(x, y, z, w);
+#endif
+	}
+
+	// Store the FourQuaternions out to four nonconsecutive ordinary quaternions in memory.
+	FORCEINLINE void SwizzleAndStoreAligned(QuaternionAligned *a, QuaternionAligned *b, QuaternionAligned *c, QuaternionAligned *d)
+	{
+#if defined( _X360 )
+		fltx4 r0 = __vmrghw(x, z);
+		fltx4 r1 = __vmrghw(y, w);
+		fltx4 r2 = __vmrglw(x, z);
+		fltx4 r3 = __vmrglw(y, w);
+
+		fltx4 rx = __vmrghw(r0, r1);
+		fltx4 ry = __vmrglw(r0, r1);
+		fltx4 rz = __vmrghw(r2, r3);
+		fltx4 rw = __vmrglw(r2, r3);
+
+		StoreAlignedSIMD(a, rx);
+		StoreAlignedSIMD(b, ry);
+		StoreAlignedSIMD(c, rz);
+		StoreAlignedSIMD(d, rw);
+#else
+		fltx4 dupes[4] = { x, y, z, w };
+		TransposeSIMD(dupes[0], dupes[1], dupes[2], dupes[3]);
+		StoreAlignedSIMD(a, dupes[0]);
+		StoreAlignedSIMD(b, dupes[1]);
+		StoreAlignedSIMD(c, dupes[2]);
+		StoreAlignedSIMD(d, dupes[3]);
+#endif
+	}
+
+	// Store the FourQuaternions out to four consecutive ordinary quaternions in memory.
+	FORCEINLINE void SwizzleAndStoreAligned(QuaternionAligned *qs)
+	{
+#if defined( _X360 )
+		fltx4 r0 = __vmrghw(x, z);
+		fltx4 r1 = __vmrghw(y, w);
+		fltx4 r2 = __vmrglw(x, z);
+		fltx4 r3 = __vmrglw(y, w);
+
+		fltx4 rx = __vmrghw(r0, r1);
+		fltx4 ry = __vmrglw(r0, r1);
+		fltx4 rz = __vmrghw(r2, r3);
+		fltx4 rw = __vmrglw(r2, r3);
+
+		StoreAlignedSIMD(qs, rx);
+		StoreAlignedSIMD(++qs, ry);
+		StoreAlignedSIMD(++qs, rz);
+		StoreAlignedSIMD(++qs, rw);
+#else
+		SwizzleAndStoreAligned(qs, qs+1, qs+2, qs+3);
+#endif
+	}
+
+	// Store the FourQuaternions out to four consecutive ordinary quaternions in memory.
+	// The mask specifies which of the quaternions are actually written out -- each	
+	// word in the fltx4 should be all binary ones or zeros. Ones means the corresponding
+	// quat will be written.
+	FORCEINLINE void SwizzleAndStoreAlignedMasked(QuaternionAligned * RESTRICT qs, const bi32x4 &controlMask)
+	{
+		fltx4 originals[4];
+		originals[0] = LoadAlignedSIMD(qs);
+		originals[1] = LoadAlignedSIMD(qs+1);
+		originals[2] = LoadAlignedSIMD(qs+2);
+		originals[3] = LoadAlignedSIMD(qs+3);
+
+		bi32x4 masks[4] = { SplatXSIMD(controlMask),
+			SplatYSIMD(controlMask),
+			SplatZSIMD(controlMask),
+			SplatWSIMD(controlMask)	};
+
+#if defined( _X360 )
+		fltx4 r0 = __vmrghw(x, z);
+		fltx4 r1 = __vmrghw(y, w);
+		fltx4 r2 = __vmrglw(x, z);
+		fltx4 r3 = __vmrglw(y, w);
+
+		fltx4 rx = __vmrghw(r0, r1);
+		fltx4 ry = __vmrglw(r0, r1);
+		fltx4 rz = __vmrghw(r2, r3);
+		fltx4 rw = __vmrglw(r2, r3);
+#else
+		fltx4 rx = x;
+		fltx4 ry = y;
+		fltx4 rz = z;
+		fltx4 rw = w;
+		TransposeSIMD( rx, ry, rz, rw );
+#endif
+
+		StoreAlignedSIMD( qs+0, MaskedAssign(masks[0], rx, originals[0]));
+		StoreAlignedSIMD( qs+1, MaskedAssign(masks[1], ry, originals[1]));
+		StoreAlignedSIMD( qs+2, MaskedAssign(masks[2], rz, originals[2]));
+		StoreAlignedSIMD( qs+3, MaskedAssign(masks[3], rw, originals[3]));
+	}
+};
+
+FORCEINLINE FourQuaternions FourQuaternions::Conjugate(  ) const
+{
+	return FourQuaternions( NegSIMD(x),  NegSIMD(y),  NegSIMD(z),  w );
+}
+
+
+
+
+FORCEINLINE const fltx4 Dot(const FourQuaternions &a, const FourQuaternions &b)
+{
+	return
+		MaddSIMD(a.x, b.x,
+			MaddSIMD(a.y, b.y,
+				MaddSIMD(a.z,b.z, MulSIMD(a.w,b.w))
+			)
+		);
+}
+
+
+FORCEINLINE const FourQuaternions Madd(const FourQuaternions &a, const fltx4 &scale, const FourQuaternions &c)
+{
+	FourQuaternions ret;
+	ret.x = MaddSIMD(a.x,scale,c.x);
+	ret.y = MaddSIMD(a.y,scale,c.y);
+	ret.z = MaddSIMD(a.z,scale,c.z);
+	ret.w = MaddSIMD(a.w,scale,c.w);
+	return ret;
+}
+
+FORCEINLINE const FourQuaternions Mul(const FourQuaternions &a, const fltx4 &scale)
+{
+	FourQuaternions ret;
+	ret.x = MulSIMD(a.x,scale);
+	ret.y = MulSIMD(a.y,scale);
+	ret.z = MulSIMD(a.z,scale);
+	ret.w = MulSIMD(a.w,scale);
+	return ret;
+}
+
+FORCEINLINE const FourQuaternions Add(const FourQuaternions &a,const FourQuaternions &b)
+{
+	FourQuaternions ret;
+	ret.x = AddSIMD(a.x,b.x);
+	ret.y = AddSIMD(a.y,b.y);
+	ret.z = AddSIMD(a.z,b.z);
+	ret.w = AddSIMD(a.w,b.w);
+	return ret;
+}
+
+FORCEINLINE const FourQuaternions Sub(const FourQuaternions &a,const FourQuaternions &b)
+{
+	FourQuaternions ret;
+	ret.x = SubSIMD(a.x,b.x);
+	ret.y = SubSIMD(a.y,b.y);
+	ret.z = SubSIMD(a.z,b.z);
+	ret.w = SubSIMD(a.w,b.w);
+	return ret;
+}
+
+FORCEINLINE const FourQuaternions Neg(const FourQuaternions &q)
+{
+	FourQuaternions ret;
+	ret.x = NegSIMD(q.x);
+	ret.y = NegSIMD(q.y);
+	ret.z = NegSIMD(q.z);
+	ret.w = NegSIMD(q.w);
+	return ret;
+}
+
+FORCEINLINE const FourQuaternions MaskedAssign(const bi32x4 &mask, const FourQuaternions &a, const FourQuaternions &b)
+{
+	FourQuaternions ret;
+	ret.x = MaskedAssign(mask,a.x,b.x);
+	ret.y = MaskedAssign(mask,a.y,b.y);
+	ret.z = MaskedAssign(mask,a.z,b.z);
+	ret.w = MaskedAssign(mask,a.w,b.w);
+	return ret;
+}
+
+#ifdef DIFFERENT_NATIVE_VECTOR_TYPES
+FORCEINLINE const FourQuaternions MaskedAssign(const fltx4 &mask, const FourQuaternions &a, const FourQuaternions &b)
+{
+	return MaskedAssign( ( bi32x4 )mask, a, b );
+}
+#endif
+
+
+FORCEINLINE FourQuaternions QuaternionAlign( const FourQuaternions &p, const FourQuaternions &q )
+{
+	// decide if one of the quaternions is backwards
+	bi32x4 cmp = CmpLtSIMD( Dot(p,q), Four_Zeros );
+	return MaskedAssign( cmp, Neg(q), q );
+}
+
+
+FORCEINLINE const FourQuaternions QuaternionNormalize( const FourQuaternions &q )
+{
+	fltx4 radius = Dot( q, q );
+	bi32x4 mask = CmpEqSIMD( radius, Four_Zeros ); // all ones iff radius = 0
+	fltx4 invRadius = ReciprocalSqrtSIMD( radius );
+	
+	FourQuaternions ret = MaskedAssign(mask, q, Mul(q, invRadius));
+	return ret;
+}
+
+
+
+FORCEINLINE FourQuaternions &FourQuaternions::FromAxisAndAngles( const fltx4 &axis, 
+											   const float &angle0, const float &angle1,	const float &angle2, const float &angle3 )
+{
+	ALIGN16 float anglesArr[4] = { angle0, angle1, angle2, angle3 };
+	return FromAxisAndAngles( axis, LoadAlignedSIMD( anglesArr ) );
+}
+
+FORCEINLINE FourQuaternions &FourQuaternions::FromAxisAndAngles( const fltx4 &axis, 
+																const fltx4 &angles )
+{
+	// compute the half theta 
+	fltx4 theta = MulSIMD( angles, Four_PointFives );
+	// compute the sine and cosine of each angle simultaneously
+	fltx4 vsines; fltx4 vcoses;
+	SinCosSIMD( vsines, vcoses, theta );
+	// now the sines and coses vectors contain the results for four angles.
+	// for each of the angles, splat them out and then swizzle together so
+	// as to get a < cos, sin, sin, sin > coefficient vector
+
+	x = MulSIMD( vsines, SplatXSIMD( axis ) ); // sin(t0) * x, sin(t1) * x, etc 
+	y = MulSIMD( vsines, SplatYSIMD( axis ) );
+	z = MulSIMD( vsines, SplatZSIMD( axis ) );
+	w = vcoses;
+
+
+	return *this;
+}
+
+
+
+/// this = this * q;
+FORCEINLINE FourQuaternions FourQuaternions::Mul( FourQuaternions const &q ) const
+{
+	// W = w1w2 - x1x2 - y1y2 - z1z2
+	FourQuaternions ret;
+	fltx4 signMask = ReplicateIX4( (int)0x80000000 );
+	// as we do the multiplication, also do a dot product, so we know whether
+	// one of the quats is backwards and if we therefore have to negate at the end
+	fltx4 dotProduct = MulSIMD( w, q.w );
+
+	ret.w = MulSIMD( w, q.w ); // W = w1w2
+	ret.x = MulSIMD( w, q.x ); // X = w1x2
+	ret.y = MulSIMD( w, q.y ); // Y = w1y2
+	ret.z = MulSIMD( w, q.z ); // Z = w1z2
+
+	dotProduct = MaddSIMD( x, q.x, dotProduct );
+	ret.w = MsubSIMD( x, q.x, ret.w ); // W = w1w2 - x1x2
+	ret.x = MaddSIMD( x, q.w, ret.x ); // X = w1x2 + x1w2
+	ret.y = MsubSIMD( x, q.z, ret.y ); // Y = w1y2 - x1z2
+	ret.z = MaddSIMD( x, q.y, ret.z ); // Z = w1z2 + x1y2
+
+	dotProduct = MaddSIMD( y, q.y, dotProduct );
+	ret.w = MsubSIMD( y, q.y, ret.w ); // W = w1w2 - x1x2 - y1y2
+	ret.x = MaddSIMD( y, q.z, ret.x ); // X = w1x2 + x1w2 + y1z2
+	ret.y = MaddSIMD( y, q.w, ret.y ); // Y = w1y2 - x1z2 + y1w2
+	ret.z = MsubSIMD( y, q.x, ret.z ); // Z = w1z2 + x1y2 - y1x2
+
+	dotProduct = MaddSIMD( z, q.z, dotProduct );
+	ret.w = MsubSIMD( z, q.z, ret.w ); // W = w1w2 - x1x2 - y1y2 - z1z2
+	ret.x = MaddSIMD( z, q.y, ret.x ); // X = w1x2 + x1w2 + y1z2 - z1y2
+	ret.y = MaddSIMD( z, q.x, ret.y ); // Y = w1y2 - x1z2 + y1w2 + z1x2
+	ret.z = MaddSIMD( z, q.w, ret.z ); // Z = w1z2 + x1y2 - y1x2 + z1w2
+
+	fltx4 Zero = Four_Zeros;
+	bi32x4 control = CmpLtSIMD( dotProduct, Four_Zeros );
+	signMask = MaskedAssign(control, signMask, Zero); // negate quats where q1.q2 < 0
+	ret.w = XorSIMD( signMask, ret.w );
+	ret.x = XorSIMD( signMask, ret.x );
+	ret.y = XorSIMD( signMask, ret.y );
+	ret.z = XorSIMD( signMask, ret.z );
+
+	return ret;
+}
+
+
+FORCEINLINE void FourQuaternions::RotateFourVectors( FourVectors * RESTRICT vecs ) const RESTRICT
+{
+	fltx4 tmpX, tmpY, tmpZ, tmpW;
+	fltx4 outX, outY, outZ;
+
+	tmpX = SubSIMD( MaddSIMD( w, vecs->x , MulSIMD( y, vecs->z ) ), 
+					MulSIMD( z, vecs->y ) );
+
+	tmpY = SubSIMD( MaddSIMD( w, vecs->y, MulSIMD( z, vecs->x ) ), 
+					MulSIMD( x, vecs->z ) );
+
+	tmpZ = SubSIMD( MaddSIMD( w, vecs->z, MulSIMD( x, vecs->y ) ),
+					MulSIMD( y, vecs->x ) );
+
+	tmpW = AddSIMD( MaddSIMD( x, vecs->x, MulSIMD( y, vecs->y ) ),
+				    MulSIMD( z, vecs->z ) );
+
+
+	outX = AddSIMD( SubSIMD( MaddSIMD( tmpW, x, MulSIMD( tmpX, w ) ), 
+							 MulSIMD( tmpY, z ) ),
+					MulSIMD( tmpZ, y ) );
+
+	outY = AddSIMD( SubSIMD( MaddSIMD( tmpW, y, MulSIMD( tmpY, w ) ), 
+							 MulSIMD( tmpZ, x ) ), 
+					MulSIMD( tmpX, z ) );
+
+	outZ = AddSIMD( SubSIMD( MaddSIMD( tmpW, z, MulSIMD( tmpZ, w ) ), 
+							 MulSIMD( tmpX, y ) ), 
+					MulSIMD( tmpY, x ) );
+
+	// although apparently redundant, assigning the results to intermediate local variables
+	// seems to improve code scheduling slightly in SN.
+	vecs->x = outX;
+	vecs->y = outY;
+	vecs->z = outZ;
+}
+
+
+FORCEINLINE FourQuaternions FourQuaternions::ScaleAngle( const fltx4 &scale ) const
+{
+	FourQuaternions ret;
+	const fltx4 OneMinusEpsilon = ReplicateX4( 1.0f - 0.000001f );
+	const fltx4 Zero = Four_Zeros;
+	fltx4 signMask = ReplicateIX4( (int)0x80000000 );
+	// work out if there are any tiny scales or angles, which are unstable
+	bi32x4 tinyAngles = CmpGtSIMD(w,OneMinusEpsilon);
+	bi32x4 negativeRotations = CmpLtSIMD(w, Zero); // if any w's are <0, we will need to negate later down
+
+	// figure out the theta
+	fltx4 angles = ArcCosSIMD( w );
+
+	// test also if w > -1
+	fltx4 negativeWs = XorSIMD(signMask, w);
+	tinyAngles = OrSIMD( CmpGtSIMD(negativeWs, OneMinusEpsilon ), tinyAngles );
+
+	// meanwhile start working on computing the dot product of the
+	// vector component, and trust in the scheduler to interleave them
+	fltx4 vLenSq = MulSIMD( x, x );
+	vLenSq = MaddSIMD( y, y, vLenSq );
+	vLenSq = MaddSIMD( z, z, vLenSq );
+
+	// scale the angles
+	angles = MulSIMD( angles, scale );
+
+	// clear out the sign mask where w>=0
+	signMask = MaskedAssign( negativeRotations, signMask, Zero);
+
+	// work out the new w component and vector length
+	fltx4 vLenRecip = ReciprocalSqrtSIMD(vLenSq); // interleave with Cos to hide latencies
+	fltx4 sine;
+	SinCosSIMD( sine, ret.w, angles );
+	ret.x = MulSIMD( x, vLenRecip ); // renormalize so the vector length + w = 1
+	ret.y = MulSIMD( y, vLenRecip ); // renormalize so the vector length + w = 1
+	ret.z = MulSIMD( z, vLenRecip ); // renormalize so the vector length + w = 1
+	ret.x = MulSIMD( ret.x, sine );
+	ret.y = MulSIMD( ret.y, sine );
+	ret.z = MulSIMD( ret.z, sine );
+
+	// negate where necessary
+	ret.x = XorSIMD(ret.x, signMask);
+	ret.y = XorSIMD(ret.y, signMask);
+	ret.z = XorSIMD(ret.z, signMask);
+	ret.w = XorSIMD(ret.w, signMask);
+
+	// finally, toss results from where cos(theta) is close to 1 -- these are non rotations.
+	ret.x = MaskedAssign(tinyAngles, x, ret.x);
+	ret.y = MaskedAssign(tinyAngles, y, ret.y);
+	ret.z = MaskedAssign(tinyAngles, z, ret.z);
+	ret.w = MaskedAssign(tinyAngles, w, ret.w);
+
+	return ret;
+}
+
+FORCEINLINE FourQuaternions FourQuaternions::MulAc( const fltx4 &s, const FourQuaternions &q ) const
+{
+	return Mul(q.ScaleAngle(s));
+}
+
+
+FORCEINLINE FourQuaternions FourQuaternions::ScaleMul( const fltx4 &s, const FourQuaternions &q ) const
+{
+	return ScaleAngle(s).Mul(q);
+}
+
+
+FORCEINLINE FourQuaternions FourQuaternions::Slerp( const FourQuaternions &originalto, const fltx4 &t )
+{
+	FourQuaternions ret;
+	const fltx4 OneMinusEpsilon = ReplicateX4( 1.0f - 0.000001f );
+
+	fltx4 cosineOmega;
+	const FourQuaternions &to = originalto;
+	cosineOmega = MulSIMD(x, to.x);
+	cosineOmega = MaddSIMD(y, to.y, cosineOmega);
+	cosineOmega = MaddSIMD(z, to.z, cosineOmega);
+	cosineOmega = MaddSIMD(w, to.w, cosineOmega);
+	
+	fltx4 Zero = Four_Zeros;
+	bi32x4 cosOmegaLessThanZero = CmpLtSIMD(cosineOmega, Zero);
+	fltx4 signMask = ReplicateIX4( (int)0x80000000 );
+	fltx4 sinOmega = Four_Ones;
+
+	// negate cosineOmega where necessary
+	cosineOmega = MaskedAssign( cosOmegaLessThanZero, XorSIMD(cosineOmega, signMask), cosineOmega );
+	fltx4 oneMinusT = SubSIMD(Four_Ones,t);
+	bi32x4 bCosOmegaLessThanOne = CmpLtSIMD(cosineOmega, OneMinusEpsilon); // we'll use this to mask out null slerps
+
+	// figure out the sin component of the diff quaternion.
+	// since sin^2(t) + cos^2(t) = 1...
+	sinOmega = MsubSIMD( cosineOmega, cosineOmega, sinOmega ); // = 1 - cos^2(t) = sin^2(t)
+	fltx4 invSinOmega = ReciprocalSqrtSIMD( sinOmega );  // 1/sin(t)
+	sinOmega = MulSIMD( sinOmega, invSinOmega ); // = sin^2(t) / sin(t) = sin(t)
+
+	// use the arctangent technique to work out omega from  tan^-1(sin/cos)
+	fltx4 omega = ArcTan2SIMD(sinOmega, cosineOmega);
+
+	// alpha = sin(omega * (1-T))/sin(omega)
+	// beta  = sin(omega * T)/sin(omega)
+	fltx4 alpha = MulSIMD(omega, oneMinusT);  // w(1-T)
+	fltx4 beta  = MulSIMD(omega, t);		  // w(T)
+	signMask = MaskedAssign(cosOmegaLessThanZero, signMask, Zero);
+
+	alpha = SinSIMD(alpha);  // sin(w(1-T))
+	beta  = SinSIMD(beta);   // sin(wT)
+	
+	alpha = MulSIMD(alpha, invSinOmega);
+	beta  = MulSIMD(beta, invSinOmega);
+
+	// depending on whether the dot product was less than zero, negate beta, or not
+	beta  = XorSIMD(beta, signMask);
+
+	// mask out singularities (where omega = 1)
+	alpha = MaskedAssign( bCosOmegaLessThanOne, alpha, oneMinusT );
+	beta  = MaskedAssign( bCosOmegaLessThanOne, beta , t );
+
+ 	ret.x = MulSIMD(x, alpha);
+	ret.y = MulSIMD(y, alpha);
+	ret.z = MulSIMD(z, alpha);
+	ret.w = MulSIMD(w, alpha);
+
+	ret.x = MaddSIMD(to.x, beta, ret.x);
+	ret.y = MaddSIMD(to.y, beta, ret.y);
+	ret.z = MaddSIMD(to.z, beta, ret.z);
+	ret.w = MaddSIMD(to.w, beta, ret.w);
+
+	return ret;
+}
+
+
+
+FORCEINLINE FourQuaternions FourQuaternions::SlerpNoAlign( const FourQuaternions &originalto, const fltx4 &t )
+{
+	FourQuaternions ret;
+	const fltx4 OneMinusEpsilon = ReplicateX4( 1.0f - 0.000001f );
+
+	fltx4 cosineOmega;
+
+	const FourQuaternions &to = originalto;
+	cosineOmega = MulSIMD(x, to.x);
+	cosineOmega = MaddSIMD(y, to.y, cosineOmega);
+	cosineOmega = MaddSIMD(z, to.z, cosineOmega);
+	cosineOmega = MaddSIMD(w, to.w, cosineOmega);
+
+	fltx4 sinOmega = Four_Ones;
+
+	fltx4 oneMinusT = SubSIMD(Four_Ones,t);
+	bi32x4 bCosOmegaLessThanOne = CmpLtSIMD(cosineOmega, OneMinusEpsilon); // we'll use this to mask out null slerps
+
+	// figure out the sin component of the diff quaternion.
+	// since sin^2(t) + cos^2(t) = 1...
+	sinOmega = MsubSIMD( cosineOmega, cosineOmega, sinOmega ); // = 1 - cos^2(t) = sin^2(t)
+	fltx4 invSinOmega = ReciprocalSqrtSIMD( sinOmega );  // 1/sin(t)
+	sinOmega = MulSIMD( sinOmega, invSinOmega ); // = sin^2(t) / sin(t) = sin(t)
+
+	// use the arctangent technique to work out omega from  tan^-1(sin/cos)
+	fltx4 omega = ArcTan2SIMD(sinOmega, cosineOmega);
+
+	// alpha = sin(omega * (1-T))/sin(omega)
+	// beta  = sin(omega * T)/sin(omega)
+	fltx4 alpha = MulSIMD(omega, oneMinusT);  // w(1-T)
+	fltx4 beta  = MulSIMD(omega, t);		  // w(T)
+	alpha = SinSIMD(alpha);  // sin(w(1-T))
+	beta  = SinSIMD(beta);   // sin(wT)
+	alpha = MulSIMD(alpha, invSinOmega);
+	beta  = MulSIMD(beta, invSinOmega);
+
+	// mask out singularities (where omega = 1)
+	alpha = MaskedAssign( bCosOmegaLessThanOne, alpha, oneMinusT );
+	beta  = MaskedAssign( bCosOmegaLessThanOne, beta , t );
+
+	ret.x = MulSIMD(x, alpha);
+	ret.y = MulSIMD(y, alpha);
+	ret.z = MulSIMD(z, alpha);
+	ret.w = MulSIMD(w, alpha);
+
+	ret.x = MaddSIMD(to.x, beta, ret.x);
+	ret.y = MaddSIMD(to.y, beta, ret.y);
+	ret.z = MaddSIMD(to.z, beta, ret.z);
+	ret.w = MaddSIMD(to.w, beta, ret.w);
+
+	return ret;
+}
 
 #endif // SSEQUATMATH_H
 

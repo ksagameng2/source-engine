@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Implements the zombie, a horrific once-human headcrab victim.
 //
@@ -360,7 +360,9 @@ bool CNPC_BaseZombie::FindNearestPhysicsObject( int iMaxMass )
 			continue;
 
 		vcollide_t *pCollide = modelinfo->GetVCollide( pList[i]->GetModelIndex() );
-		
+		if ( pCollide == NULL )
+			continue;
+
 		Vector objMins, objMaxs;
 		physcollision->CollideGetAABB( &objMins, &objMaxs, pCollide->solids[0], pList[i]->GetAbsOrigin(), pList[i]->GetAbsAngles() );
 
@@ -534,7 +536,7 @@ int CNPC_BaseZombie::MeleeAttack1Conditions ( float flDot, float flDist )
 		// Translate a hit vehicle into its passenger if found
 		if ( GetEnemy() != NULL )
 		{
-#if defined(HL2_DLL) && !defined(HL2MP)
+#if defined(HL2_DLL)
 			// If the player is holding an object, knock it down.
 			if( GetEnemy()->IsPlayer() )
 			{
@@ -579,7 +581,7 @@ int CNPC_BaseZombie::MeleeAttack1Conditions ( float flDot, float flDist )
 
 	trace_t	tr;
 	CTraceFilterNav traceFilter( this, false, this, COLLISION_GROUP_NONE );
-	AI_TraceHull( WorldSpaceCenter(), WorldSpaceCenter() + forward * GetClawAttackRange(), vecMins, vecMaxs, MASK_NPCSOLID, &traceFilter, &tr );
+	AI_TraceHull( WorldSpaceCenter(), WorldSpaceCenter() + forward * GetClawAttackRange(), vecMins, vecMaxs, GetAITraceMask(), &traceFilter, &tr );
 
 	if( tr.fraction == 1.0 || !tr.m_pEnt )
 	{
@@ -684,7 +686,7 @@ float CNPC_BaseZombie::GetHitgroupDamageMultiplier( int iHitGroup, const CTakeDa
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-void CNPC_BaseZombie::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr, CDmgAccumulator *pAccumulator )
+void CNPC_BaseZombie::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr )
 {
 	CTakeDamageInfo infoCopy = info;
 
@@ -702,7 +704,7 @@ void CNPC_BaseZombie::TraceAttack( const CTakeDamageInfo &info, const Vector &ve
 		infoCopy.ScaleDamage( 0.625 );
 	}
 
-	BaseClass::TraceAttack( infoCopy, vecDir, ptr, pAccumulator );
+	BaseClass::TraceAttack( infoCopy, vecDir, ptr );
 }
 
 
@@ -949,12 +951,10 @@ int CNPC_BaseZombie::OnTakeDamage_Alive( const CTakeDamageInfo &inputInfo )
 //-----------------------------------------------------------------------------
 void CNPC_BaseZombie::MakeAISpookySound( float volume, float duration )
 {
-#ifdef HL2_EPISODIC
 	if ( HL2GameRules()->IsAlyxInDarknessMode() )
 	{
 		CSoundEnt::InsertSound( SOUND_COMBAT, EyePosition(), volume, duration, this, SOUNDENT_CHANNEL_SPOOKY_NOISE );
 	}
-#endif // HL2_EPISODIC
 }
 
 //-----------------------------------------------------------------------------
@@ -1071,7 +1071,7 @@ void CNPC_BaseZombie::DieChopped( const CTakeDamageInfo &info )
 
 	Vector forceVector( vec3_origin );
 
-	forceVector += CalcDamageForceVector( info );
+	forceVector += CalcDeathForceVector( info );
 
 	if( !m_fIsHeadless && !bSquashed )
 	{
@@ -1191,7 +1191,7 @@ bool CNPC_BaseZombie::ShouldIgnite( const CTakeDamageInfo &info )
 		m_flBurnDamage += info.GetDamage();
 		m_flBurnDamageResetTime = gpGlobals->curtime + 5;
 
-		if ( m_flBurnDamage >= m_iMaxHealth * 0.1 )
+		if ( m_flBurnDamage >= m_iMaxHealth * 0.1f )
 		{
 			return true;
 		}
@@ -1250,8 +1250,10 @@ void CNPC_BaseZombie::Ignite( float flFlameLifetime, bool bNPCOnly, float flSize
 //---------------------------------------------------------
 void CNPC_BaseZombie::CopyRenderColorTo( CBaseEntity *pOther )
 {
-	color32 color = GetRenderColor();
-	pOther->SetRenderColor( color.r, color.g, color.b, color.a );
+	color24 color = GetRenderColor();
+	byte a = GetRenderAlpha();
+	pOther->SetRenderColor( color.r, color.g, color.b );
+	pOther->SetRenderAlpha( a );
 }
 
 //-----------------------------------------------------------------------------
@@ -1438,7 +1440,9 @@ void CNPC_BaseZombie::PoundSound()
 //-----------------------------------------------------------------------------
 void CNPC_BaseZombie::HandleAnimEvent( animevent_t *pEvent )
 {
-	if ( pEvent->event == AE_NPC_ATTACK_BROADCAST )
+	int nEvent = pEvent->Event();
+
+	if ( nEvent == AE_NPC_ATTACK_BROADCAST )
 	{
 		if( GetEnemy() && GetEnemy()->IsNPC() )
 		{
@@ -1453,33 +1457,33 @@ void CNPC_BaseZombie::HandleAnimEvent( animevent_t *pEvent )
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_POUND )
+	if ( nEvent == AE_ZOMBIE_POUND )
 	{
 		PoundSound();
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_ALERTSOUND )
+	if ( nEvent == AE_ZOMBIE_ALERTSOUND )
 	{
 		AlertSound();
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_STEP_LEFT )
+	if ( nEvent == AE_ZOMBIE_STEP_LEFT )
 	{
 		MakeAIFootstepSound( 180.0f );
 		FootstepSound( false );
 		return;
 	}
 	
-	if ( pEvent->event == AE_ZOMBIE_STEP_RIGHT )
+	if ( nEvent == AE_ZOMBIE_STEP_RIGHT )
 	{
 		MakeAIFootstepSound( 180.0f );
 		FootstepSound( true );
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_GET_UP )
+	if ( nEvent == AE_ZOMBIE_GET_UP )
 	{
 		MakeAIFootstepSound( 180.0f, 3.0f );
 		if( !IsOnFire() )
@@ -1491,14 +1495,14 @@ void CNPC_BaseZombie::HandleAnimEvent( animevent_t *pEvent )
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_SCUFF_LEFT )
+	if ( nEvent == AE_ZOMBIE_SCUFF_LEFT )
 	{
 		MakeAIFootstepSound( 180.0f );
 		FootscuffSound( false );
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_SCUFF_RIGHT )
+	if ( nEvent == AE_ZOMBIE_SCUFF_RIGHT )
 	{
 		MakeAIFootstepSound( 180.0f );
 		FootscuffSound( true );
@@ -1506,20 +1510,20 @@ void CNPC_BaseZombie::HandleAnimEvent( animevent_t *pEvent )
 	}
 
 	// all swat animations are handled as a single case.
-	if ( pEvent->event == AE_ZOMBIE_STARTSWAT )
+	if ( nEvent == AE_ZOMBIE_STARTSWAT )
 	{
 		MakeAIFootstepSound( 180.0f );
 		AttackSound();
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_ATTACK_SCREAM )
+	if ( nEvent == AE_ZOMBIE_ATTACK_SCREAM )
 	{
 		AttackSound();
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_SWATITEM )
+	if ( nEvent == AE_ZOMBIE_SWATITEM )
 	{
 		CBaseEntity *pEnemy = GetEnemy();
 		if ( pEnemy )
@@ -1571,7 +1575,7 @@ void CNPC_BaseZombie::HandleAnimEvent( animevent_t *pEvent )
 		}
 	}
 	
-	if ( pEvent->event == AE_ZOMBIE_ATTACK_RIGHT )
+	if ( nEvent == AE_ZOMBIE_ATTACK_RIGHT )
 	{
 		Vector right, forward;
 		AngleVectors( GetLocalAngles(), &forward, &right, NULL );
@@ -1579,13 +1583,11 @@ void CNPC_BaseZombie::HandleAnimEvent( animevent_t *pEvent )
 		right = right * 100;
 		forward = forward * 200;
 
-		QAngle qa( -15, -20, -10 );
-		Vector vec = right + forward;
-		ClawAttack( GetClawAttackRange(), sk_zombie_dmg_one_slash.GetFloat(), qa, vec, ZOMBIE_BLOOD_RIGHT_HAND );
+		ClawAttack( GetClawAttackRange(), sk_zombie_dmg_one_slash.GetFloat(), QAngle( -15, -20, -10 ), right + forward, ZOMBIE_BLOOD_RIGHT_HAND );
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_ATTACK_LEFT )
+	if ( nEvent == AE_ZOMBIE_ATTACK_LEFT )
 	{
 		Vector right, forward;
 		AngleVectors( GetLocalAngles(), &forward, &right, NULL );
@@ -1593,13 +1595,11 @@ void CNPC_BaseZombie::HandleAnimEvent( animevent_t *pEvent )
 		right = right * -100;
 		forward = forward * 200;
 
-		QAngle qa( -15, 20, -10 );
-		Vector vec = right + forward;
-		ClawAttack( GetClawAttackRange(), sk_zombie_dmg_one_slash.GetFloat(), qa, vec, ZOMBIE_BLOOD_LEFT_HAND );
+		ClawAttack( GetClawAttackRange(), sk_zombie_dmg_one_slash.GetFloat(), QAngle( -15, 20, -10 ), right + forward, ZOMBIE_BLOOD_LEFT_HAND );
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_ATTACK_BOTH )
+	if ( nEvent == AE_ZOMBIE_ATTACK_BOTH )
 	{
 		Vector forward;
 		QAngle qaPunch( 45, random->RandomInt(-5,5), random->RandomInt(-5,5) );
@@ -1609,7 +1609,7 @@ void CNPC_BaseZombie::HandleAnimEvent( animevent_t *pEvent )
 		return;
 	}
 
-	if ( pEvent->event == AE_ZOMBIE_POPHEADCRAB )
+	if ( nEvent == AE_ZOMBIE_POPHEADCRAB )
 	{
 		if ( GetInteractionPartner() == NULL )
 			return;
@@ -1679,11 +1679,6 @@ void CNPC_BaseZombie::Spawn( void )
 	SetSolid( SOLID_BBOX );
 	SetMoveType( MOVETYPE_STEP );
 
-#ifdef _XBOX
-	// Always fade the corpse
-	AddSpawnFlags( SF_NPC_FADE_CORPSE );
-#endif // _XBOX
-
 	m_NPCState			= NPC_STATE_NONE;
 
 	CapabilitiesAdd( bits_CAP_MOVE_GROUND | bits_CAP_INNATE_MELEE_ATTACK1 );
@@ -1723,6 +1718,8 @@ void CNPC_BaseZombie::Precache( void )
 	PrecacheModel( GetTorsoModel() );
 
 	PrecacheParticleSystem( "blood_impact_zombie_01" );
+
+	UTIL_BloodSprayPrecache();
 
 	BaseClass::Precache();
 }
@@ -1911,7 +1908,7 @@ int CNPC_BaseZombie::SelectSchedule ( void )
 
 #ifdef DEBUG_ZOMBIES
 			DevMsg("Wandering\n");
-#endif
+#endif+
 
 			// Just lost track of our enemy. 
 			// Wander around a bit so we don't look like a dingus.
@@ -2027,7 +2024,7 @@ void CNPC_BaseZombie::GatherConditions( void )
 		// between him and the object he's heading for already. 
 		if( gpGlobals->curtime >= m_flNextSwatScan && (m_hPhysicsEnt == NULL) )
 		{
-			FindNearestPhysicsObject( ZOMBIE_MAX_PHYSOBJ_MASS );
+			FindNearestPhysicsObject( ZOMBIE_MAX_PHYSOBJ_MASS * GetModelScale() );
 			m_flNextSwatScan = gpGlobals->curtime + 2.0;
 		}
 	}
@@ -2354,7 +2351,7 @@ bool CNPC_BaseZombie::HeadcrabFits( CBaseAnimating *pCrab )
 					vecSpawnLoc - Vector( 0, 0, 1 ), 
 					NAI_Hull::Mins(HULL_TINY) * CRAB_HULL_EXPAND,
 					NAI_Hull::Maxs(HULL_TINY) * CRAB_HULL_EXPAND,
-					MASK_NPCSOLID,
+					GetAITraceMask(),
 					&traceFilter,
 					&tr );
 

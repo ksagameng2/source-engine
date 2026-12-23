@@ -12,6 +12,7 @@
 #endif
 #include "cbase.h"
 #include "hud.h"
+#include "hud.h"
 #include "cdll_int.h"
 #include "kbutton.h"
 #include "basehandle.h"
@@ -58,7 +59,7 @@ void CInput::TouchScale( float &dx, float &dy )
 	dx *= touch_yaw.GetFloat();
 	dy *= touch_pitch.GetFloat();
 
-	float sensitivity = touch_sensitivity.GetFloat() * gHUD.GetFOVSensitivityAdjust() * ( touch_reverse.GetBool() ? -1.f : 1.f );
+	float sensitivity = touch_sensitivity.GetFloat() * GetHud().GetFOVSensitivityAdjust() * ( touch_reverse.GetBool() ? -1.f : 1.f );
 
 	if( touch_enable_accel.GetBool() )
 	{
@@ -103,10 +104,13 @@ void CInput::TouchMove( CUserCmd *cmd )
 	TouchScale( dx, dy );
 
 	// Let the client mode at the mouse input before it's used
-	g_pClientMode->OverrideMouseInput( &dx, &dy );
+	GetClientMode()->OverrideMouseInput( &dx, &dy );
 
 	// Add mouse X/Y movement to cmd
 	ApplyTouch( viewangles, cmd, dx, dy );
+
+	// Clamp pitch to [-cl_pitchup, cl_pitchdown] so looking past straight down/up can't flip yaw.
+	ClampAngles( viewangles );
 
 	// Store out the new viewangles.
 	engine->SetViewAngles( viewangles );

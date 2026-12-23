@@ -43,6 +43,7 @@ public:
 
 	// Finds the localized text for tokenName
 	virtual wchar_t *Find(char const *tokenName) = 0;
+	const wchar_t *FindSafe( const char *tokenName ) { const wchar_t *p = Find( tokenName ); return p ? p : L""; }
 
 	// finds the index of a token by token name, INVALID_STRING_INDEX if not found
 	virtual StringIndex_t FindIndex(const char *tokenName) = 0;

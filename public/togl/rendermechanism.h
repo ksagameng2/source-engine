@@ -25,6 +25,8 @@
 
 #ifdef TOGLES
 #include "togles/rendermechanism.h"
+#elif TOMT
+#include "tomt/rendermechanism.h"
 #else
 
 #ifndef RENDERMECHANISM_H

@@ -220,3 +220,12 @@ bool VPanel::IsMouseInputEnabled()
 void VPanel::SetSiblingPin(VPanel *newSibling, byte iMyCornerToPin, byte iSiblingCornerToPinTo )
 {
 }
+
+void VPanel::SetMessageContextId( int nContextId )
+{
+}
+
+int VPanel::GetMessageContextId()
+{
+	return -1;
+}

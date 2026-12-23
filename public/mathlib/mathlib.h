@@ -8,11 +8,13 @@
 #define MATH_LIB_H
 
 #include <math.h>
+#include "mathlib/vplane.h"
 #include "minmax.h"
 #include "tier0/basetypes.h"
 #include "tier0/commonmacros.h"
 #include "mathlib/vector.h"
 #include "mathlib/vector2d.h"
+#include "mathlib/fltx4.h"
 #include "tier0/dbg.h"
 
 #include "mathlib/math_pfns.h"
@@ -181,7 +183,18 @@ public:
 	}
 
 	inline const cplane_t *GetPlane( int i ) const { return &m_Plane[i]; }
+	inline void GetPlane( int i, Vector *pNormal, float *pDist ) const { *pNormal = m_Plane[i].normal; *pDist = m_Plane[i].dist; }
+	inline void SetPlanes( const VPlane *pPlanes )
+	{
+		for ( int i = 0; i < FRUSTUM_NUMPLANES; ++i )
+		{
+			SetPlane( i, 5, pPlanes[i].m_Normal, pPlanes[i].m_Dist );
+		}
+	}
 	inline const Vector &GetAbsNormal( int i ) const { return m_AbsNormal[i]; }
+	// returns false if the box is within the frustum, true if it is outside
+	bool CullBox( const Vector &mins, const Vector &maxs ) const;
+	bool CullBoxCenterExtents( const Vector &center, const Vector &extents ) const;
 
 private:
 	cplane_t	m_Plane[FRUSTUM_NUMPLANES];
@@ -234,11 +247,21 @@ struct matrix3x4_t
 		Init( xAxis, yAxis, zAxis, vecOrigin );
 	}
 
+	inline void SetOrigin( Vector const & p )
+	{
+		m_flMatVal[0][3] = p.x;
+		m_flMatVal[1][3] = p.y;
+		m_flMatVal[2][3] = p.z;
+	}
+
 	inline void Invalidate( void )
 	{
-		for( int i=0; i < 12; i++ )
+		for (int i = 0; i < 3; i++)
 		{
-			((float*)m_flMatVal)[i] = VEC_T_NAN;
+			for (int j = 0; j < 4; j++)
+			{
+				m_flMatVal[i][j] = VEC_T_NAN;
+			}
 		}
 	}
 
@@ -250,6 +273,14 @@ struct matrix3x4_t
 	float m_flMatVal[3][4];
 };
 
+class ALIGN16 matrix3x4a_t : public matrix3x4_t
+{
+public:
+	/*
+	matrix3x4a_t() { if (((size_t)Base()) % 16 != 0) { Error( "matrix3x4a_t missaligned" ); } }
+	*/
+	matrix3x4a_t& operator=( const matrix3x4_t& src ) { memcpy( Base(), src.Base(), sizeof( float ) * 3 * 4 ); return *this; };
+} ALIGN16_POST;
 
 #ifndef M_PI
 	#define M_PI		3.14159265358979323846	// matches value in gcc v2 math.h
@@ -271,6 +302,15 @@ struct matrix3x4_t
 #define	SIDE_BACK	1
 #define	SIDE_ON		2
 #define SIDE_CROSS  -2      // necessary for polylib.c
+
+// Use different side values (1, 2, 4) instead of (0, 1, 2) so we can '|' and '&' them, and quickly determine overall clipping
+// without having to maintain counters and read / write memory.
+enum Sides
+{
+	OR_SIDE_FRONT	=	1,
+	OR_SIDE_BACK	=	2,
+	OR_SIDE_ON		=	4,
+};
 
 #define ON_VIS_EPSILON  0.01    // necessary for vvis (flow.c) -- again look into moving later!
 #define	EQUAL_EPSILON	0.001   // necessary for vbsp (faces.c) -- should look into moving it there?
@@ -552,6 +592,8 @@ void MatrixScaleByZero ( matrix3x4_t &out );
 //void DecomposeRotation( const matrix3x4_t &mat, float *out );
 void ConcatRotations (const matrix3x4_t &in1, const matrix3x4_t &in2, matrix3x4_t &out);
 void ConcatTransforms (const matrix3x4_t &in1, const matrix3x4_t &in2, matrix3x4_t &out);
+// faster version assumes m0, m1, out are 16-byte aligned addresses
+void ConcatTransforms_Aligned( const matrix3x4_t &m0, const matrix3x4_t &m1, matrix3x4_t &out );
 
 // For identical interface w/ VMatrix
 inline void MatrixMultiply ( const matrix3x4_t &in1, const matrix3x4_t &in2, matrix3x4_t &out )
@@ -966,6 +1008,8 @@ void AddPointToBounds (const Vector& v, Vector& mins, Vector& maxs);
 //
 // COLORSPACE/GAMMA CONVERSION STUFF
 //
+bool IsPointInBounds( const Vector &vPoint, const Vector &vMin, const Vector &vMax );
+
 void BuildGammaTable( float gamma, float texGamma, float brightness, int overbright );
 
 // convert texture to linear 0..1 value
@@ -1791,6 +1835,8 @@ void RotationDelta( const QAngle &srcAngles, const QAngle &destAngles, QAngle *o
 void ComputeTrianglePlane( const Vector& v1, const Vector& v2, const Vector& v3, Vector& normal, float& intercept );
 int PolyFromPlane( Vector *outVerts, const Vector& normal, float dist, float fHalfScale = 9000.0f );
 int ClipPolyToPlane( Vector *inVerts, int vertCount, Vector *outVerts, const Vector& normal, float dist, float fOnPlaneEpsilon = 0.1f );
+void PolyFromPlane_SIMD( fltx4 *pOutVerts, const fltx4 & plane, float fHalfScale = 9000.0f );
+int ClipPolyToPlane_SIMD( fltx4 *pInVerts, int vertCount, fltx4 *pOutVerts, const fltx4& plane, float fOnPlaneEpsilon = 0.1f );
 int ClipPolyToPlane_Precise( double *inVerts, int vertCount, double *outVerts, const double *normal, double dist, double fOnPlaneEpsilon = 0.1 );
 
 //-----------------------------------------------------------------------------
@@ -2170,5 +2216,13 @@ inline bool AlmostEqual( const Vector &a, const Vector &b, int maxUlps = 10)
 }
 
 
+inline double SubtractIntegerPart( double flVal )
+{
+#if defined(_X360) || defined(_PS3)
+	return flVal - TruncateFloatToIntAsFloat(flVal);
+#else
+	return flVal - int(flVal);
+#endif
+}
 #endif	// MATH_BASE_H
 

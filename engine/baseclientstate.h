@@ -48,7 +48,7 @@ public:
 	char		*m_ClassName;
 	char		*m_DatatableName;
 
-	// This is an index into the network string table (cl.GetInstanceBaselineTable()).
+	// This is an index into the network string table (GetBaseLocalClient().GetInstanceBaselineTable()).
 	int			m_InstanceBaselineIndex; // INVALID_STRING_INDEX if not initialized yet.
 };
 
@@ -69,6 +69,7 @@ abstract_class CBaseClientState : public INetChannelHandler, public IConnectionl
 public:
 	CBaseClientState();
 	virtual ~CBaseClientState();
+	void SetConnectionPassword( char const *pchCurrentPW );
 
 public: // IConnectionlessPacketHandler interface:
 		
@@ -94,6 +95,7 @@ public: // IServerMessageHandlers
 	PROCESS_NET_MESSAGE( StringCmd );
 	PROCESS_NET_MESSAGE( SetConVar );
 	PROCESS_NET_MESSAGE( SignonState );
+	PROCESS_NET_MESSAGE( SplitScreenUser );
 
 	PROCESS_SVC_MESSAGE( Print );
 	PROCESS_SVC_MESSAGE( ServerInfo );
@@ -107,6 +109,7 @@ public: // IServerMessageHandlers
 	PROCESS_SVC_MESSAGE( Menu );
 	PROCESS_SVC_MESSAGE( GameEventList );
 	PROCESS_SVC_MESSAGE( GetCvarValue );
+	PROCESS_SVC_MESSAGE( SplitScreen );
 	PROCESS_SVC_MESSAGE( CmdKeyValues );
 	PROCESS_SVC_MESSAGE( SetPauseTimed );
 
@@ -152,6 +155,8 @@ public:
 	bool GetClassBaseline( int iClass, void const **pData, int *pDatalen );
 	ClientClass *GetClientClass( int i );
 
+	int				GetViewEntity();
+
 	void ForceFullUpdate( void );
 	void SendStringCmd(const char * command);
 	
@@ -170,10 +175,12 @@ public:
 private:
 	bool PrepareSteamConnectResponse( uint64 unGSSteamID, bool bGSSecure, const netadr_t &adr, bf_write &msg );
 
+	int FindSplitPlayerSlot( int nPlayerIndex );
 public:
 	// Connection to server.			
 	int				m_Socket;		// network socket 
 	INetChannel		*m_NetChannel;		// Our sequenced channel to the remote server.
+	bool			m_bSplitScreenUser;
 	unsigned int	m_nChallengeNr;	// connection challenge number
 	double			m_flConnectTime;	// If gap of connect_time to net_time > 3000, then resend connect packet
 	int				m_nRetryNumber;	// number of retry connection attemps
@@ -195,9 +202,10 @@ public:
 	int			m_nDeltaTick;		//	last valid received snapshot (server) tick
 	bool		m_bPaused;			// send over by server
 	float		m_flPausedExpireTime;
-	int			m_nViewEntity;		// cl_entitites[cl.viewentity] == player point of view
+	int			m_nViewEntity;		// cl_entitites[GetBaseLocalClient().viewentity] == player point of view
 
 	int			m_nPlayerSlot;		// own player entity index-1. skips world. Add 1 to get cl_entitites index;
+	int			m_nSplitScreenSlot;
 
 	char		m_szLevelFileName[ 128 ];	// for display on solo scoreboard
 	char		m_szLevelBaseName[ 128 ]; // removes maps/ and .bsp extension

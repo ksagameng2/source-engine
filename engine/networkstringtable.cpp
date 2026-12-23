@@ -1202,6 +1202,14 @@ int CNetworkStringTable::FindStringIndex( char const *string )
 	int i = m_pItems->Find( string );
 	if ( m_pItems->IsValidIndex( i ) )
 		return i;
+
+	if ( m_pItemsClientSide )
+	{
+		i = m_pItemsClientSide->Find( string );
+		if ( m_pItemsClientSide->IsValidIndex( i ) )
+			return -i;
+	}
+
 	return INVALID_STRING_INDEX;
 }
 

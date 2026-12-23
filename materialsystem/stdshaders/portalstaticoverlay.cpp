@@ -1,16 +1,20 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright � 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
 // $NoKeywords: $
 //=============================================================================//
 
-#include "BaseVSShader.h"
+#include "basevsshader.h"
 #include "convar.h"
 #include "portalstaticoverlay_vs20.inc"
 #include "portalstaticoverlay_ps20.inc"
 #include "portalstaticoverlay_ps20b.inc"
 #include "cpp_shader_constant_register_map.h"
+
+// NOTE: This has to be the last file included!
+#include "tier0/memdbgon.h"
+
 
 BEGIN_VS_SHADER( PortalStaticOverlay, 
 				"Help for PortalStaticOverlay shader" )
@@ -24,6 +28,7 @@ BEGIN_VS_SHADER( PortalStaticOverlay,
 				SHADER_PARAM( ALPHAMASKTEXTURE, SHADER_PARAM_TYPE_TEXTURE, "", "An alpha mask for odd shaped portals" )
 				SHADER_PARAM( ALPHAMASKTEXTUREFRAME, SHADER_PARAM_TYPE_INTEGER, "0", "" )
 				SHADER_PARAM( NOCOLORWRITE, SHADER_PARAM_TYPE_INTEGER, "0", "" )
+				SHADER_PARAM( GHOSTOVERLAY, SHADER_PARAM_TYPE_INTEGER, "0", "" )
 				END_SHADER_PARAMS
 
 
@@ -34,18 +39,15 @@ SHADER_INIT_PARAMS()
 
 SHADER_FALLBACK
 {
-	if( !g_pHardwareConfig->SupportsVertexAndPixelShaders() )
-		return "PortalStaticOverlay_DX60";
-
 	return 0;
 }
 
 SHADER_INIT
 {
 	if( params[STATICBLENDTEXTURE]->IsDefined() )
-		LoadTexture( STATICBLENDTEXTURE );
+		LoadTexture( STATICBLENDTEXTURE, TEXTUREFLAGS_SRGB | ANISOTROPIC_OVERRIDE );
 	if( params[ALPHAMASKTEXTURE]->IsDefined() )
-		LoadTexture( ALPHAMASKTEXTURE );
+		LoadTexture( ALPHAMASKTEXTURE, ANISOTROPIC_OVERRIDE );
 
 	if( !params[STATICAMOUNT]->IsDefined() )
 		params[STATICAMOUNT]->SetFloatValue( 0.0f );
@@ -62,6 +64,9 @@ SHADER_INIT
 
 	if( !params[NOCOLORWRITE]->IsDefined() )
 		params[NOCOLORWRITE]->SetIntValue( 0 );
+
+	if( !params[GHOSTOVERLAY]->IsDefined() )
+		params[GHOSTOVERLAY]->SetIntValue( 0 );
 }
 
 SHADER_DRAW
@@ -71,6 +76,7 @@ SHADER_DRAW
 
 	bool bIsModel = IS_FLAG_SET( MATERIAL_VAR_MODEL );
 	bool bColorWrites = params[NOCOLORWRITE]->GetIntValue() == 0;
+	bool bGhostOverlay = params[GHOSTOVERLAY]->GetIntValue() != 0;
 
 	SHADOW_STATE
 	{
@@ -80,30 +86,53 @@ SHADER_DRAW
 		//pShaderShadow->EnablePolyOffset( SHADER_POLYOFFSET_DECAL ); //a portal is effectively a decal on top of a wall
 		pShaderShadow->DepthFunc( SHADER_DEPTHFUNC_NEAREROREQUAL );
 
-		pShaderShadow->EnableDepthWrites( true );
+		pShaderShadow->EnableDepthWrites( !bGhostOverlay );
+
+		pShaderShadow->EnableBlending( true );
+		if ( bGhostOverlay )
+		{
+			// Custom blend state to ensure we can see the ghost portals on bright foreground surfaces
+			pShaderShadow->BlendFunc( SHADER_BLEND_ONE, SHADER_BLEND_ONE_MINUS_SRC_ALPHA );
+
+			// Do a reverse z-test so we only render hidden pixels
+			pShaderShadow->DepthFunc( SHADER_DEPTHFUNC_FARTHER );
+			pShaderShadow->EnableDepthTest( true );
+			pShaderShadow->EnableDepthWrites( false );
+		}
+		else
+		{
+			pShaderShadow->BlendFunc( SHADER_BLEND_SRC_ALPHA, SHADER_BLEND_ONE_MINUS_SRC_ALPHA );
+		}
+
+		if ( !bGhostOverlay )
+		{
+			pShaderShadow->EnableAlphaTest( true );
+			pShaderShadow->AlphaFunc( SHADER_ALPHAFUNC_GREATER, 0.0f );
+		}
+
+		pShaderShadow->EnableColorWrites( bColorWrites );
+
+		if( bStaticBlendTexture || bAlphaMaskTexture )
+		{
+			pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
+			pShaderShadow->EnableSRGBRead( SHADER_SAMPLER0, bStaticBlendTexture && !IsX360() );
+		}
+
+		if( bStaticBlendTexture && bAlphaMaskTexture )
+		{
+			pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
+		}
 
 		if( g_pHardwareConfig->GetHDRType() != HDR_TYPE_NONE )
 		{
 			pShaderShadow->EnableSRGBWrite( true );
 		}
 
-		pShaderShadow->EnableBlending( true );
-		pShaderShadow->BlendFunc( SHADER_BLEND_SRC_ALPHA, SHADER_BLEND_ONE_MINUS_SRC_ALPHA );
-
-		pShaderShadow->EnableAlphaTest( true );
-		pShaderShadow->AlphaFunc( SHADER_ALPHAFUNC_GREATER, 0.0f );
-
-		pShaderShadow->EnableColorWrites( bColorWrites );
-
-		if( g_pHardwareConfig->GetHDRType() != HDR_TYPE_NONE )
-			pShaderShadow->EnableSRGBWrite( true );
-
-		if( bStaticBlendTexture || bAlphaMaskTexture )
-			pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
-		if( bStaticBlendTexture && bAlphaMaskTexture )
-			pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
-
 		int fmt = VERTEX_POSITION | VERTEX_NORMAL;
+		if ( bGhostOverlay )
+		{
+			fmt |= VERTEX_COLOR;
+		}
 		int userDataSize = 0;
 		if( bIsModel )
 		{
@@ -113,10 +142,11 @@ SHADER_DRAW
 		{
 			fmt |= VERTEX_TANGENT_S | VERTEX_TANGENT_T;
 		}
-		pShaderShadow->VertexShaderVertexFormat( fmt, 1, 0, userDataSize );
+		pShaderShadow->VertexShaderVertexFormat( fmt, 1, NULL, userDataSize );
 
 		DECLARE_STATIC_VERTEX_SHADER( portalstaticoverlay_vs20 );
 		SET_STATIC_VERTEX_SHADER_COMBO( MODEL,  bIsModel );
+		SET_STATIC_VERTEX_SHADER_COMBO( PORTALGHOSTOVERLAY, params[GHOSTOVERLAY]->GetIntValue() );
 		SET_STATIC_VERTEX_SHADER( portalstaticoverlay_vs20 );
 
 		// Avoid setting a pixel shader when only doing depth/stencil operations, as recommended by PIX
@@ -127,6 +157,7 @@ SHADER_DRAW
 				DECLARE_STATIC_PIXEL_SHADER( portalstaticoverlay_ps20b );
 				SET_STATIC_PIXEL_SHADER_COMBO( HASALPHAMASK, bAlphaMaskTexture );
 				SET_STATIC_PIXEL_SHADER_COMBO( HASSTATICTEXTURE, bStaticBlendTexture );
+				SET_STATIC_PIXEL_SHADER_COMBO( PORTALGHOSTOVERLAY, bGhostOverlay );
 				SET_STATIC_PIXEL_SHADER( portalstaticoverlay_ps20b );
 			}
 			else
@@ -134,6 +165,7 @@ SHADER_DRAW
 				DECLARE_STATIC_PIXEL_SHADER( portalstaticoverlay_ps20 );
 				SET_STATIC_PIXEL_SHADER_COMBO( HASALPHAMASK, bAlphaMaskTexture );
 				SET_STATIC_PIXEL_SHADER_COMBO( HASSTATICTEXTURE, bStaticBlendTexture );
+				SET_STATIC_PIXEL_SHADER_COMBO( PORTALGHOSTOVERLAY,  bGhostOverlay );
 				SET_STATIC_PIXEL_SHADER( portalstaticoverlay_ps20 );
 			}
 		}
@@ -150,13 +182,13 @@ SHADER_DRAW
 
 		if ( bStaticBlendTexture )
 		{
-			BindTexture( SHADER_SAMPLER0, STATICBLENDTEXTURE, STATICBLENDTEXTUREFRAME );
+			BindTexture( SHADER_SAMPLER0, !IsX360() ? TEXTURE_BINDFLAGS_SRGBREAD : TEXTURE_BINDFLAGS_NONE, STATICBLENDTEXTURE, STATICBLENDTEXTUREFRAME );
 			if( bAlphaMaskTexture )
-				BindTexture( SHADER_SAMPLER1, ALPHAMASKTEXTURE, ALPHAMASKTEXTUREFRAME );
+				BindTexture( SHADER_SAMPLER1, TEXTURE_BINDFLAGS_NONE, ALPHAMASKTEXTURE, ALPHAMASKTEXTUREFRAME );
 		}
 		else if( bAlphaMaskTexture )
 		{
-			BindTexture( SHADER_SAMPLER0, ALPHAMASKTEXTURE, ALPHAMASKTEXTUREFRAME );
+			BindTexture( SHADER_SAMPLER0, TEXTURE_BINDFLAGS_NONE, ALPHAMASKTEXTURE, ALPHAMASKTEXTUREFRAME );
 		}
 
 		pShaderAPI->SetPixelShaderFogParams( PSREG_FOG_PARAMS );
@@ -176,15 +208,11 @@ SHADER_DRAW
 			if( g_pHardwareConfig->SupportsPixelShaders_2_b() )
 			{
 				DECLARE_DYNAMIC_PIXEL_SHADER( portalstaticoverlay_ps20b );
-				SET_DYNAMIC_PIXEL_SHADER_COMBO( HDRENABLED, IsHDREnabled() );
-				SET_DYNAMIC_PIXEL_SHADER_COMBO( PIXELFOGTYPE, pShaderAPI->GetPixelFogCombo() );
 				SET_DYNAMIC_PIXEL_SHADER( portalstaticoverlay_ps20b );
 			}
 			else
 			{
 				DECLARE_DYNAMIC_PIXEL_SHADER( portalstaticoverlay_ps20 );
-				SET_DYNAMIC_PIXEL_SHADER_COMBO( HDRENABLED, IsHDREnabled() );
-				SET_DYNAMIC_PIXEL_SHADER_COMBO( PIXELFOGTYPE, pShaderAPI->GetPixelFogCombo() );
 				SET_DYNAMIC_PIXEL_SHADER( portalstaticoverlay_ps20 );
 			}
 		}

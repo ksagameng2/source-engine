@@ -7,6 +7,7 @@
 //=============================================================================//
 
 #include "cmdlib.h"
+#include "collisionutils.h"
 #include "mathlib/mathlib.h"
 #include "bsplib.h"
 #include "zip_utils.h"
@@ -228,7 +229,8 @@ BEGIN_BYTESWAP_DATADESC( dbrushside_t )
 	DEFINE_FIELD( planenum, FIELD_SHORT ),
 	DEFINE_FIELD( texinfo, FIELD_SHORT ),
 	DEFINE_FIELD( dispinfo, FIELD_SHORT ),
-	DEFINE_FIELD( bevel, FIELD_SHORT ),
+	DEFINE_FIELD( bevel, FIELD_CHARACTER ),
+	DEFINE_FIELD( thin, FIELD_CHARACTER ),
 END_BYTESWAP_DATADESC()
 
 BEGIN_BYTESWAP_DATADESC( dedge_t )
@@ -3404,6 +3406,8 @@ public:
 	bool EnumerateLeavesInBox( Vector const& mins, Vector const& maxs, ISpatialLeafEnumerator* pEnum, intp context );
 	bool EnumerateLeavesInSphere( Vector const& center, float radius, ISpatialLeafEnumerator* pEnum, intp context );
 	bool EnumerateLeavesAlongRay( Ray_t const& ray, ISpatialLeafEnumerator* pEnum, intp context );
+
+	virtual int ListLeavesInSphereWithFlagSet( int *pLeafsInSphere, const Vector& vecCenter, float flRadius, int nLeafCount, const uint16 *pLeafs, int nLeafStride, int nFlagsCheck );
 };
 
 
@@ -3416,6 +3420,24 @@ int CToolBSPTree::LeafCount() const
 	return numleafs;
 }
 
+int CToolBSPTree::ListLeavesInSphereWithFlagSet( int *pLeafsInSphere, const Vector& vecCenter, float flRadius, int nLeafCount, const uint16 *pLeafs, int nLeafStride, int nFlagsCheck )
+{
+	// NOTE: We ignore flags here
+	Vector vecMins, vecMaxs;
+	int nLeavesFound = 0;
+	const uint16 *pLeaf = pLeafs;
+	for ( int i = 0; i < nLeafCount; ++i, pLeaf = (const uint16*)( (const uint8*)pLeaf + nLeafStride ) )
+	{
+		dleaf_t &leaf = dleafs[ *pLeaf ];
+		VECTOR_COPY( leaf.mins, vecMins );
+		VECTOR_COPY( leaf.maxs, vecMaxs );
+		if ( !IsBoxIntersectingSphere( vecMins, vecMaxs, vecCenter, flRadius ) )
+			continue;
+
+		pLeafsInSphere[nLeavesFound++] = i;
+	}
+	return nLeavesFound;
+}
 
 //-----------------------------------------------------------------------------
 // Enumerates the leaves at a point

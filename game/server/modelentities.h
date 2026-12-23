@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -10,6 +10,8 @@
 #ifdef _WIN32
 #pragma once
 #endif
+
+#include "positionwatcher.h"
 
 //!! replace this with generic start enabled/disabled
 #define SF_WALL_START_OFF		0x0001
@@ -26,6 +28,7 @@ public:
 	DECLARE_CLASS( CFuncBrush, CBaseEntity );
 
 	virtual void Spawn( void );
+	virtual void Activate( void );
 	bool CreateVPhysics( void );
 
 	virtual int	ObjectCaps( void ) { return HasSpawnFlags(SF_IGNORE_PLAYERUSE) ? BaseClass::ObjectCaps() : BaseClass::ObjectCaps() | FCAP_IMPULSE_USE; }
@@ -50,11 +53,12 @@ public:
 
 	BrushSolidities_e m_iSolidity;
 	int m_iDisabled;
-	bool m_bSolidBsp;
 	string_t m_iszExcludedClass;
+	bool m_bSolidBsp;
 	bool m_bInvertExclusion;
 
 	DECLARE_DATADESC();
+	DECLARE_SERVERCLASS();
 
 	virtual bool IsOn( void );
 };

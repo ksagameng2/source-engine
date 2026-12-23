@@ -15,6 +15,7 @@
 #include "vgui/IPanel.h"
 #include "KeyValues.h"
 
+#include "vgui_controls/button.h"
 #include "vgui_controls/ComboBox.h"
 #include "vgui_controls/Menu.h"
 #include "vgui_controls/MenuItem.h"
@@ -731,7 +732,7 @@ void ComboBox::OnCursorExited()
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-#ifdef _X360
+#ifdef _GAMECONSOLE
 void ComboBox::OnMenuItemSelected()
 {
 	m_bHighlight = true;
@@ -806,7 +807,7 @@ void ComboBox::OnSizeChanged(int wide, int tall)
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-#ifdef _X360
+#ifdef _GAMECONSOLE
 void ComboBox::OnSetFocus()
 {
     BaseClass::OnSetFocus();
@@ -827,7 +828,7 @@ void ComboBox::OnSetFocus()
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-#ifdef _X360
+#ifdef _GAMECONSOLE
 void ComboBox::OnKeyCodePressed(KeyCode code)
 {
 	switch ( GetBaseButtonCode( code ) )
@@ -838,6 +839,9 @@ void ComboBox::OnKeyCodePressed(KeyCode code)
     case KEY_XBUTTON_UP:
 	case KEY_XSTICK1_UP:
 	case KEY_XSTICK2_UP:
+	case STEAMCONTROLLER_DPAD_UP:
+	case STEAMCONTROLLER_LEFT_PAD_UP:
+	case STEAMCONTROLLER_RIGHT_PAD_UP:
 		if(m_pDropDown->IsVisible())
 		{
 			MoveAlongMenuItemList(-1);
@@ -850,6 +854,9 @@ void ComboBox::OnKeyCodePressed(KeyCode code)
     case KEY_XBUTTON_DOWN:
 	case KEY_XSTICK1_DOWN:
 	case KEY_XSTICK2_DOWN:
+	case STEAMCONTROLLER_DPAD_DOWN:
+	case STEAMCONTROLLER_LEFT_PAD_DOWN:
+	case STEAMCONTROLLER_RIGHT_PAD_DOWN:
 		if(m_pDropDown->IsVisible())
 		{
 			MoveAlongMenuItemList(1);
@@ -915,7 +922,14 @@ void ComboBox::OnKeyCodeTyped(KeyCode code)
 		case KEY_ENTER:
 			{
 				int itemToSelect = m_pDropDown->GetCurrentlyHighlightedItem();
-				m_pDropDown->ActivateItem(itemToSelect);
+				if ( m_pDropDown->IsValidMenuID( itemToSelect ) )
+				{
+					m_pDropDown->ActivateItem(itemToSelect);
+				}
+				else
+				{
+					BaseClass::OnKeyCodeTyped( code );
+				}
 				break;
 			}
 

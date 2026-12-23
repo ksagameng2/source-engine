@@ -16,7 +16,7 @@
 #pragma once
 #endif
 
-void Host_ReadConfiguration();
-void Host_WriteConfiguration( const char *filename = NULL, bool bAllVars = false );
+void Host_ReadConfiguration( const int iController, const bool readDefault );
+void Host_WriteConfiguration( const int iController, const char *filename );
 
 #endif // PROFILE_H

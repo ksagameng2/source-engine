@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Queued Loading of map resources. !!!!Specifically!!! designed for the map loading process.
 //
@@ -41,26 +41,27 @@
 #include "tier0/tslist.h"
 #include "tier1/utlbuffer.h"
 #include "tier1/convar.h"
-#include "tier1/KeyValues.h"
+#include "tier1/keyvalues.h"
 #include "tier1/utllinkedlist.h"
 #include "tier1/utlstring.h"
-#include "tier1/UtlSortVector.h"
+#include "tier1/utlsortvector.h"
 #include "tier1/utldict.h"
 #include "basefilesystem.h"
 #include "tier0/icommandline.h"
 #include "vstdlib/jobthread.h"
-#include "filesystem/IQueuedLoader.h"
+#include "filesystem/iqueuedloader.h"
 #include "tier2/tier2.h"
 #include "characterset.h"
+#include "tier1/lzmadecoder.h"
 #if !defined( _X360 )
 #include "xbox/xboxstubs.h"
+#endif
+#ifdef _PS3
+#include "tls_ps3.h"
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
-
-
-
 
 #define PRIORITY_HIGH		1
 #define PRIORITY_NORMAL		0
@@ -75,7 +76,9 @@
 #define PROGRESS_PARSEDRESLIST		0.15f
 #define PROGRESS_CREATEDRESOURCES	0.20f
 #define PROGRESS_PREPURGE			0.22f
-#define PROGRESS_IO					0.25f	// up to 1.0
+#define PROGRESS_FILESORT			0.23f
+#define PROGRESS_IO					0.25f
+#define PROGRESS_END				0.999f	// up to 1.0
 
 struct FileJob_t
 {
@@ -105,13 +108,16 @@ struct FileJob_t
 	unsigned int			m_bFreeTargetAfterIO : 1;
 	unsigned int			m_bFileExists : 1;
 	unsigned int			m_bClaimed : 1;
+	unsigned int			m_bLateQueued : 1;
+	unsigned int			m_bAnonymousDecode : 1;
 };
 
 // dummy stubbed progress interface
 class CDummyProgress : public ILoaderProgress
 {
 	void BeginProgress() {}
-	void UpdateProgress( float progress ) {}
+	void UpdateProgress( float progress, bool bForce = false ) {}
+	void PauseNonInteractiveProgress( bool bPause ) {}
 	void EndProgress() {}
 };
 static CDummyProgress s_DummyProgress;
@@ -133,34 +139,47 @@ public:
 	virtual void						InstallProgress( ILoaderProgress *pProgress );
 	// Set bOptimizeReload if you want appropriate data (such as static prop lighting)
 	// to persist - rather than being purged and reloaded - when going from map A to map A.
-	virtual bool						BeginMapLoading( const char *pMapName, bool bLoadForHDR, bool bOptimizeMapReload );
+	virtual bool						BeginMapLoading( const char *pMapName, bool bLoadForHDR, bool bOptimizeMapReload, void (*pfnBeginMapLoadingCallback)( int nStage ) );
 	virtual void						EndMapLoading( bool bAbort );
 	virtual bool						AddJob( const LoaderJob_t *pLoaderJob );
 	virtual void						AddMapResource( const char *pFilename );
-	virtual void						DynamicLoadMapResource( const char *pFilename, DynamicResourceCallback_t pCallback, void *pContext, void *pContext2 );
-	virtual void						QueueDynamicLoadFunctor( CFunctor* pFunctor );
-	virtual bool						CompleteDynamicLoad();
-	virtual void						QueueCleanupDynamicLoadFunctor( CFunctor* pFunctor );
-	virtual bool						CleanupDynamicLoad();
 	virtual bool						ClaimAnonymousJob( const char *pFilename, QueuedLoaderCallback_t pCallback, void *pContext, void *pContext2 );
 	virtual bool						ClaimAnonymousJob( const char *pFilename, void **pData, int *pDataSize, LoaderError_t *pError );
 	virtual bool						IsMapLoading() const;
 	virtual bool						IsSameMapLoading() const;
 	virtual bool						IsFinished() const;
 	virtual bool						IsBatching() const;
-	virtual bool						IsDynamic() const;
 	virtual int							GetSpewDetail() const;
 
 	char								*GetFilename( const FileNameHandle_t hFilename, char *pBuff, int nBuffSize );	
 	FileNameHandle_t					FindFilename( const char *pFilename );
 	void								SpewInfo();
+	unsigned int						GetStartTime();
 
 	// submit any queued jobs to the async loader, called by main or async thread to get more work
 	void								SubmitPendingJobs();
 
-	void								PurgeAll();
-
-
+	void								PurgeAll( ResourcePreload_t *pDontPurgeList = NULL, int nPurgeListSize = 0 );
+#ifdef _PS3
+	// hack to prevent PS/3 deadlock on queued loader render mutex when quitting during loading a map
+	// PLEASE REMOVE THIS (AND THE MUTEX) AFTER WE SHIP
+	virtual uint UnlockProgressBarMutex()
+	{
+		uint nCount = m_nRendererMutexProgressBarUnlockCount;
+		for( uint i = 0; i < nCount ;  ++i )
+		{
+			m_sRendererMutex.Unlock();
+		}
+		return nCount;
+	}
+	virtual void LockProgressBarMutex( uint nLockCount )
+	{
+		for( uint i = 0; i < nLockCount ;  ++i )
+		{
+			m_sRendererMutex.Lock();
+		}
+	}
+#endif
 private:
 
 	class CFileJobsLessFunc
@@ -177,22 +196,23 @@ private:
 	};
 	typedef CUtlSortVector< FileNameHandle_t, CResourceNameLessFunc > ResourceList_t;
 
+	ILoaderProgress *			GetProgress() { return m_pProgress; };
+
 	static void							BuildResources( IResourcePreload *pLoader, ResourceList_t *pList, float *pBuildTime );
 	static void							BuildMaterialResources( IResourcePreload *pLoader, ResourceList_t *pList, float *pBuildTime );
 
 	void								PurgeQueue();
 	void								CleanQueue();
-	void								SubmitBatchedJobs();
 	void								SubmitBatchedJobsAndWait();
 	void								ParseResourceList( CUtlBuffer &resourceList );
 	void								GetJobRequests();
 	void								PurgeUnreferencedResources();
 	void								AddResourceToTable( const char *pFilename );
+	void								GetDVDLayout();
 
 	bool								m_bStarted;
 	bool								m_bActive;
 	bool								m_bBatching;
-	bool								m_bDynamic;
 	bool								m_bCanBatch;
 	bool								m_bLoadForHDR;
 	bool								m_bDoProgress;
@@ -202,14 +222,6 @@ private:
 	unsigned int						m_EndTime;
 	char								m_szMapNameToCompareSame[MAX_PATH];
 
-	DynamicResourceCallback_t			m_pfnDynamicCallback;
-	CUtlString							m_DynamicFileName;
-	void*								m_pDynamicContext;
-	void*								m_pDynamicContext2;
-	CThreadFastMutex					m_FunctorQueueMutex;
-	CUtlVector< CFunctor* >				m_FunctorQueue;
-	CUtlVector< CFunctor* >				m_CleanupFunctorQueue;
-
 	CUtlFilenameSymbolTable				m_Filenames;
 	CTSList< FileJob_t* >				m_PendingJobs;
 	CTSList< FileJob_t* >				m_BatchedJobs;	
@@ -218,17 +230,41 @@ private:
 	CUtlSymbolTable						m_AdditionalResources;
 
 	CUtlSortVector< FileNameHandle_t, CResourceNameLessFunc >	m_ResourceNames[RESOURCEPRELOAD_COUNT];
+	CUtlSortVector< FileNameHandle_t, CResourceNameLessFunc >	m_ExcludeResourceNames;
+
 	IResourcePreload					*m_pLoaders[RESOURCEPRELOAD_COUNT];
 	float								m_LoaderTimes[RESOURCEPRELOAD_COUNT];
 	ILoaderProgress						*m_pProgress;
 	CThreadFastMutex					m_Mutex;
+#if defined( _PS3 )
+	// PLEASE REMOVE THIS MUTEX AFTER WE SHIP, IT IS NOT NEEDED. But leaving it here because it's too close to ship date.
+	static CThreadFastMutex				m_sRendererMutex;
+	// this is the counter of locks we lock the renderer mutex for the ProgressBar call
+	// it's used to unlock the mutex when going into Host_Error state to prevent deadlocks (it's a hack)
+	static CInterlockedInt              m_nRendererMutexProgressBarUnlockCount;
+#endif
 };
+
+#if defined( _PS3 )
+CThreadFastMutex CQueuedLoader::m_sRendererMutex;
+CInterlockedInt CQueuedLoader::m_nRendererMutexProgressBarUnlockCount;
+class CInterlockedIntAutoIncrementer
+{
+protected:
+	CInterlockedInt &m_refInt;
+public:
+	CInterlockedIntAutoIncrementer(CInterlockedInt &refInt): m_refInt( refInt ){ m_refInt ++; }
+	~CInterlockedIntAutoIncrementer(){ m_refInt --;}
+};
+#endif
+
 static CQueuedLoader g_QueuedLoader;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CQueuedLoader, IQueuedLoader, QUEUEDLOADER_INTERFACE_VERSION, g_QueuedLoader );
 
-
 class CResourcePreloadAnonymous : public IResourcePreload
 {
+	virtual void PrepareForCreate( bool bSameMap ) {}
+
 	virtual bool CreateResource( const char *pName )
 	{
 		// create an anonymous job to get the data in memory, claimed during load, or auto-freed
@@ -243,6 +279,9 @@ class CResourcePreloadAnonymous : public IResourcePreload
 	virtual void PurgeUnreferencedResources() {}
 	virtual void OnEndMapLoading( bool bAbort ) {}
 	virtual void PurgeAll() {}
+#if defined( _PS3 )
+	virtual bool RequiresRendererLock() { return true; }	// do we know that anonymous resource loads won't hit the renderer?
+#endif // _PS3
 };
 static CResourcePreloadAnonymous s_ResourcePreloadAnonymous;
 
@@ -268,12 +307,15 @@ static int				g_nIOMemoryPeak;
 static int				g_nAnonymousIOMemoryPeak;
 static int				g_nHighIOSuspensionMark;
 static int				g_nLowIOSuspensionMark;
+static CInterlockedInt	g_nForceSuspendIO;
+static CUtlVector< CUtlString >	g_DVDLayout;
 
-ConVar loader_spew_info( "loader_spew_info", "0", 0, "0:Off, 1:Timing, 2:Completions, 3:Late Completions, 4:Purges, -1:All " );
+ConVar loader_spew_info( "loader_spew_info", "0", 0, "0:Off, 1:Timing, 2:Completions, 3:Late Completions, 4:Creations/Purges, -1:All" );
+ConVar loader_throttle_io( "loader_throttle_io", "1" );
 
-// Kyle says: this is here only to change the DLL size to force clients to update! This should be removed
-//			  by whoever sees this comment after we've shipped a DLL using it!
-ConVar loader_sped_info_ex( "loader_spew_info_ex", "0", 0, "(internal)" );
+// debugging only state to defer all non high priority jobs until the very end of loading
+// essentially making the EndMapLoading() do a bunch of work to stress the loading bar
+ConVar loader_defer_non_critical_jobs( "loader_defer_non_critical_jobs", "0" );
 
 CON_COMMAND( loader_dump_table, "" )
 {
@@ -283,30 +325,19 @@ CON_COMMAND( loader_dump_table, "" )
 //-----------------------------------------------------------------------------
 // Constructor
 //-----------------------------------------------------------------------------
-CQueuedLoader::CQueuedLoader() : BaseClass( false )
+CQueuedLoader::CQueuedLoader()
 {
 	m_bStarted = false;
 	m_bActive = false;
-	m_bBatching = false;
-	m_bDynamic = false;
-	m_bCanBatch = false;
-	m_bLoadForHDR = false;
-	m_bDoProgress = false;
 	m_bSameMap = false;
-
-	m_nSubmitCount = 0;
-
-	m_pfnDynamicCallback = NULL;
-	m_pDynamicContext = NULL;
-	m_pDynamicContext2 = NULL;
-
 	m_szMapNameToCompareSame[0] = '\0';
 
 	m_pProgress = &s_DummyProgress;
 	V_memset( m_pLoaders, 0, sizeof( m_pLoaders ) );
 
 	// set resource dictionaries sort context
-	for ( intp i = 0; i < RESOURCEPRELOAD_COUNT; i++ )
+	m_ExcludeResourceNames.SetLessContext( (void *)RESOURCEPRELOAD_UNKNOWN );
+	for ( int i = 0; i < RESOURCEPRELOAD_COUNT; i++ )
 	{
 		m_ResourceNames[i].SetLessContext( (void *)i );
 	}
@@ -328,8 +359,11 @@ void CQueuedLoader::BuildResources( IResourcePreload *pLoader, ResourceList_t *p
 {
 	float t0 = Plat_FloatTime();
 
+	Assert( pLoader );
 	if ( pLoader )
 	{
+		pLoader->PrepareForCreate( g_QueuedLoader.IsSameMapLoading() );
+
 		pList->RedoSort();
 
 		for ( int i = 0; i < pList->Count(); i++ )
@@ -338,7 +372,27 @@ void CQueuedLoader::BuildResources( IResourcePreload *pLoader, ResourceList_t *p
 			g_QueuedLoader.GetFilename( pList->Element( i ), szFilename, sizeof( szFilename ) );
 			if ( szFilename[0] )
 			{
-				if ( !pLoader->CreateResource( szFilename ) )
+				if ( g_QueuedLoader.GetSpewDetail() & LOADER_DETAIL_CREATIONS )
+				{
+					Msg( "QueuedLoader: Creating: %s\n", szFilename );
+				}
+
+				bool bResourceCreated = false;
+#if defined( _PS3 )
+				// PSGL does not allow us to update its memory from two threads simultaneously,
+				// even for unrelated textures, so we need to throttle these down to one at a time
+				if( pLoader->RequiresRendererLock() )
+				{
+					AUTO_LOCK_FM( m_sRendererMutex );
+					bResourceCreated = pLoader->CreateResource( szFilename );
+				}
+				else
+#endif
+				{
+					bResourceCreated = pLoader->CreateResource( szFilename );
+				}
+
+				if ( !bResourceCreated )
 				{
 					Warning( "QueuedLoader: Failed to create resource %s\n", szFilename );
 				}
@@ -425,15 +479,10 @@ void CQueuedLoader::BuildMaterialResources( IResourcePreload *pLoader, ResourceL
 //-----------------------------------------------------------------------------
 void AdjustAsyncIOSpeed()
 {
-	if ( g_QueuedLoader.IsDynamic() == true )
-	{
-		return;
-	}
-
 	// throttle back the I/O to keep the pending buffers from exhausting memory
 	if ( g_SuspendIO == 0 )
 	{
-		if ( g_nIOMemory >= g_nHighIOSuspensionMark && g_nActiveJobs != 0 )
+		if ( ( g_nForceSuspendIO == 1 || g_nIOMemory >= g_nHighIOSuspensionMark ) && g_nActiveJobs != 0 )
 		{
 			// protect against another worker thread
 			if ( g_SuspendIO.AssignIf( 0, 1 ) )
@@ -448,7 +497,7 @@ void AdjustAsyncIOSpeed()
 	}
 	else if ( g_SuspendIO == 1 )
 	{
-		if ( g_nIOMemory <= g_nLowIOSuspensionMark )
+		if ( g_nForceSuspendIO != 1 && g_nIOMemory <= g_nLowIOSuspensionMark )
 		{
 			// protect against another worker thread
 			if ( g_SuspendIO.AssignIf( 1, 0 ) )
@@ -501,6 +550,28 @@ void IOComputationJob( FileJob_t *pFileJob, void *pData, int nSize, LoaderError_
 		// absent callback means resource loader want this system to delay buffer until ready for it
 		if ( !pFileJob->m_pTargetData )
 		{
+			if ( pFileJob->m_bAnonymousDecode )
+			{
+				// caller want us to decode
+				// the actual inflated memory is not tracked, it should be
+				CLZMA lzma;
+				if ( lzma.IsCompressed( (unsigned char *)pData ) )
+				{
+					int originalSize = lzma.GetActualSize( (unsigned char *)pData );
+					unsigned char *pDecodedData = (unsigned char *)g_pFullFileSystem->AllocOptimalReadBuffer( FILESYSTEM_INVALID_HANDLE, originalSize, 0 );
+					lzma.Uncompress( (unsigned char *)pData, pDecodedData );
+
+					// release the i/o buffer
+					g_pFullFileSystem->FreeOptimalReadBuffer( pData );
+					g_nAnonymousIOMemory -= pFileJob->m_nActualBytesRead;
+
+					// now own the decoded data as if it was the i/o buffer
+					pData = pDecodedData;
+					pFileJob->m_nActualBytesRead = originalSize;
+					g_nAnonymousIOMemory += originalSize;
+				}
+			}
+
 			// track it for later, unclaimed buffers will get freed
 			pFileJob->m_pTargetData = pData;
 		}
@@ -537,7 +608,17 @@ void IOComputationJob( FileJob_t *pFileJob, void *pData, int nSize, LoaderError_
 
 	if ( g_nQueuedJobs == 0 && ( spewDetail & LOADER_DETAIL_TIMING ) )
 	{
-		Msg( "QueuedLoader: Finished I/O of all queued jobs!\n" );
+		Warning( "QueuedLoader: Finished I/O of all queued jobs! at: %lu\n", Plat_MSTime() - g_QueuedLoader.GetStartTime() );
+	}
+
+	if ( ( g_nForceSuspendIO == -1 ) && g_nJobsToFinishBeforePlay && ( g_nHighPriorityJobs == 0 ) )
+	{
+		// can only suspend when there are no high priority jobs
+		// these cannot be delayed, they must finish unhindered, otherwise we would spin lock
+		if ( g_nForceSuspendIO.AssignIf( -1, 1 ) )
+		{
+			Warning( "QueuedLoader: Force Suspending I/O at: %lu\n", Plat_MSTime() - g_QueuedLoader.GetStartTime() );
+		}
 	}
 
 	AdjustAsyncIOSpeed();
@@ -604,14 +685,7 @@ void IOAsyncCallback( const FileAsyncRequest_t &asyncRequest, int numReadBytes, 
 	}
 
 	// have data or error, do callback as a computation job
-	if ( !g_QueuedLoader.IsDynamic() )
-	{
-		g_pThreadPool->QueueCall( IOComputationJob, pFileJob, asyncRequest.pData, numReadBytes, loaderError )->Release();
-	}
-	else
-	{
-		g_QueuedLoader.QueueDynamicLoadFunctor( CreateFunctor( IOComputationJob, pFileJob, asyncRequest.pData, numReadBytes, loaderError ) );
-	}
+	g_pThreadPool->QueueCall( IOComputationJob, pFileJob, asyncRequest.pData, numReadBytes, loaderError )->Release();
 	
 	// don't let the i/o starve, possibly get some more work from the pending queue
 	g_QueuedLoader.SubmitPendingJobs();
@@ -671,75 +745,69 @@ bool CQueuedLoader::CResourceNameLessFunc::Less( const FileNameHandle_t &hFilena
 }
 
 //-----------------------------------------------------------------------------
-// Resolve filenames to expected disc layout order as...
-// bsp, graphs, platform, hl2, episodic, ep2, tf, portal, non-zip
-// see XGD layout.
+// The layout order of zips is assumed to match the search path order. The zip
+// at the head of the search path should be the closest to the outer (faster)
+// edge progressing to the tail of the search path whose zips should be
+// towards the inner (slower) edge. The validity and necessity of this is really 
+// specific to the actual game's data distribution in the zips. For now,
+// good enough.
 //-----------------------------------------------------------------------------
-int CQueuedLoader::CFileJobsLessFunc::GetLayoutOrderForFilename( const char *pFilename )
+void CQueuedLoader::GetDVDLayout()
 {
-	bool bIsLocalizedZip = false;
-	if ( XBX_IsLocalized() )
-	{
-		if ( V_stristr( pFilename, "\\zip" ) && V_stristr( pFilename, XBX_GetLanguageString() ) )
-		{
-			bIsLocalizedZip = true;
-		}
-	}
+	g_DVDLayout.Purge();
 
-	int order;
-	if ( V_stristr( pFilename, "\\maps\\" ) )
-	{
-		// bsp's and graphs on the opposite layer, these must be topmost
-		// the queued loader is expecting to do these first, all at once
-		// this allows for a single layer switch
-		if ( V_stristr( pFilename, "\\graphs\\" ) )
-		{
-			order = 1;
-		}
-		else
-		{
-			order = 0;
-		}
-	}
-	else if ( V_stristr( pFilename, "\\platform\\zip" ) )
-	{
-		order = 2;
-	}
-	else if ( V_stristr( pFilename, "\\hl2\\zip" ) )
-	{
-		order = 3;
-	}
-	else if ( V_stristr( pFilename, "\\episodic\\zip" ) )
-	{
-		order = 4;
-	}
-	else if ( V_stristr( pFilename, "\\ep2\\zip" ) )
-	{
-		order = 5;
-	}
-	else if ( V_stristr( pFilename, "\\tf\\zip" ) )
-	{
-		order = 6;
-	}
-	else if ( V_stristr( pFilename, "\\portal\\zip" ) )
-	{
-		order = 7;
-	}
-	else
-	{
-		// other
-		order = 8;
-	}
+	char searchPaths[32*MAX_PATH];
+	g_pFullFileSystem->GetSearchPath( NULL, true, searchPaths, sizeof( searchPaths ) );
 
-	// localized zips have same relative sort order, but after all other zips
-	return bIsLocalizedZip ? 10*order : order;
+	for ( char *pPath = strtok( searchPaths, ";" ); pPath; pPath = strtok( NULL, ";" ) )
+	{
+		if ( V_stristr( pPath, ".zip" ) || V_stristr( pPath, ".bsp" ) )
+		{
+			// only want zip paths
+			g_DVDLayout.AddToTail( pPath );
+		}
+	}
 }
 
 //-----------------------------------------------------------------------------
-// Sort function, high priority jobs sort first, then offset, then zip
+// Resolve filenames to expected disc layout order. Files within the same zip will
+// resolve to the same numeric order and be alpha sub sorted, same as zip constructed.
+// Files that are from different zips should sort to match the relative placement
+// of the zips on the disc image.
+//-----------------------------------------------------------------------------
+int CQueuedLoader::CFileJobsLessFunc::GetLayoutOrderForFilename( const char *pFilename )
+{
+	for ( int i = 0; i < g_DVDLayout.Count(); i++ )
+	{
+		if ( V_stristr( pFilename, g_DVDLayout[i].String() ) )
+		{
+			return i;
+		}
+	}
+
+	return INT_MAX;
+}
+
 //-----------------------------------------------------------------------------
 bool CQueuedLoader::CFileJobsLessFunc::Less( FileJob_t* const &pFileJobLHS, FileJob_t* const &pFileJobRHS, void *pCtx )
 {
+	static int nCalls = 0;
+
+	nCalls++; // 60,000 times loading background map for l4d.
+
+	if ( ( nCalls % 200 ) == 0 )
+	{
+		static float flLastUpdateTime = -1.0f;
+		float flTime = Plat_FloatTime();
+
+		if ( flTime - flLastUpdateTime > .06f )
+		{
+			flLastUpdateTime = flTime;
+			float t = ( ( float )nCalls ) * ( 1.0f / 1000000.0f );
+			g_QueuedLoader.GetProgress()->UpdateProgress( PROGRESS_FILESORT + t * ( PROGRESS_IO - PROGRESS_FILESORT ) );
+		}
+	}
+
 	if ( pFileJobLHS->m_Priority != pFileJobRHS->m_Priority )
 	{
 		// higher priorities sort to top
@@ -774,13 +842,13 @@ bool CQueuedLoader::CFileJobsLessFunc::Less( FileJob_t* const &pFileJobLHS, File
 void CQueuedLoader::SubmitPendingJobs()
 {
 	// prevents contention between I/O and main thread attempting to submit
-	if ( ThreadInMainThread() && g_nActiveJobs != 0 && m_bDynamic == false )
+	if ( ThreadInMainThread() && g_nActiveJobs != 0 )
 	{
 		// main thread can only kick start work if the I/O is idle
 		// once the I/O is kicked off, the I/O thread is responsible for continual draining
 		return;
 	}
-	else if ( !ThreadInMainThread() && g_nActiveJobs != 1 && m_bDynamic == false )
+	else if ( !ThreadInMainThread() && g_nActiveJobs != 1 )
 	{
 		// I/O thread requests more work, but will only fall through and get some when it expects to go idle
 		// I/O thread still has jobs and doesn't need any more yet
@@ -851,6 +919,11 @@ void CQueuedLoader::SubmitPendingJobs()
 		asyncRequest.pszFilename = GetFilename( pFileJob->m_hFilename, szFilename, sizeof( szFilename ) );
 		asyncRequest.pContext = (void *)pFileJob;
 
+		while( g_SuspendIO )
+		{
+			ThreadSleep( MAIN_THREAD_YIELD_TIME );
+		}
+
 		if ( pFileJob->m_bFileExists )
 		{
 			// start the valid async request
@@ -861,10 +934,7 @@ void CQueuedLoader::SubmitPendingJobs()
 		{
 			// prevent dragging the i/o system down for known failures
 			// still need to do callback so subsystems can do the right thing based on file absence
-			if ( IsDynamic() )
-				QueueDynamicLoadFunctor( CreateFunctor( IOComputationJob, pFileJob, pFileJob->m_pTargetData, 0, LOADERERROR_FILEOPEN ) );
-			else
-				g_pThreadPool->QueueCall( IOComputationJob, pFileJob, pFileJob->m_pTargetData, 0, LOADERERROR_FILEOPEN )->Release();
+			g_pThreadPool->QueueCall( IOComputationJob, pFileJob, pFileJob->m_pTargetData, 0, LOADERERROR_FILEOPEN )->Release();
 		}
 	}
 }
@@ -881,10 +951,12 @@ bool CQueuedLoader::AddJob( const LoaderJob_t *pLoaderJob )
 
 	Assert( pLoaderJob && pLoaderJob->m_pFilename );
 	
+	bool bLateQueued = false;
 	if ( m_bCanBatch && !m_bBatching )
 	{
 		// should have been part of pre-load batch
 		DevWarning( "QueuedLoader: Late Queued Job: %s\n", pLoaderJob->m_pFilename );
+		bLateQueued = true;
 	}
 
 	// anonymous jobs lack callbacks and are heavily restricted to ensure their stability
@@ -894,6 +966,13 @@ bool CQueuedLoader::AddJob( const LoaderJob_t *pLoaderJob )
 		Assert( 0 );
 		DevWarning( "QueuedLoader: Ignoring Anonymous Job: %s\n", pLoaderJob->m_pFilename );
 		return false;	
+	}
+
+	FileNameHandle_t hFilename = m_Filenames.FindFileName( pLoaderJob->m_pFilename );
+	if ( hFilename && m_ExcludeResourceNames.Find( hFilename ) != m_ExcludeResourceNames.InvalidIndex() )
+	{
+		// marked as excluded, ignoring
+		return false;
 	}
 
 	MEM_ALLOC_CREDIT();
@@ -917,7 +996,7 @@ bool CQueuedLoader::AddJob( const LoaderJob_t *pLoaderJob )
 		// must resolve now, all submitted paths must be absolute for proper sort which achieves seek linearization
 		// a resolved absolute file ensures its existence
 		PathTypeFilter_t pathFilter = FILTER_NONE;
-		if ( IsX360() && ( g_pFullFileSystem->GetDVDMode() == DVDMODE_STRICT ) )
+		if ( IsX360() )
 		{
 			if ( V_stristr( pLoaderJob->m_pFilename, ".bsp" ) || V_stristr( pLoaderJob->m_pFilename, ".ain" ) )
 			{
@@ -950,6 +1029,8 @@ bool CQueuedLoader::AddJob( const LoaderJob_t *pLoaderJob )
 	pFileJob->m_nBytesToRead = pLoaderJob->m_nBytesToRead;
 	pFileJob->m_nStartOffset = pLoaderJob->m_nStartOffset;
 	pFileJob->m_Priority = bFileIsFromBSP ? LOADERPRIORITY_DURINGPRELOAD : pLoaderJob->m_Priority;
+	pFileJob->m_bLateQueued = bLateQueued;
+	pFileJob->m_bAnonymousDecode = pLoaderJob->m_bAnonymousDecode;
 
 	if ( pLoaderJob->m_pTargetData )
 	{
@@ -965,7 +1046,7 @@ bool CQueuedLoader::AddJob( const LoaderJob_t *pLoaderJob )
 	if ( !pLoaderJob->m_pCallback )
 	{
 		// track anonymous jobs
-		AUTO_LOCK( m_Mutex );
+		AUTO_LOCK_FM( m_Mutex );
 		char szFixedName[MAX_PATH];
 		V_strncpy( szFixedName, pLoaderJob->m_pFilename, sizeof( szFixedName ) );
 		V_FixSlashes( szFixedName );
@@ -1051,7 +1132,22 @@ bool CQueuedLoader::ClaimAnonymousJob( const char *pFilename, QueuedLoaderCallba
 	}
 
 	m_AnonymousJobs.RemoveAt( iIndex );
-	g_pThreadPool->QueueCall( FinishAnonymousJob, pFileJob, pCallback, pContext, pContext2 )->Release();
+	CJob *pClaimedAnonymousJob = g_pThreadPool->QueueCall( FinishAnonymousJob, pFileJob, pCallback, pContext, pContext2 );
+	if ( IsPS3() )
+	{
+		// PS3 static prop lighting (legacy async IO still in flight catching
+		// non reslist-lighting buffers) is writing data into raw pointers
+		// to RSX memory which have been acquired before material system
+		// switches to multithreaded mode. During switch to multithreaded
+		// mode RSX moves its memory so pointers become invalid and thus
+		// all IO must be finished and callbacks fired before
+		// Host_AllowQueuedMaterialSystem
+		pClaimedAnonymousJob->WaitForFinishAndRelease();
+	}
+	else
+	{
+		pClaimedAnonymousJob->Release();
+	}
 
 	return true;
 }
@@ -1111,9 +1207,9 @@ bool CQueuedLoader::ClaimAnonymousJob( const char *pFilename, void **pData, int 
 }
 
 //-----------------------------------------------------------------------------
-// End of batching. Moves jobs into pending queue and submits but does not wait
+// End of batching. High priority jobs are guaranteed completed before function returns.
 //-----------------------------------------------------------------------------
-void CQueuedLoader::SubmitBatchedJobs()
+void CQueuedLoader::SubmitBatchedJobsAndWait()
 {
 	// end of batching
 	m_bBatching = false;
@@ -1148,24 +1244,22 @@ void CQueuedLoader::SubmitBatchedJobs()
 
 	if ( GetSpewDetail() )
 	{
-		Msg( "QueuedLoader: High Priority Jobs: %d\n", (int)g_nHighPriorityJobs );
+		Msg( "QueuedLoader: High Priority Jobs: %d\n", ( int ) g_nHighPriorityJobs );
 	}
-}
-
-//-----------------------------------------------------------------------------
-// End of batching. High priority jobs are guaranteed completed before function returns.
-//-----------------------------------------------------------------------------
-void CQueuedLoader::SubmitBatchedJobsAndWait()
-{
-	SubmitBatchedJobs();
 	
+	if ( loader_defer_non_critical_jobs.GetBool() )
+	{
+		// allow to trigger at next available oppportunity
+		g_nForceSuspendIO = -1;
+	}
+
 	// finish only the high priority jobs
 	// high priority jobs are expected to be complete at the conclusion of batching
 	int total = g_nHighPriorityJobs;
 	while ( g_nHighPriorityJobs != 0 )
 	{
 		float t = (float)( total - g_nHighPriorityJobs ) / (float)total;
-		m_pProgress->UpdateProgress( PROGRESS_IO + t * ( 1.0f - PROGRESS_IO ) );
+		m_pProgress->UpdateProgress( PROGRESS_IO + t * ( PROGRESS_END - PROGRESS_IO ) );
 
 		// yield some time
 		g_pThreadPool->Yield( MAIN_THREAD_YIELD_TIME );
@@ -1182,6 +1276,7 @@ void CQueuedLoader::CleanQueue()
 		m_ResourceNames[i].Purge();
 	}
 
+	m_ExcludeResourceNames.Purge();
 	m_BatchedJobs.Purge();
 
 	int iIndex = m_SubmittedJobs.Head();
@@ -1220,10 +1315,11 @@ void CQueuedLoader::SpewInfo()
 	int totalClaimed = 0;
 	int totalUnclaimed = 0;
 
-	if ( IsFinished() || m_bDynamic == true )
+	if ( IsFinished() )
 	{
 		// can only access submitted jobs safely when io thread complete
 		int lastPriority = -1;
+		int lastLateState = -1;
 		int iIndex = m_SubmittedJobs.Head();
 		while ( iIndex != m_SubmittedJobs.InvalidIndex() )
 		{
@@ -1234,8 +1330,17 @@ void CQueuedLoader::SpewInfo()
 			{
 				asyncDuration = pFileJob->m_FinishTime - pFileJob->m_SubmitTime;
 			}
-
-			if ( pFileJob->m_Priority != lastPriority )
+			
+			if ( pFileJob->m_bLateQueued != lastLateState )
+			{
+				if ( pFileJob->m_bLateQueued )
+				{
+					Warning( "---- LATE QUEUED JOBS ----\n" );
+				}
+				lastLateState = pFileJob->m_bLateQueued;
+			}
+			
+			if ( !pFileJob->m_bLateQueued && pFileJob->m_Priority != lastPriority )
 			{
 				switch ( pFileJob->m_Priority )
 				{
@@ -1270,14 +1375,27 @@ void CQueuedLoader::SpewInfo()
 			}
 
 			char szFilename[MAX_PATH];
-			Msg( "Submit:%5dms AsyncDuration:%5dms Tag:%d Thread:%8.8x Size:%7d %s%s\n", 
-					pFileJob->m_SubmitTime - m_StartTime, 
-					asyncDuration, 
-					pFileJob->m_SubmitTag,
-					pFileJob->m_ThreadId,
-					pFileJob->m_nActualBytesRead,
-					pAnonymousStatus,
-					GetFilename( pFileJob->m_hFilename, szFilename, sizeof( szFilename ) ) );
+			char szMessage[1024];
+			V_snprintf( 
+				szMessage, 
+				sizeof( szMessage ), 
+				"Submit:%5dms AsyncDuration:%5dms Tag:%d Thread:%8.8x Size:%7d %s%s", 
+				pFileJob->m_SubmitTime - m_StartTime, 
+				asyncDuration, 
+				pFileJob->m_SubmitTag,
+				pFileJob->m_ThreadId,
+				pFileJob->m_nActualBytesRead,
+				pAnonymousStatus,
+				GetFilename( pFileJob->m_hFilename, szFilename, sizeof( szFilename ) ) );
+
+			if ( pFileJob->m_bLateQueued )
+			{
+				Warning( "%s\n", szMessage );
+			}
+			else
+			{
+				Msg( "%s\n", szMessage );
+			}
 
 			iIndex = m_SubmittedJobs.Next( iIndex );
 		}
@@ -1285,8 +1403,23 @@ void CQueuedLoader::SpewInfo()
 		Msg( "%d Total Jobs\n", m_SubmittedJobs.Count() );
 	}
 
-	Msg( "%d Queued Jobs\n", (int)g_nQueuedJobs );
-	Msg( "%d Active Jobs\n", (int)g_nActiveJobs );
+	Msg( "\nExcludes:\n" );
+	for ( int i = 0; i < m_ExcludeResourceNames.Count(); i++ )
+	{
+		char szFilename[MAX_PATH] = "";
+		GetFilename( m_ExcludeResourceNames[i], szFilename, sizeof( szFilename ) );
+		Msg( "%s\n", szFilename );
+	}
+
+	Msg( "\nLayout Order:\n" );
+	for ( int i = 0; i < g_DVDLayout.Count(); i++ )
+	{
+		Msg( "%s\n", g_DVDLayout[i].String() );
+	}
+
+	Msg( "\n" );
+	Msg( "%d Queued Jobs\n", ( int ) g_nQueuedJobs );
+	Msg( "%d Active Jobs\n", ( int ) g_nActiveJobs );
 	Msg( "Peak IO Memory: %.2f MB\n", (float)g_nIOMemoryPeak / ( 1024.0f * 1024.0f ) );
 	Msg( "Peak Anonymous IO Memory: %.2f MB\n", (float)g_nAnonymousIOMemoryPeak / ( 1024.0f * 1024.0f ) );
 	Msg( "  Total Anonymous Claimed: %d\n", totalClaimed );
@@ -1346,6 +1479,8 @@ void CQueuedLoader::PurgeUnreferencedResources()
 	purgeOrder[numPurges++] = RESOURCEPRELOAD_MODEL;
 	purgeOrder[numPurges++] = RESOURCEPRELOAD_CUBEMAP;
 	purgeOrder[numPurges++] = RESOURCEPRELOAD_MATERIAL;
+	// 'gpubufferallocator' must be LAST so that it can reclaim released physical memory
+	purgeOrder[numPurges++] = RESOURCEPRELOAD_GPUBUFFERALLOCATOR;
 	
 	// iterate according to order
 	for ( int i = 0; i < numPurges; i++ )
@@ -1362,19 +1497,53 @@ void CQueuedLoader::PurgeUnreferencedResources()
 
 
 //-----------------------------------------------------------------------------
-// Invoke the loader systems to purge all resources, if possible
+// Invoke the loader systems to purge all resources, if possible.
+// NOT meant to be used when transitioning to the same map.
+// This trips expensive resource eviction.
 //-----------------------------------------------------------------------------
-void CQueuedLoader::PurgeAll() 
+void CQueuedLoader::PurgeAll( ResourcePreload_t *pDontPurgeList, int nPurgeListSize ) 
 {
 	ResourcePreload_t purgeOrder[RESOURCEPRELOAD_COUNT];
 
+	// default purge all
+	unsigned int bPurgeMask = 0xFFFFFFFF;
+
+	// caller can narrow purge and inhibit specific resources
+	if ( pDontPurgeList && nPurgeListSize > 0 )
+	{
+		for ( int i = 0; i < nPurgeListSize; i++ )
+		{
+			bPurgeMask &= ~( 1 << pDontPurgeList[i] );
+		}
+	}
+
 	// the purge operations require a specific order (models and cubemaps before materials)
 	int numPurges = 0;
-	purgeOrder[numPurges++] = RESOURCEPRELOAD_SOUND;
-	purgeOrder[numPurges++] = RESOURCEPRELOAD_STATICPROPLIGHTING;
-	purgeOrder[numPurges++] = RESOURCEPRELOAD_MODEL;
-	purgeOrder[numPurges++] = RESOURCEPRELOAD_CUBEMAP;
-	purgeOrder[numPurges++] = RESOURCEPRELOAD_MATERIAL;
+	if ( bPurgeMask & ( 1 << RESOURCEPRELOAD_SOUND ) )
+	{
+		purgeOrder[numPurges++] = RESOURCEPRELOAD_SOUND;
+	}
+	if ( bPurgeMask & ( 1 << RESOURCEPRELOAD_STATICPROPLIGHTING ) )
+	{
+		purgeOrder[numPurges++] = RESOURCEPRELOAD_STATICPROPLIGHTING;
+	}
+	if ( bPurgeMask & ( 1 << RESOURCEPRELOAD_MODEL ) )
+	{
+		purgeOrder[numPurges++] = RESOURCEPRELOAD_MODEL;
+	}
+	if ( bPurgeMask & ( 1 << RESOURCEPRELOAD_CUBEMAP ) )
+	{
+		purgeOrder[numPurges++] = RESOURCEPRELOAD_CUBEMAP;
+	}
+	if ( bPurgeMask & ( 1 << RESOURCEPRELOAD_MATERIAL ) )
+	{
+		purgeOrder[numPurges++] = RESOURCEPRELOAD_MATERIAL;
+	}
+	// 'gpubufferallocator' must be LAST so that it can reclaim released physical memory
+	if ( bPurgeMask & ( 1 << RESOURCEPRELOAD_GPUBUFFERALLOCATOR ) )
+	{
+		purgeOrder[numPurges++] = RESOURCEPRELOAD_GPUBUFFERALLOCATOR;
+	}
 
 	// iterate according to order
 	for ( int i = 0; i < numPurges; i++ )
@@ -1385,7 +1554,10 @@ void CQueuedLoader::PurgeAll()
 			m_pLoaders[loader]->PurgeAll();
 		}
 	}
-	*m_szMapNameToCompareSame = 0;
+
+	// any purge means that we can no longer supply the "same map" loading hint
+	// hopefully the caller does not invoke a PurgeAll() when transitioning to the same map
+	*m_szMapNameToCompareSame = '\0';
 }
 
 
@@ -1400,68 +1572,61 @@ void CQueuedLoader::GetJobRequests()
 	m_bCanBatch = true;
 	m_bBatching = true;
 
-	float t0 = Plat_FloatTime();
+	float t0, flLastUpdateT;
+	t0 = Plat_FloatTime();
+	CJob *jobs[5];
 
-	if ( !IsPC() && !m_bDynamic )
+	// cubemap textures must be first to install correctly before their cubemap materials are built (and precache the cubmeap textures)
+	// cannot be overlapped, must run serially
+	BuildResources( m_pLoaders[RESOURCEPRELOAD_CUBEMAP], &m_ResourceNames[RESOURCEPRELOAD_CUBEMAP], &m_LoaderTimes[RESOURCEPRELOAD_CUBEMAP] );	
+
+	// Overlapping these is not critical in any way, total time is currently < 2 seconds.
+	// These operations flood calls (AddJob) back into the queued loader (which has to mutex its lists),
+	// so in fact it's slightly slower to queue these at this stage. As these routines age they may become more heavyweight.
+	jobs[0] = g_pThreadPool->QueueCall( BuildResources, m_pLoaders[RESOURCEPRELOAD_SOUND], &m_ResourceNames[RESOURCEPRELOAD_SOUND], &m_LoaderTimes[RESOURCEPRELOAD_SOUND] );	
+	jobs[1] = g_pThreadPool->QueueCall( BuildMaterialResources, m_pLoaders[RESOURCEPRELOAD_MATERIAL], &m_ResourceNames[RESOURCEPRELOAD_MATERIAL], &m_LoaderTimes[RESOURCEPRELOAD_MATERIAL] );
+	jobs[2] = g_pThreadPool->QueueCall( BuildResources, m_pLoaders[RESOURCEPRELOAD_STATICPROPLIGHTING], &m_ResourceNames[RESOURCEPRELOAD_STATICPROPLIGHTING], &m_LoaderTimes[RESOURCEPRELOAD_STATICPROPLIGHTING] );	
+	jobs[3] = g_pThreadPool->QueueCall( BuildResources, m_pLoaders[RESOURCEPRELOAD_MODEL], &m_ResourceNames[RESOURCEPRELOAD_MODEL], &m_LoaderTimes[RESOURCEPRELOAD_MODEL] );	
+	jobs[4] = g_pThreadPool->QueueCall( BuildResources, m_pLoaders[RESOURCEPRELOAD_ANONYMOUS], &m_ResourceNames[RESOURCEPRELOAD_ANONYMOUS], &m_LoaderTimes[RESOURCEPRELOAD_ANONYMOUS] );
+
+	// all jobs must finish
+	flLastUpdateT = -1000.0f;
+	// Update as if this takes 2 seconds
+	float flDelta = ( PROGRESS_CREATEDRESOURCES - PROGRESS_PARSEDRESLIST ) * 0.03 / 2.0f;
+	float flProgress = PROGRESS_PARSEDRESLIST;
+	while( true )
 	{
-		// cubemap textures must be first to install correctly before their cubemap materials are built (and precache the cubmeap textures)
-		// cannot be overlapped, must run serially
-		BuildResources( m_pLoaders[RESOURCEPRELOAD_CUBEMAP], &m_ResourceNames[RESOURCEPRELOAD_CUBEMAP], &m_LoaderTimes[RESOURCEPRELOAD_CUBEMAP] );	
-
-		// Overlapping these is not critical in any way, total time is currently < 2 seconds.
-		// These operations flood calls (AddJob) back into the queued loader (which has to mutex its lists),
-		// so in fact it's slightly slower to queue these at this stage. As these routines age they may become more heavyweight.
-		CJob *jobs[5];
-		jobs[0] = g_pThreadPool->QueueCall( BuildResources, m_pLoaders[RESOURCEPRELOAD_SOUND], &m_ResourceNames[RESOURCEPRELOAD_SOUND], &m_LoaderTimes[RESOURCEPRELOAD_SOUND] );	
-		jobs[1] = g_pThreadPool->QueueCall( BuildMaterialResources, m_pLoaders[RESOURCEPRELOAD_MATERIAL], &m_ResourceNames[RESOURCEPRELOAD_MATERIAL], &m_LoaderTimes[RESOURCEPRELOAD_MATERIAL] );
-		jobs[2] = g_pThreadPool->QueueCall( BuildResources, m_pLoaders[RESOURCEPRELOAD_STATICPROPLIGHTING], &m_ResourceNames[RESOURCEPRELOAD_STATICPROPLIGHTING], &m_LoaderTimes[RESOURCEPRELOAD_STATICPROPLIGHTING] );	
-		jobs[3] = g_pThreadPool->QueueCall( BuildResources, m_pLoaders[RESOURCEPRELOAD_MODEL], &m_ResourceNames[RESOURCEPRELOAD_MODEL], &m_LoaderTimes[RESOURCEPRELOAD_MODEL] );	
-		jobs[4] = g_pThreadPool->QueueCall( BuildResources, m_pLoaders[RESOURCEPRELOAD_ANONYMOUS], &m_ResourceNames[RESOURCEPRELOAD_ANONYMOUS], &m_LoaderTimes[RESOURCEPRELOAD_ANONYMOUS] );
-
-		// all jobs must finish
-		float flLastUpdateT = -1000.0f;
-		// Update as if this takes 2 seconds
-		float flDelta = ( PROGRESS_CREATEDRESOURCES - PROGRESS_PARSEDRESLIST ) * 0.03 / 2.0f;
-		float flProgress = PROGRESS_PARSEDRESLIST;
-		while( true )
-		{
-			bool bIsDone = true;
-			for ( int i=0; i<ARRAYSIZE( jobs ); i++ )
-			{
-				if ( !jobs[i]->IsFinished() )
-				{
-					bIsDone = false;
-					break;
-				}
-			}
-			if ( bIsDone )
-				break;
-
-			// Can't sleep; that will allow this thread to be used by the thread pool
-			float newt = Plat_FloatTime();
-			if ( newt - flLastUpdateT > .03 )
-			{
-				m_pProgress->UpdateProgress( flProgress );
-				flProgress = clamp( flProgress + flDelta, PROGRESS_PARSEDRESLIST, PROGRESS_CREATEDRESOURCES );
-
-				// Necessary to take into account any waits for vsync
-				flLastUpdateT = Plat_FloatTime();
-			}
-		}
-
+		bool bIsDone = true;
 		for ( int i=0; i<ARRAYSIZE( jobs ); i++ )
 		{
-			jobs[i]->Release();
+			if ( !jobs[i]->IsFinished() )
+			{
+				bIsDone = false;
+				break;
+			}
+		}
+		if ( bIsDone )
+			break;
+
+		// Can't sleep; that will allow this thread to be used by the thread pool
+		float newt = Plat_FloatTime();
+		if ( newt - flLastUpdateT > .03 )
+		{
+#if defined( _PS3 )
+			AUTO_LOCK_FM( m_sRendererMutex );
+			CInterlockedIntAutoIncrementer autoIncrementRendererMutex( m_nRendererMutexProgressBarUnlockCount );
+#endif
+			m_pProgress->UpdateProgress( flProgress );
+			flProgress = clamp( flProgress + flDelta, PROGRESS_PARSEDRESLIST, PROGRESS_CREATEDRESOURCES );
+
+			// Necessary to take into account any waits for vsync
+			flLastUpdateT = Plat_FloatTime();
 		}
 	}
-	else
+
+	for ( int i=0; i<ARRAYSIZE( jobs ); i++ )
 	{
-		BuildResources( m_pLoaders[RESOURCEPRELOAD_CUBEMAP], &m_ResourceNames[RESOURCEPRELOAD_CUBEMAP], &m_LoaderTimes[RESOURCEPRELOAD_CUBEMAP] );	
-		BuildResources( m_pLoaders[RESOURCEPRELOAD_SOUND], &m_ResourceNames[RESOURCEPRELOAD_SOUND], &m_LoaderTimes[RESOURCEPRELOAD_SOUND] );	
-		BuildMaterialResources( m_pLoaders[RESOURCEPRELOAD_MATERIAL], &m_ResourceNames[RESOURCEPRELOAD_MATERIAL], &m_LoaderTimes[RESOURCEPRELOAD_MATERIAL] );
-		BuildResources( m_pLoaders[RESOURCEPRELOAD_STATICPROPLIGHTING], &m_ResourceNames[RESOURCEPRELOAD_STATICPROPLIGHTING], &m_LoaderTimes[RESOURCEPRELOAD_STATICPROPLIGHTING] );	
-		BuildResources( m_pLoaders[RESOURCEPRELOAD_MODEL], &m_ResourceNames[RESOURCEPRELOAD_MODEL], &m_LoaderTimes[RESOURCEPRELOAD_MODEL] );	
-		BuildResources( m_pLoaders[RESOURCEPRELOAD_ANONYMOUS], &m_ResourceNames[RESOURCEPRELOAD_ANONYMOUS], &m_LoaderTimes[RESOURCEPRELOAD_ANONYMOUS] );
+		jobs[i]->Release();
 	}
 
 	if ( g_QueuedLoader.GetSpewDetail() & LOADER_DETAIL_TIMING )
@@ -1485,6 +1650,14 @@ void CQueuedLoader::AddResourceToTable( const char *pFilename )
 	{
 		// unknown
 		// all resources are identified by their extension
+		return;
+	}
+
+	if ( pFilename[0] == '*' )
+	{
+		// this is a job exclusion, add to exclusion list
+		FileNameHandle_t hFilename = m_Filenames.FindOrAddFileName( pFilename + 1 );
+		m_ExcludeResourceNames.InsertNoSort( hFilename );
 		return;
 	}
 
@@ -1578,6 +1751,7 @@ void CQueuedLoader::ParseResourceList( CUtlBuffer &resourceList )
 	characterset_t breakSet;
 	CharacterSetBuild( &breakSet, "" );
 	char szToken[MAX_PATH];
+	int nCount = 0;
 	for ( ;; )
 	{
 		int nTokenSize = resourceList.ParseToken( &breakSet, szToken, sizeof( szToken ) );
@@ -1585,8 +1759,13 @@ void CQueuedLoader::ParseResourceList( CUtlBuffer &resourceList )
 		{
 			break;
 		}
-
 		AddResourceToTable( szToken );
+		nCount++;
+		// Keep the spinner going!
+		if ( ( nCount % 1200 ) == 0 )
+		{
+			m_pProgress->UpdateProgress( PROGRESS_GOTRESLIST );
+		}
 	}
 
 	// add any additional resources
@@ -1600,12 +1779,17 @@ void CQueuedLoader::ParseResourceList( CUtlBuffer &resourceList )
 		AddResourceToTable( m_AdditionalResources.String( i ) );
 	}
 
+	// all done with adds
+	m_ExcludeResourceNames.RedoSort();
+
 	if ( g_QueuedLoader.GetSpewDetail() )
 	{
 		for ( int i = RESOURCEPRELOAD_UNKNOWN+1; i < RESOURCEPRELOAD_COUNT; i++ )
 		{
 			Msg( "QueuedLoader: %s: %d Entries\n", g_ResourceLoaderNames[i], m_ResourceNames[i].Count() );
 		}
+
+		Msg( "QueuedLoader: Excludes: %d Entries\n", m_ExcludeResourceNames.Count() );
 	}
 
 	m_pProgress->UpdateProgress( PROGRESS_PARSEDRESLIST );
@@ -1614,14 +1798,15 @@ void CQueuedLoader::ParseResourceList( CUtlBuffer &resourceList )
 //-----------------------------------------------------------------------------
 // Mark the start of the queued loading process.
 //-----------------------------------------------------------------------------
-bool CQueuedLoader::BeginMapLoading( const char *pMapName, bool bLoadForHDR, bool bOptimizeMapReload )
+bool CQueuedLoader::BeginMapLoading( const char *pMapName, bool bLoadForHDR, bool bOptimizeMapReload, void (*pfnBeginMapLoadingCallback)( int nStage ) )
 {
 	if ( IsPC() )
 	{
 		return false;
 	}
 
-	if ( CommandLine()->FindParm( "-noqueuedload" ) || ( g_pFullFileSystem->GetDVDMode() != DVDMODE_STRICT ) )
+	if ( CommandLine()->FindParm( "-noqueuedload" ) ||  
+		CommandLine()->FindParm( "-noqueuedloader" ) )
 	{
 		return false;
 	}
@@ -1635,24 +1820,39 @@ bool CQueuedLoader::BeginMapLoading( const char *pMapName, bool bLoadForHDR, boo
 
 	COM_TimestampedLog( "CQueuedLoader::BeginMapLoading" );
 
+	GetDVDLayout();
+
 	// set the IO throttle markers based on available memory
 	// these safety watermarks throttle the i/o from flooding memory, when the cores cannot keep up
 	// the delta must be larger than any single operation, otherwise deadlock
 	// markers that are too close will cause excessive suspension
-	size_t usedMemory, freeMemory;
-	MemAlloc_GlobalMemoryStatus( &usedMemory, &freeMemory );
-	if ( freeMemory >= 64*1024*1024 )
+	if ( loader_throttle_io.GetInt() )
 	{
-		// lots of available memory, can afford to have let the i/o get ahead
-		g_nHighIOSuspensionMark = 10*1024*1024;
-		g_nLowIOSuspensionMark = 2*1024*1024;
+		size_t usedMemory, freeMemory;
+		g_pMemAlloc->GlobalMemoryStatus( &usedMemory, &freeMemory );
+		if ( freeMemory >= 64*1024*1024 )
+		{
+			// lots of available memory, can afford to have let the i/o get ahead
+			g_nHighIOSuspensionMark = 10*1024*1024;
+			g_nLowIOSuspensionMark = 2*1024*1024;
+		}
+		else
+		{
+			// low memory, suspend the i/o more frequently 
+			g_nHighIOSuspensionMark = 5*1024*1024;
+			g_nLowIOSuspensionMark = 1*1024*1024;
+		}
 	}
 	else
 	{
-		// low memory, suspend the i/o more frequently 
-		g_nHighIOSuspensionMark = 5*1024*1024;
-		g_nLowIOSuspensionMark = 1*1024*1024;
+		// no IO throttling
+		g_nHighIOSuspensionMark = 512*1024*1024;
+		g_nLowIOSuspensionMark = 512*1024*1024;
 	}
+
+	// default disabled
+	// can force an artificial i/o suspension, for debugging only
+	g_nForceSuspendIO = 0;
 
 	if ( GetSpewDetail() )
 	{
@@ -1660,7 +1860,6 @@ bool CQueuedLoader::BeginMapLoading( const char *pMapName, bool bLoadForHDR, boo
 	}
 
 	m_bStarted = true;
-	m_bDynamic = false;
 	m_bLoadForHDR = bLoadForHDR;
 
 	// map pak will be accessed asynchronously throughout loading and into game frame
@@ -1686,7 +1885,7 @@ bool CQueuedLoader::BeginMapLoading( const char *pMapName, bool bLoadForHDR, boo
 	m_bSameMap = bOptimizeMapReload && ( V_stricmp( pMapName, m_szMapNameToCompareSame ) == 0 );
 	if ( m_bSameMap )
 	{
-		// Data will persist (so reloading a map is v. fast)
+		// Data will persist (so reloading a map is fast)
 	}
 	else
 	{
@@ -1703,13 +1902,17 @@ bool CQueuedLoader::BeginMapLoading( const char *pMapName, bool bLoadForHDR, boo
 	V_FileBase( pMapName, szBaseName, sizeof( szBaseName ) );
 	V_snprintf( szFilename, sizeof( szFilename ), "reslists_xbox/%s%s.lst", szBaseName, GetPlatformExt() );
 
-	MEM_ALLOC_CREDIT();
-
 	CUtlBuffer resListBuffer( 0, 0, CUtlBuffer::TEXT_BUFFER );
 	if ( !g_pFullFileSystem->ReadFile( szFilename, "GAME", resListBuffer, 0, 0 ) )
 	{
 		// very bad, a valid reslist is critical
 		DevWarning( "QueuedLoader: Failed to get reslist '%s', Non-Optimal Loading.\n", szFilename );
+		if ( IsGameConsole() )
+		{
+			// We can't ship with this; it's fatal.
+			Msg( "\n\n\n########\n######## BAD IMAGE: cannot load map reslist (%s)!\n########\n\n\n\n", szFilename );
+			DebuggerBreakIfDebugging();
+		}
 		m_bActive = false;
 		return false;
 	}
@@ -1731,6 +1934,7 @@ bool CQueuedLoader::BeginMapLoading( const char *pMapName, bool bLoadForHDR, boo
 
 	// due to its size, the bsp load is a lengthy i/o operation
 	// this causes a non-batched async i/o operation to commence immediately
+	m_pLoaders[RESOURCEPRELOAD_MODEL]->PrepareForCreate( m_bSameMap );
 	if ( !m_pLoaders[RESOURCEPRELOAD_MODEL]->CreateResource( pMapName ) )
 	{
 		// very bad, a valid bsp is critical
@@ -1747,6 +1951,11 @@ bool CQueuedLoader::BeginMapLoading( const char *pMapName, bool bLoadForHDR, boo
 
 	// event each loader to discard dead resources
 	PurgeUnreferencedResources();
+
+	if ( pfnBeginMapLoadingCallback )
+	{
+		(*pfnBeginMapLoadingCallback)( 1 );
+	}
 
 	// sort and start async fulfilling the i/o requests
 	// waits for all "must complete" jobs to finish
@@ -1776,6 +1985,18 @@ void CQueuedLoader::EndMapLoading( bool bAbort )
 	/////////////////////////////////////////////////////
 	bAbort = false;
 
+	bool bShutdownAppRequest = false;
+#ifdef _PS3
+	bShutdownAppRequest = GetTLSGlobals()->bNormalQuitRequested;
+#endif
+
+	// To satisfy system shutdown request, purge all pending jobs
+	// that haven't been submitted yet
+	if ( bShutdownAppRequest )
+	{
+		m_PendingJobs.Purge();
+	}
+
 	if ( m_bActive )
 	{
 		if ( bAbort )
@@ -1784,13 +2005,52 @@ void CQueuedLoader::EndMapLoading( bool bAbort )
 		}
 		else
 		{
+			if ( GetSpewDetail() )
+			{
+				// Under normal HDD circumstances this would be 0, the HDD can deliver fast enough
+				// that the jobs are done before the legacy load finishes. Under DVD maybe a few.
+				// When the debugging loader_defer_non_critical_jobs convar is active this will
+				// be a substantial portion due to it deferring all those jobs to now, to stress test
+				// this final phase.
+				Msg( "QueuedLoader: Finishing %d Jobs\n", (int)g_nJobsToFinishBeforePlay );
+			}
+
+			// We have unexplained GPU hangs, all of them die inside the CLoaderMemAlloc
+			// as we are trying to drive the loading progres below.
+			m_pProgress->PauseNonInteractiveProgress( true );
+
+			// clear any possible suspension and prevent any possible suspension from occurring
+			g_nForceSuspendIO = 0;
+			AdjustAsyncIOSpeed();
+
 			// finish all outstanding priority jobs
 			SubmitPendingJobs();
-			while ( g_nHighPriorityJobs != 0 || g_nJobsToFinishBeforePlay != 0 )
+
+			// Upon shutdown we need to abort all jobs that have already been
+			// submitted since they can take a very long time to finish
+			if ( bShutdownAppRequest )
 			{
-				// yield some time
-				g_pThreadPool->Yield( MAIN_THREAD_YIELD_TIME );
+				// we need to flush IO before aborting thread pool, because IO jobs are constantly spawning compute jobs in g_pThreadPool
+				// in case we quit during loading a level
+				g_pFullFileSystem->AsyncFlush();
+
+				g_pThreadPool->AbortAll();
+				g_pFullFileSystem->AsyncFlush();
+				g_pFullFileSystem->RemoveAllSearchPaths();
+				m_pProgress->UpdateProgress( PROGRESS_END, true );
 			}
+			else
+			{
+				while ( g_nHighPriorityJobs != 0 || g_nJobsToFinishBeforePlay != 0 )
+				{
+					// yield some time
+					g_pThreadPool->Yield( MAIN_THREAD_YIELD_TIME );
+					m_pProgress->UpdateProgress( PROGRESS_END, true );
+				}
+			}
+
+			// Restore
+			m_pProgress->PauseNonInteractiveProgress( false );
 		}
 
 		m_EndTime = Plat_MSTime();
@@ -1823,7 +2083,7 @@ void CQueuedLoader::EndMapLoading( bool bAbort )
 		if ( g_nIOMemory || g_nAnonymousIOMemory )
 		{
 			// expected to be zero, otherwise logic flaw
-			DevWarning( "CQueuedLoader: Unclaimed I/O memory: total:%d anonymous:%d\n", (int)g_nIOMemory, (int)g_nAnonymousIOMemory );
+			DevWarning( "QueuedLoader: Unclaimed I/O memory: total:%d anonymous:%d\n", ( int ) g_nIOMemory, ( int ) g_nAnonymousIOMemory );
 			g_nIOMemory = 0;
 			g_nAnonymousIOMemory = 0;
 		}
@@ -1868,16 +2128,6 @@ bool CQueuedLoader::IsBatching() const
 	return m_bBatching;
 }
 
-
-//-----------------------------------------------------------------------------
-// Returns true if loader is batching
-//-----------------------------------------------------------------------------
-bool CQueuedLoader::IsDynamic() const
-{
-	return m_bDynamic;
-}
-
-
 int CQueuedLoader::GetSpewDetail() const
 {
 	int spewDetail = loader_spew_info.GetInt();
@@ -1889,90 +2139,7 @@ int CQueuedLoader::GetSpewDetail() const
 	return 1 << ( spewDetail - 1 );
 }
 
-
-void CQueuedLoader::DynamicLoadMapResource( const char *pFilename, DynamicResourceCallback_t pCallback, void *pContext, void *pContext2 )
+unsigned int CQueuedLoader::GetStartTime()
 {
-	Assert( m_bActive == false );
-
-	m_bActive = true;
-	m_bDynamic = true;
-	m_DynamicFileName = pFilename;
-	m_pfnDynamicCallback = pCallback;
-	m_pDynamicContext = pContext;
-	m_pDynamicContext2 = pContext2;
-
-	CleanQueue();
-	AddResourceToTable( m_DynamicFileName );
-
-	// run the distributed precache loaders, generating a batch of i/o requests
-	GetJobRequests();
-
-	// sort and start async fulfilling the i/o requests
-	Assert( m_bBatching && g_nActiveJobs == 0 );
-	SubmitBatchedJobs();
-	Assert( !m_bBatching );
+	return m_StartTime;
 }
-
-void CQueuedLoader::QueueDynamicLoadFunctor( CFunctor* pFunctor )
-{
-	AUTO_LOCK( m_FunctorQueueMutex );
-	m_FunctorQueue.AddToTail( pFunctor );
-}
-
-bool CQueuedLoader::CompleteDynamicLoad()
-{
-	Assert( m_bActive && m_bDynamic && !m_bBatching );
-	bool bDone = true;
-	if ( m_bDynamic )
-	{
-		CUtlVector< CFunctor* > functors;
-		{
-			AUTO_LOCK( m_FunctorQueueMutex );
-			functors.Swap( m_FunctorQueue );
-		}
-		FOR_EACH_VEC( functors, i )
-		{
-			( *functors[i] )();
-			functors[i]->Release();
-		}
-
-		{
-			AUTO_LOCK( m_FunctorQueueMutex );
-			bDone = m_FunctorQueue.Count() == 0 && g_nQueuedJobs == 0 && g_nActiveJobs == 0;
-		}
-
-		if ( bDone )
-		{
-			if ( m_pfnDynamicCallback )
-			{
-				( *m_pfnDynamicCallback )( m_DynamicFileName, m_pDynamicContext, m_pDynamicContext2 );
-			}
-			m_DynamicFileName.Clear();
-			m_bActive = false;
-			m_bDynamic = false;
-		}
-	}
-	return bDone;
-}
-
-void CQueuedLoader::QueueCleanupDynamicLoadFunctor( CFunctor* pFunctor )
-{
-	Assert( ThreadInMainThread() );
-
-	m_CleanupFunctorQueue.AddToTail( pFunctor );
-}
-
-bool CQueuedLoader::CleanupDynamicLoad()
-{
-	Assert( ThreadInMainThread() );
-
-	FOR_EACH_VEC( m_CleanupFunctorQueue, i )
-	{
-		( *m_CleanupFunctorQueue[i] )();
-		m_CleanupFunctorQueue[i]->Release();
-	}
-	m_CleanupFunctorQueue.Purge();
-
-	return true;
-}
-

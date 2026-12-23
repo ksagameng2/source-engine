@@ -85,7 +85,7 @@ void CClockDriftMgr::SetServerTick( int nTick )
 		TIME_TO_TICKS( (cl_clockdrift_max_ms_threadmode.GetFloat() / 1000.0) ) :
 		TIME_TO_TICKS( (cl_clockdrift_max_ms.GetFloat() / 1000.0) );
 
-	int clientTick = cl.GetClientTickCount() + g_ClientGlobalVariables.simTicksThisFrame - 1;
+	int clientTick = GetBaseLocalClient().GetClientTickCount() + g_ClientGlobalVariables.simTicksThisFrame - 1;
 	if ( cl_clock_correction_force_server_tick.GetInt() == 999 )
 	{
 		// If this is the first tick from the server, or if we get further than cl_clockdrift_max_ticks off, then 
@@ -95,10 +95,10 @@ void CClockDriftMgr::SetServerTick( int nTick )
 			 abs(nTick - clientTick) > nMaxDriftTicks
 			)
 		{
-			cl.SetClientTickCount( nTick - (g_ClientGlobalVariables.simTicksThisFrame - 1) );
-			if ( cl.GetClientTickCount() < cl.oldtickcount )
+			GetBaseLocalClient().SetClientTickCount( nTick - (g_ClientGlobalVariables.simTicksThisFrame - 1) );
+			if ( GetBaseLocalClient().GetClientTickCount() < GetBaseLocalClient().oldtickcount )
 			{
-				cl.oldtickcount = cl.GetClientTickCount();
+				GetBaseLocalClient().oldtickcount = GetBaseLocalClient().GetClientTickCount();
 			}
 			memset( m_ClockOffsets, 0, sizeof( m_ClockOffsets ) );
 		}
@@ -106,7 +106,7 @@ void CClockDriftMgr::SetServerTick( int nTick )
 	else
 	{
 		// Used for testing..
-		cl.SetClientTickCount( nTick + cl_clock_correction_force_server_tick.GetInt() );
+		GetBaseLocalClient().SetClientTickCount( nTick + cl_clock_correction_force_server_tick.GetInt() );
 	}
 
 	// adjust the clock offset by the clock with thread mode compensation
@@ -177,7 +177,7 @@ void CClockDriftMgr::ShowDebugInfo( float flAdjustment )
 	if ( IsClockCorrectionEnabled() )
 	{
 		int high=-999, low=999;
-		int exactDiff = cl.GetClientTickCount() - m_nServerTick;
+		int exactDiff = GetBaseLocalClient().GetClientTickCount() - m_nServerTick;
 		for ( int i=0; i < NUM_CLOCKDRIFT_SAMPLES; i++ )
 		{
 			high = max( (float)high, m_ClockOffsets[i] );

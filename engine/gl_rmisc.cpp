@@ -28,6 +28,7 @@
 #include "Overlay.h"
 #include "vmodes.h"
 #include "tier1/utlbuffer.h"
+#include "paint.h"
 #include "vtf/vtf.h"
 #include "bitmap/imageformat.h"
 #include "cbenchmark.h"
@@ -168,9 +169,18 @@ CON_COMMAND_F( r_cleardecals, "Usage r_cleardecals <permanent>.", FCVAR_CLIENTCM
 //-----------------------------------------------------------------------------
 void R_LoadWorldGeometry( bool bDXChange )
 {
+	CUtlVector< uint32 > paintData;
+	if ( g_PaintManager.m_bShouldRegister )
+	{
+		g_PaintManager.GetPaintmapDataRLE( paintData );
+	}
+
 	// Recreate the sortinfo arrays ( ack, uses new/delete right now ) because doing it with Hunk_AllocName will
 	//  leak through every connect that doesn't wipe the hunk ( "reconnect" )
 	MaterialSystem_DestroySortinfo();
+
+	//register paint maps
+	MaterialSystem_RegisterPaintSurfaces();
 
 	MaterialSystem_RegisterLightmapSurfaces();
 
@@ -215,6 +225,12 @@ void R_LoadWorldGeometry( bool bDXChange )
 		R_BrushBatchInit();
 		R_DecalReSortMaterials();
 		OverlayMgr()->ReSortMaterials();
+	}
+
+	if ( g_PaintManager.m_bShouldRegister )
+	{
+		g_PaintManager.LoadPaintmapDataRLE( paintData );
+		paintData.Purge();
 	}
 }
 

@@ -72,6 +72,7 @@ public: // IServerMessageHandlers
 	PROCESS_SVC_MESSAGE( Prefetch );
 	PROCESS_SVC_MESSAGE( GameEventList );
 	PROCESS_SVC_MESSAGE( Menu );
+	PROCESS_SVC_MESSAGE( PaintmapData );
 
 public:
 	void SendPacket();

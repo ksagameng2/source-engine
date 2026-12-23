@@ -8,6 +8,9 @@
 //===========================================================================//
 
 #include "client_pch.h"
+#include "cl_splitscreen.h"
+#include "cmd.h"
+#include "snd_sfx.h"
 #include "sound.h"
 #include <inetchannel.h>
 #include "checksum_engine.h"
@@ -83,7 +86,6 @@ extern IVEngineClient *engineClient;
 void R_UnloadSkys( void );
 void CL_ResetEntityBits( void );
 void EngineTool_UpdateScreenshot();
-void WriteConfig_f( ConVar *var, const char *pOldString );
 
 // If we get more than 250 messages in the incoming buffer queue, dump any above this #
 #define MAX_INCOMING_MESSAGES		250
@@ -97,7 +99,7 @@ extern ConVar rcon_password;
 extern ConVar host_framerate;
 extern ConVar cl_clanid;
 
-ConVar sv_unlockedchapters( "sv_unlockedchapters", "1", FCVAR_ARCHIVE | FCVAR_ARCHIVE_XBOX, "Highest unlocked game chapter." );
+ConVar sv_unlockedchapters( "sv_unlockedchapters", "1", FCVAR_ARCHIVE , "Highest unlocked game chapter." );
 
 static ConVar tv_nochat	( "tv_nochat", "0", FCVAR_ARCHIVE | FCVAR_USERINFO, "Don't receive chat messages from other SourceTV spectators" );
 static ConVar cl_LocalNetworkBackdoor( "cl_localnetworkbackdoor", "1", 0, "Enable network optimizations for single player games." );
@@ -118,6 +120,10 @@ dlight_t		cl_dlights[MAX_DLIGHTS];
 dlight_t		cl_elights[MAX_ELIGHTS];
 CFastPointLeafNum g_DLightLeafAccessors[MAX_DLIGHTS];
 CFastPointLeafNum g_ELightLeafAccessors[MAX_ELIGHTS];
+int	g_ActiveDLightIndex[MAX_DLIGHTS];
+int g_ActiveELightIndex[MAX_ELIGHTS];
+int g_nNumActiveDLights = 0;
+int g_nNumActiveELights = 0;
 
 bool cl_takesnapshot = false;
 static bool cl_takejpeg = false;
@@ -183,28 +189,23 @@ void CL_ReloadFilesInList( IFileList *pFilesToReload )
 
 	S_ReloadFilesInList( pFilesToReload );
 
-	// Let the client at it (for particles)
-	if ( g_ClientDLL )
-	{
-		g_ClientDLL->ReloadFilesInList( pFilesToReload );
-	}
 }
 
 void CL_HandlePureServerWhitelist( CPureServerWhitelist *pWhitelist, /* out */ IFileList *&pFilesToReload )
 {
 	// Free the old whitelist and get the new one.
-	if ( cl.m_pPureServerWhitelist )
-		cl.m_pPureServerWhitelist->Release();
+	if ( GetBaseLocalClient().m_pPureServerWhitelist )
+		GetBaseLocalClient().m_pPureServerWhitelist->Release();
 
-	cl.m_pPureServerWhitelist = pWhitelist;
-	if ( cl.m_pPureServerWhitelist )
-		cl.m_pPureServerWhitelist->AddRef();
+	GetBaseLocalClient().m_pPureServerWhitelist = pWhitelist;
+	if ( GetBaseLocalClient().m_pPureServerWhitelist )
+		GetBaseLocalClient().m_pPureServerWhitelist->AddRef();
 
 	g_pFileSystem->RegisterFileWhitelist( pWhitelist, &pFilesToReload );
 
 	// Now that we've flushed any files that shouldn't have been on disk, we should have a CRC
 	// set that we can check with the server.
-	cl.m_bCheckCRCsWithServer = true;
+	GetBaseLocalClient().m_bCheckCRCsWithServer = true;
 }
 
 void PrintSvPureWhitelistClassification( const CPureServerWhitelist *pWhiteList )
@@ -239,10 +240,10 @@ void PrintSvPureWhitelistClassification( const CPureServerWhitelist *pWhiteList 
 
 void CL_PrintWhitelistInfo()
 {
-	PrintSvPureWhitelistClassification( cl.m_pPureServerWhitelist );
-	if ( cl.m_pPureServerWhitelist )
+	PrintSvPureWhitelistClassification( GetBaseLocalClient().m_pPureServerWhitelist );
+	if ( GetBaseLocalClient().m_pPureServerWhitelist )
 	{
-		cl.m_pPureServerWhitelist->PrintWhitelistContents();
+		GetBaseLocalClient().m_pPureServerWhitelist->PrintWhitelistContents();
 	}
 }
 
@@ -381,26 +382,15 @@ bool CL_IsPortalDemo()
 }
 
 
-#ifdef _XBOX
-extern void Host_WriteConfiguration( const char *dirname, const char *filename );
 //-----------------------------------------------------------------------------
-// Convar callback to write the user configuration 
-//-----------------------------------------------------------------------------
-void WriteConfig_f( ConVar *var, const char *pOldString )
-{
-	Host_WriteConfiguration( "xboxuser.cfg" );
-}
-#endif
-
-//-----------------------------------------------------------------------------
-// Purpose: If the client is in the process of connecting and the cl.signon hits
+// Purpose: If the client is in the process of connecting and the GetBaseLocalClient().signon hits
 //  is complete, make sure the client thinks its totally connected.
 //-----------------------------------------------------------------------------
 void CL_CheckClientState( void )
 {
 	// Setup the local network backdoor (we do this each frame so it can be toggled on and off).
 	bool useBackdoor = cl_LocalNetworkBackdoor.GetInt() && 
-						(cl.m_NetChannel ? cl.m_NetChannel->IsLoopback() : false) &&
+						(GetBaseLocalClient().m_NetChannel ? GetBaseLocalClient().m_NetChannel->IsLoopback() : false) &&
 						sv.IsActive() &&
 						!demorecorder->IsRecording() &&
 						!demoplayer->IsPlayingBack() &&
@@ -467,7 +457,7 @@ bool CL_CheckCRCs( const char *pszMap )
 	bool hashValid = false;
 	if ( g_ClientGlobalVariables.network_protocol > PROTOCOL_VERSION_17 )
 	{
-		hashValid = MD5_Compare( cl.serverMD5, mapMD5 );
+		hashValid = MD5_Compare( GetBaseLocalClient().serverMD5, mapMD5 );
 	}
 
 	// Hacked map
@@ -511,33 +501,39 @@ void CL_ReadPackets ( bool bFinalTick )
 	VPROF_BUDGET( "CL_ReadPackets", VPROF_BUDGETGROUP_OTHER_NETWORKING );
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );
 
+	// Before parsing any messages, assume we're in split player "slot 0"
+	splitscreen->SetActiveSplitScreenPlayerSlot( 0 );
+	splitscreen->SetLocalPlayerIsResolvable( __FILE__, __LINE__, false );
+
 	if ( !Host_ShouldRun() )
 		return;
-	
+
+	splitscreen->SetLocalPlayerIsResolvable( __FILE__, __LINE__, true );
+
 	// update client times/tick
 
-	cl.oldtickcount = cl.GetServerTickCount();
-	if ( !cl.IsPaused() )
+	GetBaseLocalClient().oldtickcount = GetBaseLocalClient().GetServerTickCount();
+	if ( !GetBaseLocalClient().IsPaused() )
 	{
-		cl.SetClientTickCount( cl.GetClientTickCount() + 1 );
+		GetBaseLocalClient().SetClientTickCount( GetBaseLocalClient().GetClientTickCount() + 1 );
 		
 		// While clock correction is off, we have the old behavior of matching the client and server clocks.
 		if ( !CClockDriftMgr::IsClockCorrectionEnabled() )
-			cl.SetServerTickCount( cl.GetClientTickCount() );
+			GetBaseLocalClient().SetServerTickCount( GetBaseLocalClient().GetClientTickCount() );
 
-		g_ClientGlobalVariables.tickcount = cl.GetClientTickCount();
-		g_ClientGlobalVariables.curtime = cl.GetTime();
+		g_ClientGlobalVariables.tickcount = GetBaseLocalClient().GetClientTickCount();
+		g_ClientGlobalVariables.curtime = GetBaseLocalClient().GetTime();
 	}
 	// 0 or tick_rate if simulating
-	g_ClientGlobalVariables.frametime = cl.GetFrameTime();
+	g_ClientGlobalVariables.frametime = GetBaseLocalClient().GetFrameTime();
 
 	// read packets, if any in queue
-	if ( demoplayer->IsPlayingBack() && cl.m_NetChannel )
+	if ( demoplayer->IsPlayingBack() && GetBaseLocalClient().m_NetChannel )
 	{
 		tmZoneFiltered( TELEMETRY_LEVEL0, 50, TMZF_NONE, "ReadPacket" );
 
 		// process data from demo file
-		cl.m_NetChannel->ProcessPlayback();
+		GetBaseLocalClient().m_NetChannel->ProcessPlayback();
 	}
 	else
 	{
@@ -545,7 +541,7 @@ void CL_ReadPackets ( bool bFinalTick )
 		{
 			tmZoneFiltered( TELEMETRY_LEVEL0, 50, TMZF_NONE, "ProcessSocket" );
 			// process data from net socket
-			NET_ProcessSocket( NS_CLIENT, &cl );
+			NET_ProcessSocket( NS_CLIENT, &GetBaseLocalClient() );
 		}
 	}
 
@@ -554,10 +550,10 @@ void CL_ReadPackets ( bool bFinalTick )
 	// Only check on final frame because that's when the server might send us a packet in single player.  This avoids
 	//  a bug where if you sit in the game code in the debugger then you get a timeout here on resuming the engine
 	//  because the timestep is > 1 tick because of the debugging delay but the server hasn't sent the next packet yet.  ywb 9/5/03
-	if ( (cl.m_NetChannel?cl.m_NetChannel->IsTimedOut():false) &&
+	if ( (GetBaseLocalClient().m_NetChannel?GetBaseLocalClient().m_NetChannel->IsTimedOut():false) &&
 		 bFinalTick &&
 		 !demoplayer->IsPlayingBack() &&
-		 cl.IsConnected() )
+		 GetBaseLocalClient().IsConnected() )
 	{
 		ConMsg ("\nServer connection timed out.\n");
 
@@ -573,6 +569,7 @@ void CL_ReadPackets ( bool bFinalTick )
 	}
 #endif
 
+	splitscreen->SetLocalPlayerIsResolvable( __FILE__, __LINE__, false );
 }
 
 //-----------------------------------------------------------------------------
@@ -626,10 +623,8 @@ void CL_ClearState ( void )
 	Host_FreeStateAndWorld( false );
 	Host_FreeToLowMark( false );
 
-	PhonemeMP3Shutdown();
-
 	// Wipe the remainder of the structure.
-	cl.Clear();
+	GetBaseLocalClient().Clear();
 }
 
 //-----------------------------------------------------------------------------
@@ -655,18 +650,90 @@ void CL_AddSound( const SoundInfo_t &sound )
 	g_SoundMessages.Insert( sound );
 }
 
+void CL_SndShow( const char *pName, const SoundInfo_t &pSound )
+{
+	if ( snd_show.GetInt() >= 2 )
+	{
+		DevMsg( "%i (seq %i) %s : src %d : ch %d : %d dB : vol %.2f : time %.3f (%.4f delay) @%.1f %.1f %.1f\n", 
+			host_framecount,
+			pSound.nSequenceNumber,
+			pName,
+			pSound.nEntityIndex, 
+			pSound.nChannel, 
+			pSound.Soundlevel, 
+			pSound.fVolume, 
+			GetBaseLocalClient().GetTime(),
+			pSound.fDelay,
+			pSound.vOrigin.x,
+			pSound.vOrigin.y,
+			pSound.vOrigin.z );
+	}
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Play sound packet
 // Input  : sound - 
 //-----------------------------------------------------------------------------
 void CL_DispatchSound( const SoundInfo_t &sound )
 {
-	int nSoundNum = sound.nSoundNum;
 
+	StartSoundParams_t params;
+
+	// we always want to do this when this flag is set - even if the delay is zero we need to precisely
+	// schedule this sound
+	if ( sound.nFlags & SND_DELAY )
+	{
+		// anything adjusted less than 100ms forward was probably scheduled this frame
+		if ( fabs(sound.fDelay) < 0.100f )
+		{
+			float soundtime = GetBaseLocalClient().m_flLastServerTickTime + sound.fDelay;
+			// this adjusts for host_thread_mode or any other cases where we're running more than one
+			// tick at a time, but we get network updates on the first tick
+			soundtime -= ((g_ClientGlobalVariables.simTicksThisFrame-1) * host_state.interval_per_tick);
+#if 0
+			static float lastSoundTime = 0;
+			Msg("[%.3f] Play %s at %.3f\n", soundtime - lastSoundTime, name, soundtime );
+			lastSoundTime = soundtime;
+#endif
+			// this sound was networked over from the server, use server clock
+			params.delay = S_ComputeDelayForSoundtime( soundtime, CLOCK_SYNC_SERVER );
+			if ( params.delay < 0 )
+			{
+				params.delay = 0;
+			}
+		}
+		else
+		{
+			params.delay = sound.fDelay;
+		}
+	}
+
+
+	// copy emitter params
+	params.staticsound = (sound.nChannel == CHAN_STATIC) ? true : false;
+	params.soundsource = sound.nEntityIndex;
+	params.entchannel = params.staticsound ? CHAN_STATIC : sound.nChannel;
+	params.origin = sound.vOrigin;
+	params.fvol = sound.fVolume;
+	params.soundlevel = sound.Soundlevel;
+	params.flags = sound.nFlags;
+	params.pitch = sound.nPitch;
+	params.fromserver = true;
+	params.delay = sound.fDelay;
+	params.speakerentity = sound.nSpeakerEntity;
+	params.m_bIsScriptHandle = ( sound.nFlags & SND_IS_SCRIPTHANDLE ) ? true : false ;
+
+	// handle soundentries separately
+	if ( params.m_bIsScriptHandle )
+	{
+		params.m_nSoundScriptHash = ( HSOUNDSCRIPTHASH ) sound.nSoundNum;
+		S_StartSoundEntry( params, sound.nRandomSeed );
+		return;
+	}
+
+	// get actual soundfile for old style
 	CSfxTable *pSfx;
-
 	char name[ MAX_QPATH ];
-
 	name[ 0 ] = 0;
 	if ( sound.bIsSentence )
 	{
@@ -676,89 +743,22 @@ void CL_DispatchSound( const SoundInfo_t &sound )
 		{
 			pSentenceName = "";
 		}
-
-		V_snprintf( name, sizeof( name ), "%c%s", CHAR_SENTENCE, pSentenceName );		
+		Q_snprintf( name, sizeof( name ), "%c%s", CHAR_SENTENCE, pSentenceName );
 		pSfx = S_DummySfx( name );
 	}
 	else
 	{
-		V_strncpy( name, cl.GetSoundName( sound.nSoundNum ), sizeof( name ) );
-
-		const char *pchTranslatedName = g_ClientDLL->TranslateEffectForVisionFilter( "sounds", name );
-		if ( V_strcmp( pchTranslatedName, name ) != 0 )
+		pSfx = GetBaseLocalClient().GetSound( sound.nSoundNum );
+		if ( ( pSfx != NULL ) && pSfx->m_bIsLateLoad )
 		{
-			V_strncpy( name, pchTranslatedName, sizeof( name ) );
-			nSoundNum = cl.LookupSoundIndex( name );
+			DevMsg("    Entity '%d' created the late load.\n", sound.nEntityIndex );
 		}
-
-		pSfx = cl.GetSound( nSoundNum );
+		Q_strncpy( name, GetBaseLocalClient().GetSoundName( sound.nSoundNum ), sizeof( name ) );
 	}
-
-	if ( snd_show.GetInt() >= 2 )
-	{
-		DevMsg( "%i (seq %i) %s : src %d : ch %d : %d dB : vol %.2f : time %.3f (%.4f delay) @%.1f %.1f %.1f\n", 
-			host_framecount,
-			sound.nSequenceNumber,
-			name, 
-			sound.nEntityIndex, 
-			sound.nChannel, 
-			sound.Soundlevel, 
-			sound.fVolume, 
-			cl.GetTime(),
-			sound.fDelay,
-			sound.vOrigin.x,
-			sound.vOrigin.y,
-			sound.vOrigin.z );
-	}
-
-	StartSoundParams_t params;
-	params.staticsound = (sound.nChannel == CHAN_STATIC) ? true : false;
-	params.soundsource = sound.nEntityIndex;
-	params.entchannel = params.staticsound ? CHAN_STATIC : sound.nChannel;
 	params.pSfx = pSfx;
-	params.origin = sound.vOrigin;
-	params.fvol = sound.fVolume;
-	params.soundlevel = sound.Soundlevel;
-	params.flags = sound.nFlags;
-	params.pitch = sound.nPitch;
-	params.specialdsp = sound.nSpecialDSP;
-	params.fromserver = true;
-	params.delay = sound.fDelay;
-	// we always want to do this when this flag is set - even if the delay is zero we need to precisely
-	// schedule this sound
-	if ( sound.nFlags & SND_DELAY )
-	{
-		// anything adjusted less than 100ms forward was probably scheduled this frame
-		if ( sound.fDelay > -0.100f )
-		{
-			float soundtime = cl.m_flLastServerTickTime + sound.fDelay;
-			// this adjusts for host_thread_mode or any other cases where we're running more than one
-			// tick at a time, but we get network updates on the first tick
-			soundtime -= ((g_ClientGlobalVariables.simTicksThisFrame-1) * host_state.interval_per_tick);
-			// this sound was networked over from the server, use server clock
-			params.delay = S_ComputeDelayForSoundtime( soundtime, CLOCK_SYNC_SERVER );
-#if 0
-			static float lastSoundTime = 0;
-			Msg("[%.3f] Play %s at %.3f %.1fsms delay\n", soundtime - lastSoundTime, name, soundtime, params.delay * 1000.0f );
-			lastSoundTime = soundtime;
-#endif
-			if ( params.delay <= 0 )
-			{
-				// leave a little delay to flag the channel in the low-level sound system
-				params.delay = 1e-6f;
-			}
-		}
-		else
-		{
-			params.delay = sound.fDelay;
-		}
-	}
-	params.speakerentity = sound.nSpeakerEntity;
 
-	// Give the client DLL a chance to run arbitrary code to affect the sound parameters before we
-	// play.
-	g_ClientDLL->ClientAdjustStartSoundParams( params );
-
+	CL_SndShow( name, sound );
+	
 	if ( params.staticsound )
 	{
 		S_StartSound( params );
@@ -805,24 +805,18 @@ void CL_DispatchSounds( void )
 //-----------------------------------------------------------------------------
 void CL_Retry()
 {
-	if ( !cl.m_szRetryAddress[ 0 ] )
+	if ( !GetBaseLocalClient().m_szRetryAddress[ 0 ] )
 	{
 		ConMsg( "Can't retry, no previous connection\n" );
 		return;
 	}
 
-	// Check that we can add the two execution markers
-	bool bCanAddExecutionMarkers = Cbuf_HasRoomForExecutionMarkers( 2 );
-
-	ConMsg( "Commencing connection retry to %s\n", cl.m_szRetryAddress );
+	ConMsg( "Commencing connection retry to %s\n", GetBaseLocalClient().m_szRetryAddress );
 
 	// We need to temporarily disable this execution marker so the connect command succeeds if it was executed by the server.
 	// We would still need this even if we called CL_Connect directly because the connect process may execute commands which we want to succeed.
-	const char *pszCommand = va( "connect %s %s\n", cl.m_szRetryAddress, cl.m_sRetrySourceTag.String() );
-	if ( cl.m_bRestrictServerCommands && bCanAddExecutionMarkers )
-		Cbuf_AddTextWithMarkers( eCmdExecutionMarker_Disable_FCVAR_SERVER_CAN_EXECUTE, pszCommand, eCmdExecutionMarker_Enable_FCVAR_SERVER_CAN_EXECUTE );
-	else
-		Cbuf_AddText( pszCommand );
+	const char *pszCommand = va( "connect %s %s\n", GetBaseLocalClient().m_szRetryAddress, GetBaseLocalClient().m_sRetrySourceTag.String() );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), pszCommand );
 }
 
 CON_COMMAND_F( retry, "Retry connection to last server.", FCVAR_DONTRECORD | FCVAR_SERVER_CAN_EXECUTE | FCVAR_CLIENTCMD_CAN_EXECUTE )
@@ -860,14 +854,14 @@ void CL_Connect( const char *address, const char *pszSourceTag )
 	{
 		// we are connecting/reconnecting to local game
 		// so don't stop listenserver 
-		cl.Disconnect( "Connecting to local host", false );
+		GetBaseLocalClient().Disconnect( "Connecting to local host", false );
 	}
 
 	// This happens as part of the load process anyway, but on slower systems it causes the server to timeout the
 	// connection.  Use the opportunity to flush anything before starting a new connection.
 	UpdateMaterialSystemConfig();
 
-	cl.Connect( address, pszSourceTag );
+	GetBaseLocalClient().Connect( address, pszSourceTag );
 
 	// Reset error conditions
 	gfExtendedError = false;
@@ -971,16 +965,16 @@ void CL_CheckForPureServerWhitelist( /* out */ IFileList *&pFilesToReload )
 #endif
 
 	// Don't do sv_pure stuff in SP games or HLTV/replay
-	if ( cl.m_nMaxClients <= 1 || cl.ishltv || demoplayer->IsPlayingBack()
+	if ( GetBaseLocalClient().m_nMaxClients <= 1 || GetBaseLocalClient().ishltv || demoplayer->IsPlayingBack()
 #ifdef REPLAY_ENABLED
-		|| cl.isreplay
+		|| GetBaseLocalClient().isreplay
 #endif // ifdef REPLAY_ENABLED
 		)
 		return;
 	
 	CPureServerWhitelist *pWhitelist = NULL;
-	if ( cl.m_pServerStartupTable )
-		pWhitelist = CL_LoadWhitelist( cl.m_pServerStartupTable, "PureServerWhitelist" );
+	if ( GetBaseLocalClient().m_pServerStartupTable )
+		pWhitelist = CL_LoadWhitelist( GetBaseLocalClient().m_pServerStartupTable, "PureServerWhitelist" );
 		
 	PrintSvPureWhitelistClassification( pWhitelist );
 	CL_HandlePureServerWhitelist( pWhitelist, pFilesToReload );
@@ -994,15 +988,15 @@ int CL_GetServerQueryPort()
 {
 	// Yes, this is ugly getting this data out of a string table. Would be better to have it in our network protocol,
 	// but we don't have a way to change the protocol without breaking things for people.
-	if ( !cl.m_pServerStartupTable )
+	if ( !GetBaseLocalClient().m_pServerStartupTable )
 		return 0;
 		
-	int iString = cl.m_pServerStartupTable->FindStringIndex( "QueryPort" );
+	int iString = GetBaseLocalClient().m_pServerStartupTable->FindStringIndex( "QueryPort" );
 	if ( iString == INVALID_STRING_INDEX )
 		return 0;
 		
 	int dataLen; 
-	const void *pData = cl.m_pServerStartupTable->GetStringUserData( iString, &dataLen );
+	const void *pData = GetBaseLocalClient().m_pServerStartupTable->GetStringUserData( iString, &dataLen );
 	if ( pData && dataLen == sizeof( int ) )
 		return *((const int*)pData);
 	else
@@ -1019,10 +1013,10 @@ Clean up and move to next part of sequence.
 void CL_RegisterResources( void )
 {
 	// All done precaching.
-	host_state.SetWorldModel( cl.GetModel( 1 ) );
+	host_state.SetWorldModel( GetBaseLocalClient().GetModel( 1 ) );
 	if ( !host_state.worldmodel )
 	{
-		Host_Error( "CL_RegisterResources:  host_state.worldmodel/cl.GetModel( 1 )==NULL\n" );
+		Host_Error( "CL_RegisterResources:  host_state.worldmodel/GetBaseLocalClient().GetModel( 1 )==NULL\n" );
 	}
 
 	// Force main window to repaint... (only does something if running shaderapi
@@ -1046,9 +1040,6 @@ void CL_FullyConnected( void )
 		g_pQueuedLoader->EndMapLoading( false );
 	}
 
-	// flush client-side dynamic models that have no refcount
-	modelloader->FlushDynamicModels();
-
 	// loading completed
 	// can NOW safely purge unused models and their data hierarchy (materials, shaders, etc)
 	modelloader->PurgeUnusedModels();
@@ -1062,11 +1053,11 @@ void CL_FullyConnected( void )
 
 	// We initialize this list before the load, but don't perform reloads until after flushes have happened to avoid
 	// unnecessary reloads of items that wont be used on this map.
-	if ( cl.m_pPendingPureFileReloads )
+	if ( GetBaseLocalClient().m_pPendingPureFileReloads )
 	{
-		CL_ReloadFilesInList( cl.m_pPendingPureFileReloads );
-		cl.m_pPendingPureFileReloads->Release();
-		cl.m_pPendingPureFileReloads = NULL;
+		CL_ReloadFilesInList( GetBaseLocalClient().m_pPendingPureFileReloads );
+		GetBaseLocalClient().m_pPendingPureFileReloads->Release();
+		GetBaseLocalClient().m_pPendingPureFileReloads = NULL;
 	}
 
 	// ***************************************************************
@@ -1076,8 +1067,8 @@ void CL_FullyConnected( void )
  	g_ClientDLL->LevelInitPostEntity();
 
 	// communicate to tracker that we're in a game
-	int ip = cl.m_NetChannel->GetRemoteAddress().GetIPNetworkByteOrder();
-	short port = cl.m_NetChannel->GetRemoteAddress().GetPort();
+	int ip = GetBaseLocalClient().m_NetChannel->GetRemoteAddress().GetIPNetworkByteOrder();
+	short port = GetBaseLocalClient().m_NetChannel->GetRemoteAddress().GetPort();
 	if (!port)
 	{
 		ip = net_local_adr.GetIPNetworkByteOrder();
@@ -1091,7 +1082,7 @@ void CL_FullyConnected( void )
 
 	EngineVGui()->UpdateProgressBar( PROGRESS_READYTOPLAY );
 
-	if ( !IsX360() || cl.m_nMaxClients == 1 )
+	if ( !IsX360() || GetBaseLocalClient().m_nMaxClients == 1 )
 	{
 		// Need this to persist for multiplayer respawns, 360 can't reload
 		CM_DiscardEntityString();
@@ -1106,9 +1097,9 @@ void CL_FullyConnected( void )
 	if ( developer.GetInt() > 0 )
 	{
 		ConDMsg( "Signon traffic \"%s\":  incoming %s, outgoing %s\n",
-			cl.m_NetChannel->GetName(),
-			Q_pretifymem( cl.m_NetChannel->GetTotalData( FLOW_INCOMING ), 3 ),
-			Q_pretifymem( cl.m_NetChannel->GetTotalData( FLOW_OUTGOING ), 3 ) );
+			GetBaseLocalClient().m_NetChannel->GetName(),
+			Q_pretifymem( GetBaseLocalClient().m_NetChannel->GetTotalData( FLOW_INCOMING ), 3 ),
+			Q_pretifymem( GetBaseLocalClient().m_NetChannel->GetTotalData( FLOW_OUTGOING ), 3 ) );
 	}
 
 	if ( IsX360() )
@@ -1141,19 +1132,19 @@ void CL_FullyConnected( void )
 			}
 			char cmd[1024] = { 0 };
 			V_snprintf( cmd, sizeof( cmd ), "buildcubemaps %u\nquit\n", numIterations );
-			Cbuf_AddText( cmd );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), cmd );
 		}
 		else if( CommandLine()->FindParm( "-navanalyze" ) )
 		{
-			Cbuf_AddText( "nav_edit 1;nav_analyze_scripted\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "nav_edit 1;nav_analyze_scripted\n" );
 		}
 		else if( CommandLine()->FindParm( "-navforceanalyze" ) )
 		{
-			Cbuf_AddText( "nav_edit 1;nav_analyze_scripted force\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "nav_edit 1;nav_analyze_scripted force\n" );
 		}
 		else if ( CommandLine()->FindParm("-exit") )
 		{
-			Cbuf_AddText( "quit\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "quit\n" );
 		}
 	}
 
@@ -1165,7 +1156,7 @@ void CL_FullyConnected( void )
 	}
 
 	// This is a Hack, but we need to suppress rendering for a bit in single player to let values settle on the client
-	if ( (cl.m_nMaxClients == 1) && !demoplayer->IsPlayingBack() )
+	if ( (GetBaseLocalClient().m_nMaxClients == 1) && !demoplayer->IsPlayingBack() )
 	{
 		scr_nextdrawtick = host_tickcount + TIME_TO_TICKS( 0.25f );
 	}
@@ -1235,25 +1226,25 @@ void CL_NextDemo (void)
 {
 	char	str[1024];
 
-	if (cl.demonum == -1)
+	if (GetBaseLocalClient().demonum == -1)
 		return;		// don't play demos
 
 	SCR_BeginLoadingPlaque ();
 
-	if ( cl.demos[cl.demonum].IsEmpty() || cl.demonum == MAX_DEMOS )
+	if ( GetBaseLocalClient().demos[GetBaseLocalClient().demonum].IsEmpty() || GetBaseLocalClient().demonum == MAX_DEMOS )
 	{
-		cl.demonum = 0;
-		if ( cl.demos[cl.demonum].IsEmpty() )
+		GetBaseLocalClient().demonum = 0;
+		if ( GetBaseLocalClient().demos[GetBaseLocalClient().demonum].IsEmpty() )
 		{
 			scr_disabled_for_loading = false;
 
 			ConMsg ("No demos listed with startdemos\n");
-			cl.demonum = -1;
+			GetBaseLocalClient().demonum = -1;
 			return;
 		}
 		else if ( !demoplayer->ShouldLoopDemos() )
 		{
-			cl.demonum = -1;
+			GetBaseLocalClient().demonum = -1;
 			scr_disabled_for_loading = false;
 			Host_Disconnect( true );
 
@@ -1263,9 +1254,9 @@ void CL_NextDemo (void)
 		}
 	}
 
-	Q_snprintf (str,sizeof( str ), "%s %s", CommandLine()->FindParm("-timedemoloop") ? "timedemo" : "playdemo", cl.demos[cl.demonum].Get());
-	Cbuf_AddText (str);
-	cl.demonum++;
+	Q_snprintf (str,sizeof( str ), "%s %s", CommandLine()->FindParm("-timedemoloop") ? "timedemo" : "playdemo", GetBaseLocalClient().demos[GetBaseLocalClient().demonum].Get());
+	Cbuf_AddText (Cbuf_GetCurrentPlayer(), str);
+	GetBaseLocalClient().demonum++;
 }
 
 ConVar cl_screenshotname( "cl_screenshotname", "", 0, "Custom Screenshot name" );
@@ -1875,11 +1866,11 @@ CON_COMMAND_F( cl_view, "Set the view entity index.", FCVAR_CHEAT )
 
 	if( args.ArgC() != 2 )
 	{
-		ConMsg ("cl_view entity#\nCurrent %i\n", cl.m_nViewEntity );
+		ConMsg ("cl_view entity#\nCurrent %i\n", GetBaseLocalClient().m_nViewEntity );
 		return;
 	}
 
-	if ( cl.m_nMaxClients > 1 )
+	if ( GetBaseLocalClient().m_nMaxClients > 1 )
 		return;
 
 	nNewView = atoi( args[1] );
@@ -1889,7 +1880,7 @@ CON_COMMAND_F( cl_view, "Set the view entity index.", FCVAR_CHEAT )
 	if ( nNewView > entitylist->GetHighestEntityIndex() )
 		return;
 
-	cl.m_nViewEntity = nNewView;
+	GetBaseLocalClient().m_nViewEntity = nNewView;
 	videomode->MarkClientViewRectDirty(); // Force recalculation
 	ConMsg("View entity set to %i\n", nNewView);
 }
@@ -1912,7 +1903,7 @@ static int CL_AllocLightFromArray( dlight_t *pLights, int lightCount, int key )
 	// then look for anything else
 	for ( i = 0; i < lightCount; i++ )
 	{
-		if (pLights[i].die < cl.GetTime())
+		if (pLights[i].die < GetBaseLocalClient().GetTime())
 			return i;
 	}
 
@@ -1970,7 +1961,7 @@ void CL_DecayLights (void)
 	dlight_t	*dl;
 	float		time;
 	
-	time = cl.GetFrameTime();
+	time = GetBaseLocalClient().GetFrameTime();
 	if ( time <= 0.0f )
 		return;
 
@@ -1980,6 +1971,7 @@ void CL_DecayLights (void)
 
 	r_dlightchanged = 0;
 	r_dlightactive = 0;
+	g_nNumActiveDLights = 0;
 
 	for (i=0 ; i<MAX_DLIGHTS ; i++, dl++)
 	{
@@ -1989,7 +1981,7 @@ void CL_DecayLights (void)
 			continue;
 		}
 
-		if ( dl->die < cl.GetTime() )
+		if ( dl->die < GetBaseLocalClient().GetTime() )
 		{
 			r_dlightchanged |= (1 << i);
 			dl->radius = 0;
@@ -2009,6 +2001,8 @@ void CL_DecayLights (void)
 		{
 			g_bActiveDlights = true;
 			r_dlightactive |= (1 << i);
+			g_ActiveDLightIndex[g_nNumActiveDLights] = i;
+			g_nNumActiveDLights++;
 		}
 		else
 		{
@@ -2016,13 +2010,14 @@ void CL_DecayLights (void)
 		}
 	}
 
+	g_nNumActiveELights = 0;
 	dl = cl_elights;
 	for (i=0 ; i<MAX_ELIGHTS ; i++, dl++)
 	{
 		if (!dl->IsRadiusGreaterThanZero())
 			continue;
 
-		if (dl->die < cl.GetTime())
+		if (dl->die < GetBaseLocalClient().GetTime())
 		{
 			dl->radius = 0;
 			continue;
@@ -2036,6 +2031,8 @@ void CL_DecayLights (void)
 		if ( dl->IsRadiusGreaterThanZero() )
 		{
 			g_bActiveElights = true;
+			g_ActiveELightIndex[g_nNumActiveELights] = i;
+			g_nNumActiveELights++;
 		}
 	}
 }
@@ -2044,7 +2041,7 @@ void CL_DecayLights (void)
 void CL_ExtraMouseUpdate( float frametime )
 {
 	// Not ready for commands yet.
-	if ( !cl.IsActive() )
+	if ( !GetBaseLocalClient().IsActive() )
 		return;
 
 	if ( !Host_ShouldRun() )
@@ -2052,15 +2049,15 @@ void CL_ExtraMouseUpdate( float frametime )
 
 	// Don't create usercmds here during playback, they were encoded into the packet already
 #if defined( REPLAY_ENABLED )
-	if ( demoplayer->IsPlayingBack() && !cl.ishltv && !cl.isreplay )
+	if ( demoplayer->IsPlayingBack() && !GetBaseLocalClient().ishltv && !GetBaseLocalClient().isreplay )
 		return;
 #else
-	if ( demoplayer->IsPlayingBack() && !cl.ishltv )
+	if ( demoplayer->IsPlayingBack() && !GetBaseLocalClient().ishltv )
 		return;
 #endif
 
 	// Have client .dll create and store usercmd structure
-	g_ClientDLL->ExtraMouseSample( frametime, !cl.m_bPaused );
+	g_ClientDLL->ExtraMouseSample( frametime, !GetBaseLocalClient().m_bPaused );
 }
 
 /*
@@ -2079,7 +2076,7 @@ void CL_SendMove( void )
 
 	byte data[ MAX_CMD_BUFFER ];
 	
-	int nextcommandnr = cl.lastoutgoingcommand + cl.chokedcommands + 1;
+	int nextcommandnr = GetBaseLocalClient().lastoutgoingcommand + GetBaseLocalClient().chokedcommands + 1;
 
 	// send the client update packet
 
@@ -2092,7 +2089,7 @@ void CL_SendMove( void )
 	moveMsg.m_nBackupCommands = clamp( cl_cmdbackup, 0, MAX_BACKUP_COMMANDS );
 
 	// How many real new commands have queued up
-	moveMsg.m_nNewCommands = 1 + cl.chokedcommands;
+	moveMsg.m_nNewCommands = 1 + GetBaseLocalClient().chokedcommands;
 	moveMsg.m_nNewCommands = clamp( moveMsg.m_nNewCommands, 0, MAX_NEW_COMMANDS );
 
 	int numcmds = moveMsg.m_nNewCommands + moveMsg.m_nBackupCommands;
@@ -2106,20 +2103,20 @@ void CL_SendMove( void )
 		bool isnewcmd = to >= (nextcommandnr - moveMsg.m_nNewCommands + 1);
 
 		// first valid command number is 1
-		bOK = bOK && g_ClientDLL->WriteUsercmdDeltaToBuffer( &moveMsg.m_DataOut, from, to, isnewcmd );
+		bOK = bOK && g_ClientDLL->WriteUsercmdDeltaToBuffer( 0, &moveMsg.m_DataOut, from, to, isnewcmd );
 		from = to;
 	}
 
 	if ( bOK )
 	{
 		// only write message if all usercmds were written correctly, otherwise parsing would fail
-		cl.m_NetChannel->SendNetMsg( moveMsg );
+		GetBaseLocalClient().m_NetChannel->SendNetMsg( moveMsg );
 	}
 }
 
 void CL_Move(float accumulated_extra_samples, bool bFinalTick )
 {
-	if ( !cl.IsConnected() )
+	if ( !GetBaseLocalClient().IsConnected() )
 		return;
 
 	if ( !Host_ShouldRun() )
@@ -2134,9 +2131,9 @@ void CL_Move(float accumulated_extra_samples, bool bFinalTick )
 	if ( demoplayer->IsPlayingBack() )
 	{
 #if defined( REPLAY_ENABLED )
-		if ( cl.ishltv || cl.isreplay )
+		if ( GetBaseLocalClient().ishltv || GetBaseLocalClient().isreplay )
 #else
-		if ( cl.ishltv )
+		if ( GetBaseLocalClient().ishltv )
 #endif
 		{
 			// still do it when playing back a HLTV/replay demo
@@ -2151,23 +2148,23 @@ void CL_Move(float accumulated_extra_samples, bool bFinalTick )
 	// don't send packets if update time not reached or chnnel still sending
 	// in loopback mode don't send only if host_limitlocal is enabled
 
-	if ( ( !cl.m_NetChannel->IsLoopback() || host_limitlocal.GetInt() ) &&
-		 ( ( net_time < cl.m_flNextCmdTime ) || !cl.m_NetChannel->CanPacket()  || !bFinalTick ) )
+	if ( ( !GetBaseLocalClient().m_NetChannel->IsLoopback() || host_limitlocal.GetInt() ) &&
+		 ( ( net_time < GetBaseLocalClient().m_flNextCmdTime ) || !GetBaseLocalClient().m_NetChannel->CanPacket()  || !bFinalTick ) )
 	{
 		bSendPacket = false;
 	}
 
-	if ( cl.IsActive() )
+	if ( GetBaseLocalClient().IsActive() )
 	{
 		VPROF( "CL_Move" );
 
-		int nextcommandnr = cl.lastoutgoingcommand + cl.chokedcommands + 1;
+		int nextcommandnr = GetBaseLocalClient().lastoutgoingcommand + GetBaseLocalClient().chokedcommands + 1;
 
 		// Have client .dll create and store usercmd structure
 		g_ClientDLL->CreateMove( 
 			nextcommandnr, 
 			host_state.interval_per_tick - accumulated_extra_samples,
-			!cl.IsPaused() );
+			!GetBaseLocalClient().IsPaused() );
 
 		// Store new usercmd to dem file
 		if ( demorecorder->IsRecording() )
@@ -2183,9 +2180,9 @@ void CL_Move(float accumulated_extra_samples, bool bFinalTick )
 		else
 		{
 			// netchanll will increase internal outgoing sequnce number too
-			cl.m_NetChannel->SetChoked();	
+			GetBaseLocalClient().m_NetChannel->SetChoked();	
 			// Mark command as held back so we'll send it next time
-			cl.chokedcommands++;
+			GetBaseLocalClient().chokedcommands++;
 		}
 	}
 
@@ -2193,7 +2190,7 @@ void CL_Move(float accumulated_extra_samples, bool bFinalTick )
 		return;
 
 		// Request non delta compression if high packet loss, show warning message
-	bool hasProblem = cl.m_NetChannel->IsTimingOut() && !demoplayer->IsPlayingBack() &&	cl.IsActive();
+	bool hasProblem = GetBaseLocalClient().m_NetChannel->IsTimingOut() && !demoplayer->IsPlayingBack() &&	GetBaseLocalClient().IsActive();
 
 	// Request non delta compression if high packet loss, show warning message
 	if ( hasProblem )
@@ -2206,43 +2203,43 @@ void CL_Move(float accumulated_extra_samples, bool bFinalTick )
 		np.color[ 1 ] = 0.2;
 		np.color[ 2 ] = 0.2;
 		
-		float flTimeOut = cl.m_NetChannel->GetTimeoutSeconds();
+		float flTimeOut = GetBaseLocalClient().m_NetChannel->GetTimeoutSeconds();
 		Assert( flTimeOut != -1.0f );
-		float flRemainingTime = flTimeOut - cl.m_NetChannel->GetTimeSinceLastReceived();
+		float flRemainingTime = flTimeOut - GetBaseLocalClient().m_NetChannel->GetTimeSinceLastReceived();
 		Con_NXPrintf( &np, "WARNING:  Connection Problem" );
 		np.index = 3;
 		Con_NXPrintf( &np, "Auto-disconnect in %.1f seconds", flRemainingTime );
 
-		cl.ForceFullUpdate(); // sets m_nDeltaTick to -1
+		GetBaseLocalClient().ForceFullUpdate(); // sets m_nDeltaTick to -1
 	}
 
-	if ( cl.IsActive() )
+	if ( GetBaseLocalClient().IsActive() )
 	{
-		NET_Tick mymsg( cl.m_nDeltaTick, host_frametime_unbounded, host_frametime_stddeviation );
-		cl.m_NetChannel->SendNetMsg( mymsg );
+		NET_Tick mymsg( GetBaseLocalClient().m_nDeltaTick, host_frametime_unbounded, host_frametime_stddeviation );
+		GetBaseLocalClient().m_NetChannel->SendNetMsg( mymsg );
 	}
 
-	//COM_Log( "cl.log", "Sending command number %i(%i) to server\n", cl.m_NetChan->m_nOutSequenceNr, cl.m_NetChan->m_nOutSequenceNr & CL_UPDATE_MASK );
+	//COM_Log( "GetBaseLocalClient().log", "Sending command number %i(%i) to server\n", GetBaseLocalClient().m_NetChan->m_nOutSequenceNr, GetBaseLocalClient().m_NetChan->m_nOutSequenceNr & CL_UPDATE_MASK );
 
 	// Remember outgoing command that we are sending
-	cl.lastoutgoingcommand = cl.m_NetChannel->SendDatagram( NULL );
+	GetBaseLocalClient().lastoutgoingcommand = GetBaseLocalClient().m_NetChannel->SendDatagram( NULL );
 
-	cl.chokedcommands = 0;
+	GetBaseLocalClient().chokedcommands = 0;
 
 	// calc next packet send time
 
-	if ( cl.IsActive() )
+	if ( GetBaseLocalClient().IsActive() )
 	{
 		// use full update rate when active
 		float commandInterval = 1.0f / cl_cmdrate->GetFloat();
 		float maxDelta = min ( host_state.interval_per_tick, commandInterval );
-		float delta = clamp( (float)(net_time - cl.m_flNextCmdTime), 0.0f, maxDelta );
-		cl.m_flNextCmdTime = net_time + commandInterval - delta;
+		float delta = clamp( (float)(net_time - GetBaseLocalClient().m_flNextCmdTime), 0.0f, maxDelta );
+		GetBaseLocalClient().m_flNextCmdTime = net_time + commandInterval - delta;
 	}
 	else
 	{
 		// during signon process send only 5 packets/second
-		cl.m_flNextCmdTime = net_time + ( 1.0f / 5.0f );
+		GetBaseLocalClient().m_flNextCmdTime = net_time + ( 1.0f / 5.0f );
 	}
 
 }
@@ -2252,18 +2249,18 @@ void CL_Move(float accumulated_extra_samples, bool bFinalTick )
 
 void CL_LatchInterpolationAmount()
 {
-	if ( !cl.IsConnected() )
+	if ( !GetBaseLocalClient().IsConnected() )
 		return;
 
-	float dt = cl.m_NetChannel->GetTimeSinceLastReceived();
-	float flClientInterpolationAmount = ROUND_TO_TICKS( cl.GetClientInterpAmount() );
+	float dt = GetBaseLocalClient().m_NetChannel->GetTimeSinceLastReceived();
+	float flClientInterpolationAmount = ROUND_TO_TICKS( GetBaseLocalClient().GetClientInterpAmount() );
 
 	float flInterp = 0.0f;
 	if ( flClientInterpolationAmount > 0.001 )
 	{
 		flInterp = clamp( dt / flClientInterpolationAmount, 0.0f, 3.0f );
 	}
-	cl.m_NetChannel->SetInterpolationAmount( flInterp );
+	GetBaseLocalClient().m_NetChannel->SetInterpolationAmount( flInterp );
 }
 
 //-----------------------------------------------------------------------------
@@ -2306,9 +2303,8 @@ CON_COMMAND_F( cl_showents, "Dump entity list to console.", FCVAR_CHEAT )
 // Purpose: returns true if the background level should be loaded on startup
 //-----------------------------------------------------------------------------
 bool CL_ShouldLoadBackgroundLevel( const CCommand &args )
-{
-	if ( InEditMode() )
-		return false;
+{	
+		return false; //portal2 doesn't use background map
 
 	// If TF2 and PC we don't want to load the background map.
 	bool bIsTF2 = false;
@@ -2322,15 +2318,6 @@ bool CL_ShouldLoadBackgroundLevel( const CCommand &args )
 
 	if ( args.ArgC() == 2 )
 	{
-		// presence of args identifies an end-of-game situation
-		if ( IsX360() )
-		{
-			// 360 needs to get UI in the correct state to transition to the Background level
-			// from the credits.
-			EngineVGui()->OnCreditsFinished();
-			return true;
-		}
-
 		if ( !Q_stricmp( args[1], "force" ) )
 		{
 			// Adrian: Have to do this so the menu shows up if we ever call this while in a level.
@@ -2346,7 +2333,7 @@ bool CL_ShouldLoadBackgroundLevel( const CCommand &args )
 			CommandLine()->RemoveParm( "-recapvid" );
 			game->PlayStartupVideos();
 			CommandLine()->RemoveParm( "-endgamevid" );
-			cl.Disconnect( "Finished playing end game videos", true );
+			GetBaseLocalClient().Disconnect( "Finished playing end game videos", true );
 			return false;
 		}
 
@@ -2420,8 +2407,41 @@ int CL_GetBackgroundLevelIndex( int nNumChapters )
 //-----------------------------------------------------------------------------
 // Purpose: returns the name of the background level to load
 //-----------------------------------------------------------------------------
+#define NUM_STARTUP_IMAGES 2
+unsigned int CL_GetStartupIndex()
+{
+	static unsigned int nWhich = 0;
+	if ( !nWhich )
+	{
+		int nOverride = CommandLine()->ParmValue( "-startup", 0 );
+		if ( nOverride > 0 )
+		{
+			nWhich = clamp( nOverride, 1, NUM_STARTUP_IMAGES );
+		}
+		else
+		{
+			nWhich = ( (unsigned int)Plat_MSTime() % NUM_STARTUP_IMAGES ) + 1;
+		}
+	}
+	return nWhich;
+}
+
+void CL_GetStartupImage( char *pOutBuffer, int nOutBufferSize )
+{
+	const AspectRatioInfo_t &aspectRatioInfo = materials->GetAspectRatioInfo();
+	int nWhich = CL_GetStartupIndex();
+	V_snprintf( pOutBuffer, nOutBufferSize, "console/portal2_product_%d%s", nWhich, ( aspectRatioInfo.m_bIsWidescreen ? "_widescreen" : "" ) );
+}
+
 void CL_GetBackgroundLevelName( char *pszBackgroundName, int bufSize, bool bMapName )
 {
+	if ( !bMapName && !Q_stricmp( COM_GetModDirectory(), "portal2" ) )
+	{
+		// The startup screen and the menu overlay must use the same image.
+		Q_snprintf( pszBackgroundName, bufSize, "portal2_product_%u", CL_GetStartupIndex() );
+		return;
+	}
+
 	Q_strncpy( pszBackgroundName, DEFAULT_BACKGROUND_NAME, bufSize );
 
 	KeyValues *pChapterFile = new KeyValues( pszBackgroundName );
@@ -2501,7 +2521,7 @@ void CL_CheckToDisplayStartupMenus( const CCommand &args )
 
 		char cmd[_MAX_PATH];
 		Q_snprintf( cmd, sizeof(cmd), "map_background %s\n", szBackgroundName );
-		Cbuf_AddText( cmd );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), cmd );
 	}
 }
 
@@ -2515,7 +2535,7 @@ void CL_DemoTransitionFromTrainstation()
 {
 	// kick them out to GameUI instead and bring up the chapter page with raveholm unlocked
 	sv_unlockedchapters.SetValue(6); // unlock ravenholm
-	Cbuf_AddText( "sv_cheats 1; fadeout 1.5; sv_cheats 0;");
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), "sv_cheats 1; fadeout 1.5; sv_cheats 0;");
 	Cbuf_Execute();
 	s_fDemoRevealGameUITime = Sys_FloatTime() + 1.5;
 	s_bIsRavenHolmn = false;
@@ -2523,7 +2543,7 @@ void CL_DemoTransitionFromTrainstation()
 
 void CL_DemoTransitionFromRavenholm()
 {
-	Cbuf_AddText( "sv_cheats 1; fadeout 2; sv_cheats 0;");
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), "sv_cheats 1; fadeout 2; sv_cheats 0;");
 	Cbuf_Execute();
 	s_fDemoRevealGameUITime = Sys_FloatTime() + 1.9;
 	s_bIsRavenHolmn = true;
@@ -2531,7 +2551,7 @@ void CL_DemoTransitionFromRavenholm()
 
 void CL_DemoTransitionFromTestChmb()
 {
-	Cbuf_AddText( "sv_cheats 1; fadeout 2; sv_cheats 0;");
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), "sv_cheats 1; fadeout 2; sv_cheats 0;");
 	Cbuf_Execute();
 	s_fDemoRevealGameUITime = Sys_FloatTime() + 1.9;	
 }
@@ -2551,7 +2571,7 @@ void CL_DemoCheckGameUIRevealTime( )
 			s_fDemoRevealGameUITime = -1;
 
 			SCR_BeginLoadingPlaque();
-			Cbuf_AddText( "disconnect;");
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "disconnect;");
 
 			CCommand args;
 			CL_CheckToDisplayStartupMenus( args );
@@ -2573,12 +2593,12 @@ void CL_DemoCheckGameUIRevealTime( )
 			{
 				if ( s_bIsRavenHolmn )
 				{
-					Cbuf_AddText( "play music/ravenholm_1.mp3;" );
+					Cbuf_AddText( Cbuf_GetCurrentPlayer(), "play music/ravenholm_1.mp3;" );
 				}
-				else
-				{
-					EngineVGui()->ShowNewGameDialog(6);// bring up the new game dialog in game UI
-				}
+//				else
+//				{
+//					EngineVGui()->ShowNewGameDialog(6);// bring up the new game dialog in game UI
+//				}
 			}
 		}
 	}
@@ -2689,9 +2709,9 @@ void CL_SetSteamCrashComment()
 											mat_motion_blur_enabled.GetInt(), mat_queue_mode.GetInt() );
 #endif
 	int latency = 0;
-	if ( cl.m_NetChannel )
+	if ( GetBaseLocalClient().m_NetChannel )
 	{
-		latency = (int)( 1000.0f * cl.m_NetChannel->GetAvgLatency( FLOW_OUTGOING ) );
+		latency = (int)( 1000.0f * GetBaseLocalClient().m_NetChannel->GetAvgLatency( FLOW_OUTGOING ) );
 	}
 
 	Q_snprintf( misc, sizeof( misc ), "skill:%i rate %i update %i cmd %i latency %i msec", 
@@ -2703,9 +2723,9 @@ void CL_SetSteamCrashComment()
 	);
 
 	const char *pNetChannel = "Not Connected";
-	if ( cl.m_NetChannel )
+	if ( GetBaseLocalClient().m_NetChannel )
 	{
-		pNetChannel = cl.m_NetChannel->GetRemoteAddress().ToString();
+		pNetChannel = GetBaseLocalClient().m_NetChannel->GetRemoteAddress().ToString();
 	}
 
 		CL_SetPagedPoolInfo();
@@ -2780,7 +2800,7 @@ void CL_ChangeCloudSettingsCvar( IConVar *var, const char *pOldValue, float flOl
 		if ( cl_cloud_settings.GetInt() == STEAMREMOTESTORAGE_CLOUD_ON && flOldValue == STEAMREMOTESTORAGE_CLOUD_OFF )
 		{
 			// If we were just turned on, get our configuration from remote storage.
-			engineClient->ReadConfiguration( false );
+			engineClient->ReadConfiguration( -1, false );
 			engineClient->ClientCmd_Unrestricted( "refresh_options_dialog" );
 		}
 
@@ -2812,7 +2832,7 @@ CL_Init
 */
 void CL_Init (void)
 {	
-	cl.Clear();
+	GetBaseLocalClient().Clear();
 	
 	CL_InitLanguageCvar();
 	CL_InitCloudSettingsCvar();
@@ -2827,7 +2847,7 @@ void CL_Shutdown( void )
 
 CON_COMMAND_F( cl_fullupdate, "Forces the server to send a full update packet", FCVAR_CHEAT )
 {
-	cl.ForceFullUpdate();
+	GetBaseLocalClient().ForceFullUpdate();
 }
 
 
@@ -2838,10 +2858,10 @@ CON_COMMAND( cl_download, "Downloads a file from server." )
 	if ( args.ArgC() != 2 )
 		return;
 
-	if ( !cl.m_NetChannel )
+	if ( !GetBaseLocalClient().m_NetChannel )
 		return;
 	
-	cl.m_NetChannel->RequestFile( args[ 1 ] ); // just for testing stuff
+	GetBaseLocalClient().m_NetChannel->RequestFile( args[ 1 ] ); // just for testing stuff
 }
 
 #endif // STAGING_ONLY
@@ -2900,14 +2920,8 @@ CON_COMMAND_F( setinfo, "Adds a new user info value", FCVAR_CLIENTCMD_CAN_EXECUT
 		{
 #ifndef DEDICATED
 			// Connected to server?
-			if ( cl.IsConnected() )
+			if ( GetBaseLocalClient().IsConnected() )
 			{
-				extern IBaseClientDLL *g_ClientDLL;
-				if ( pCommand->IsFlagSet( FCVAR_USERINFO ) && g_ClientDLL && g_ClientDLL->IsConnectedUserInfoChangeAllowed( NULL ) )
-				{
-					// Client.dll is allowing the convar change
-				}
-				else
 				{
 					ConMsg( "Can't change %s when playing, disconnect from the server or switch team to spectators\n", pCommand->GetName() );
 					return;
@@ -2943,11 +2957,11 @@ CON_COMMAND_F( setinfo, "Adds a new user info value", FCVAR_CLIENTCMD_CAN_EXECUT
 
 	pConVar->SetValue( value );
 
-	if ( cl.IsConnected() )
+	if ( GetBaseLocalClient().IsConnected() )
 	{
 		// send changed cvar to server
 		NET_SetConVar convar( name, value );
-		cl.m_NetChannel->SendNetMsg( convar );
+		GetBaseLocalClient().m_NetChannel->SendNetMsg( convar );
 	}
 }
 
@@ -2956,15 +2970,15 @@ CON_COMMAND( cl_precacheinfo, "Show precache info (client)." )
 {
 	if ( args.ArgC() == 2 )
 	{
-		cl.DumpPrecacheStats( args[ 1 ] );
+		GetBaseLocalClient().DumpPrecacheStats( args[ 1 ] );
 		return;
 	}
 	
 	// Show all data
-	cl.DumpPrecacheStats( MODEL_PRECACHE_TABLENAME );
-	cl.DumpPrecacheStats( DECAL_PRECACHE_TABLENAME );
-	cl.DumpPrecacheStats( SOUND_PRECACHE_TABLENAME );
-	cl.DumpPrecacheStats( GENERIC_PRECACHE_TABLENAME );
+	GetBaseLocalClient().DumpPrecacheStats( MODEL_PRECACHE_TABLENAME );
+	GetBaseLocalClient().DumpPrecacheStats( DECAL_PRECACHE_TABLENAME );
+	GetBaseLocalClient().DumpPrecacheStats( SOUND_PRECACHE_TABLENAME );
+	GetBaseLocalClient().DumpPrecacheStats( GENERIC_PRECACHE_TABLENAME );
 }
 
 //-----------------------------------------------------------------------------
@@ -2977,14 +2991,14 @@ CON_COMMAND( cl_precacheinfo, "Show precache info (client)." )
 //-----------------------------------------------------------------------------
 void Callback_ModelChanged( void *object, INetworkStringTable *stringTable, int stringNumber, const char *newString, const void *newData )
 {
-	if ( stringTable == cl.m_pModelPrecacheTable )
+	if ( stringTable == GetBaseLocalClient().m_pModelPrecacheTable )
 	{
 		// Index 0 is always NULL, just ignore it
 		// Index 1 == the world, don't 
 		if ( stringNumber > 1 )
 		{
 //			DevMsg( "Preloading model %s\n", newString );
-			cl.SetModel( stringNumber );
+			GetBaseLocalClient().SetModel( stringNumber );
 		}
 	}
 	else
@@ -3003,12 +3017,12 @@ void Callback_ModelChanged( void *object, INetworkStringTable *stringTable, int 
 //-----------------------------------------------------------------------------
 void Callback_GenericChanged( void *object, INetworkStringTable *stringTable, int stringNumber, const char *newString, const void *newData )
 {
-	if ( stringTable == cl.m_pGenericPrecacheTable )
+	if ( stringTable == GetBaseLocalClient().m_pGenericPrecacheTable )
 	{
 		// Index 0 is always NULL, just ignore it
 		if ( stringNumber >= 1 )
 		{
-			cl.SetGeneric( stringNumber );
+			GetBaseLocalClient().SetGeneric( stringNumber );
 		}
 	}
 	else
@@ -3027,12 +3041,12 @@ void Callback_GenericChanged( void *object, INetworkStringTable *stringTable, in
 //-----------------------------------------------------------------------------
 void Callback_SoundChanged( void *object, INetworkStringTable *stringTable, int stringNumber, const char *newString, const void *newData )
 {
-	if ( stringTable == cl.m_pSoundPrecacheTable )
+	if ( stringTable == GetBaseLocalClient().m_pSoundPrecacheTable )
 	{
 		// Index 0 is always NULL, just ignore it
 		if ( stringNumber >= 1 )
 		{
-			cl.SetSound( stringNumber );
+			GetBaseLocalClient().SetSound( stringNumber );
 		}
 	}
 	else
@@ -3043,9 +3057,9 @@ void Callback_SoundChanged( void *object, INetworkStringTable *stringTable, int 
 
 void Callback_DecalChanged( void *object, INetworkStringTable *stringTable, int stringNumber, const char *newString, const void *newData )
 {
-	if ( stringTable == cl.m_pDecalPrecacheTable )
+	if ( stringTable == GetBaseLocalClient().m_pDecalPrecacheTable )
 	{
-		cl.SetDecal( stringNumber );
+		GetBaseLocalClient().SetDecal( stringNumber );
 	}
 	else
 	{
@@ -3056,13 +3070,13 @@ void Callback_DecalChanged( void *object, INetworkStringTable *stringTable, int 
 
 void Callback_InstanceBaselineChanged( void *object, INetworkStringTable *stringTable, int stringNumber, const char *newString, const void *newData )
 {
-	Assert( stringTable == cl.m_pInstanceBaselineTable );
-	// cl.UpdateInstanceBaseline( stringNumber );
+	Assert( stringTable == GetBaseLocalClient().m_pInstanceBaselineTable );
+	// GetBaseLocalClient().UpdateInstanceBaseline( stringNumber );
 }
 
 void Callback_UserInfoChanged( void *object, INetworkStringTable *stringTable, int stringNumber, const char *newString, const void *newData )
 {
-	Assert( stringTable == cl.m_pUserInfoTable );
+	Assert( stringTable == GetBaseLocalClient().m_pUserInfoTable );
 
 	// stringnumber == player slot
 
@@ -3074,7 +3088,7 @@ void Callback_UserInfoChanged( void *object, INetworkStringTable *stringTable, i
 	// request custom user files if necessary
 	for ( int i=0; i<MAX_CUSTOM_FILES; i++ )
 	{
-		cl.CheckOthersCustomFile( player->customFiles[i] );
+		GetBaseLocalClient().CheckOthersCustomFile( player->customFiles[i] );
 	}
 
 	// fire local client event game event
@@ -3093,52 +3107,41 @@ void Callback_UserInfoChanged( void *object, INetworkStringTable *stringTable, i
 	}
 }
 
-void Callback_DynamicModelsChanged( void *object, INetworkStringTable *stringTable, int stringNumber, const char *newString, const void *newData )
-{
-#ifndef SWDS
-	extern IVModelInfoClient *modelinfoclient;
-	if ( modelinfoclient )
-	{
-		modelinfoclient->OnDynamicModelsStringTableChange( stringNumber, newString, newData );
-	}
-#endif
-}
-
 void CL_HookClientStringTables()
 {
 	// install hooks
-	int numTables = cl.m_StringTableContainer->GetNumTables();
+	int numTables = GetBaseLocalClient().m_StringTableContainer->GetNumTables();
 
 	for ( int i =0; i<numTables; i++)
 	{
 		// iterate through server tables
 		CNetworkStringTable *pTable = 
-			(CNetworkStringTable*)cl.m_StringTableContainer->GetTable( i );
+			(CNetworkStringTable*)GetBaseLocalClient().m_StringTableContainer->GetTable( i );
 
 		if ( !pTable )
 			continue;
 
-		cl.HookClientStringTable( pTable->GetTableName() );
+		GetBaseLocalClient().HookClientStringTable( pTable->GetTableName() );
 	}
 }
 // Installs the all, and invokes cb for all existing items
 void CL_InstallAndInvokeClientStringTableCallbacks()
 {
 	// install hooks
-	int numTables = cl.m_StringTableContainer->GetNumTables();
+	int numTables = GetBaseLocalClient().m_StringTableContainer->GetNumTables();
 
 	for ( int i =0; i<numTables; i++)
 	{
 		// iterate through server tables
 		CNetworkStringTable *pTable = 
-			(CNetworkStringTable*)cl.m_StringTableContainer->GetTable( i );
+			(CNetworkStringTable*)GetBaseLocalClient().m_StringTableContainer->GetTable( i );
 
 		if ( !pTable )
 			continue;
 
 		pfnStringChanged pOldFunction = pTable->GetCallback();
 
-		cl.InstallStringTableCallback( pTable->GetTableName() );
+		GetBaseLocalClient().InstallStringTableCallback( pTable->GetTableName() );
 
 		pfnStringChanged pNewFunction = pTable->GetCallback();
 		if ( !pNewFunction )
@@ -3156,6 +3159,3 @@ void CL_InstallAndInvokeClientStringTableCallbacks()
 		}
 	}
 }
-
-// Singleton client state
-CClientState	cl;

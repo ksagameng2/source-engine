@@ -293,7 +293,7 @@ static void R_FlowThroughArea( int area, const Vector &vecVisOrigin, const CPort
 			continue;
 
 		// If this portal is closed, don't go through it.
-		if ( !R_TestBit( cl.m_chAreaPortalBits, pAreaPortal->m_PortalKey ) )
+		if ( !R_TestBit( GetBaseLocalClient().m_chAreaPortalBits, pAreaPortal->m_PortalKey ) )
 			continue;
 
 		// Make sure the viewer is on the right side of the portal to see through it.
@@ -304,7 +304,7 @@ static void R_FlowThroughArea( int area, const Vector &vecVisOrigin, const CPort
 			continue;
 
 		// If the client doesn't want this area visible, don't try to flow into it.
-		if( !R_TestBit( cl.m_chAreaBits, pAreaPortal->otherarea ) )
+		if( !R_TestBit( GetBaseLocalClient().m_chAreaBits, pAreaPortal->otherarea ) )
 			continue;
 
 		CPortalRect portalRect;
@@ -450,6 +450,8 @@ static void R_SetupVisibleAreaFrustums()
 			orgOffset = DotProduct(CurrentViewOrigin(), CurrentViewUp());
 			pInfo->m_Frustum.SetPlane( FRUSTUM_TOP, PLANE_ANYZ, CurrentViewUp(), portalWindow.top + orgOffset );
 			pInfo->m_Frustum.SetPlane( FRUSTUM_BOTTOM, PLANE_ANYZ, -CurrentViewUp(), -portalWindow.bottom - orgOffset );
+			pInfo->m_Frustum.SetPlane( FRUSTUM_NEARZ, PLANE_ANYZ, CurrentViewForward(), 0 );
+			pInfo->m_Frustum.SetPlane( FRUSTUM_FARZ, PLANE_ANYZ, -CurrentViewForward(), -1e6f );
 		}
 		else
 		{
@@ -490,6 +492,10 @@ static void R_SetupVisibleAreaFrustums()
 			VectorNormalize(normal); // OPTIMIZE: This is unnecessary for culling
 			pTest = pInfo->m_Frustum.GetPlane( FRUSTUM_BOTTOM );
 			pInfo->m_Frustum.SetPlane( FRUSTUM_BOTTOM, PLANE_ANYZ, normal, DotProduct(normal,CurrentViewOrigin()) );
+
+			// nearz
+			pInfo->m_Frustum.SetPlane( FRUSTUM_NEARZ, PLANE_ANYZ, CurrentViewForward(),
+				DotProduct(CurrentViewForward(), CurrentViewOrigin()) + g_viewSetup.zNear );
 
 			// farz
 			pInfo->m_Frustum.SetPlane( FRUSTUM_FARZ, PLANE_ANYZ, -CurrentViewForward(), 
@@ -640,7 +646,7 @@ void R_SetupAreaBits( int iForceViewLeaf /* = -1 */, const VisOverrideData_t* pV
 
 	if( r_portalscloseall.GetBool() )
 	{
-		if ( cl.m_bAreaBitsValid )
+		if ( GetBaseLocalClient().m_bAreaBitsValid )
 		{
 			// Clear the visible area bits.
 			memset( g_RenderAreaBits, 0, sizeof( g_RenderAreaBits ) );
@@ -668,7 +674,7 @@ void R_SetupAreaBits( int iForceViewLeaf /* = -1 */, const VisOverrideData_t* pV
 		 cl.ishltv || cl.isreplay || !cl.m_bAreaBitsValid || r_portalsopenall.GetBool()  )
 #else
 	if ( host_state.worldbrush->leafs[leaf].contents & CONTENTS_SOLID ||
-		 cl.ishltv || !cl.m_bAreaBitsValid || r_portalsopenall.GetBool()  )
+		 GetBaseLocalClient().ishltv || !GetBaseLocalClient().m_bAreaBitsValid || r_portalsopenall.GetBool()  )
 #endif
 	{
 		// Draw everything if we're in solid space or if r_portalsopenall is true (used for building cubemaps)
@@ -703,3 +709,14 @@ const Frustum_t* GetAreaFrustum( int area )
 
 
 
+
+int GetAllAreaFrustums( Frustum_t **pFrustumList, int listMax )
+{
+	const int count = MIN( listMax, g_AreaCullInfo.Count() );
+	for ( int i = 0; i < count; ++i )
+	{
+		CAreaCullInfo &area = g_AreaCullInfo[i];
+		pFrustumList[i] = area.m_GlobalCounter == g_GlobalCounter ? &area.m_Frustum : &g_Frustum;
+	}
+	return count;
+}

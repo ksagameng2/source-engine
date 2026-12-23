@@ -291,7 +291,7 @@ void CTestScriptMgr::RunCommands()
 			}			
 		}
 
-		Cbuf_AddText( curCommand );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), curCommand );
 		Cbuf_Execute();
 	}
 }

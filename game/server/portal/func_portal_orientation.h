@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Volume entity which overrides the placement angles of a portal placed within its bounds.
 //
@@ -46,6 +46,7 @@ private:
 CFuncPortalOrientation* GetPortalOrientationVolumeList();
 
 // Upon portal placement, test for orientation changing volumes
+class CProp_Portal;
 bool UTIL_TestForOrientationVolumes( QAngle& vecCurAngles, const Vector& vecCurOrigin, const CProp_Portal* pPortal );
 
 #endif //_FUNC_PORTAL_ORIENTATION_H_

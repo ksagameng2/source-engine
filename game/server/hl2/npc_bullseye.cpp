@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Bullseyes act as targets for other NPC's to attack and to trigger
 //			events 
@@ -89,6 +89,12 @@ BEGIN_DATADESC( CNPC_Bullseye )
 	DEFINE_KEYFIELD( m_fAutoaimRadius, FIELD_FLOAT, "autoaimradius" ),
 	DEFINE_KEYFIELD( m_flFieldOfView, FIELD_FLOAT, "minangle" ),
 	DEFINE_KEYFIELD( m_flMinDistValidEnemy, FIELD_FLOAT, "mindist" ),
+	DEFINE_KEYFIELD( m_bAlwaysTransmitToClient, FIELD_BOOLEAN, "alwaystransmit" ),
+
+#ifdef PORTAL2
+	DEFINE_KEYFIELD( m_nTargetObjectSize, FIELD_INTEGER, "target_size" ),
+#endif // PORTAL2
+
 	// DEFINE_FIELD( m_bPerfectAccuracy, FIELD_BOOLEAN ),	// Don't save
 
 	// Function Pointers
@@ -117,6 +123,7 @@ CNPC_Bullseye::CNPC_Bullseye( void )
 	g_BullseyeList.AddToList( this );
 	m_flFieldOfView = 360;
 	m_flMinDistValidEnemy = 0;
+	m_bAlwaysTransmitToClient = false;
 }
 
 CNPC_Bullseye::~CNPC_Bullseye( void )
@@ -284,7 +291,7 @@ void CNPC_Bullseye::DecalTrace( trace_t *pOldTrace, char const *decalName )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-void CNPC_Bullseye::ImpactTrace( trace_t *pTrace, int iDamageType, const char *pCustomImpactName )
+void CNPC_Bullseye::ImpactTrace( trace_t *pTrace, int iDamageType, char *pCustomImpactName )
 {
 	// Get direction of original trace
 	Vector vTraceDir = pTrace->endpos - pTrace->startpos;
@@ -369,7 +376,27 @@ bool CNPC_Bullseye::CanBeAnEnemyOf( CBaseEntity *pEnemy )
 			return false;
 		}
 	}
+
+#ifdef PORTAL2
+	
+	// Entities must match in size expectations
+	CBaseAnimating *pAnim = pEnemy->GetBaseAnimating();
+	if ( pAnim )
+	{
+		if ( m_nTargetObjectSize != pAnim->GetObjectScaleLevel() )
+			return false;
+	}
+
+#endif // PORTAL2
+
 	return BaseClass::CanBeAnEnemyOf( pEnemy );
+}
+
+int CNPC_Bullseye::UpdateTransmitState()
+{
+	if ( m_bAlwaysTransmitToClient )
+		return SetTransmitState( FL_EDICT_ALWAYS );
+	return BaseClass::UpdateTransmitState();
 }
 
 //-----------------------------------------------------------------------------
@@ -391,7 +418,7 @@ bool CNPC_Bullseye::IsLightDamage( const CTakeDamageInfo &info )
 //			*ptr - 
 //			bitsDamageType - 
 //-----------------------------------------------------------------------------
-void CNPC_Bullseye::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr, CDmgAccumulator *pAccumulator )
+void CNPC_Bullseye::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr )
 {
 	//If specified, we must be the enemy of the target
 	if ( m_spawnflags & SF_BULLSEYE_ENEMYDAMAGEONLY )
@@ -411,7 +438,7 @@ void CNPC_Bullseye::TraceAttack( const CTakeDamageInfo &info, const Vector &vecD
 		TraceBleed( info.GetDamage(), vecDir, ptr, info.GetDamageType() );
 	}
 
-	BaseClass::TraceAttack( info, vecDir, ptr, pAccumulator );
+	BaseClass::TraceAttack( info, vecDir, ptr );
 }
 
 

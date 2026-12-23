@@ -149,6 +149,7 @@ public:
 	virtual void SetItemVisible(int itemID, bool state);
 	virtual void SetItemDisabled(int itemID, bool state );
 	bool IsItemVisible( int itemID );
+	void SetAllVisible( bool state );
 
 	virtual void SetFont(HFont font);
 
@@ -194,6 +195,9 @@ public:
 	virtual void SetEmptyListText(const char *text);
 	virtual void SetEmptyListText(const wchar_t *text);
 
+	// Move the scroll bar to a point where this item is visible
+	void ScrollToItem( int itemID );
+
 	// relayout the scroll bar in response to changing the items in the list panel
 	// do this if you RemoveAll()
 	void ResetScrollBar();
@@ -214,7 +218,7 @@ public:
 
 	MESSAGE_FUNC_INT( ResizeColumnToContents, "ResizeColumnToContents", column );
 
-#ifdef _X360
+#ifdef _GAMECONSOLE
 	virtual void NavigateTo();
 #endif
 	/// Version number for file format of user config.  This defaults to 1,

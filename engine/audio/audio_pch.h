@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright (c) 1996-2007, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -19,17 +19,25 @@
 #include <mmreg.h>
 #endif
 
+#ifdef _PS3
+#include "ps3/ps3_core.h"
+#endif
+
 #include "basetypes.h"
 #include "commonmacros.h"
 #include "mathlib/mathlib.h"
 #include "tier0/dbg.h"
+#undef Log_Msg
+#undef Log_Warning
+#undef Log_Error
+#include "tier0/logging.h"
 #include "tier0/vprof.h"
 #include "tier0/icommandline.h"
 #include "tier1/strtools.h"
 
 #include "tier2/riff.h"
 #include "sound.h"
-#include "Color.h"
+#include "color.h"
 #include "convar.h"
 #include "soundservice.h"
 #include "voice_sound_engine_interface.h"
@@ -47,8 +55,13 @@
 #include "snd_dev_common.h"
 #include "snd_dev_direct.h"
 #include "snd_dev_wave.h"
+#ifdef _PS3
+#include "snd_dev_ps3audio.h"
+#else
 #include "snd_dev_xaudio.h"
+#endif
 #include "snd_sfx.h"
+#include "snd_stubs.h"
 #include "snd_audio_source.h"
 #include "snd_wave_source.h"
 #include "snd_wave_temp.h"
@@ -56,11 +69,15 @@
 #include "snd_wave_mixer_private.h"
 #include "snd_wave_mixer_adpcm.h"
 #include "snd_io.h"
-
+#include "voice_mixer_controls.h"
 #include "snd_wave_mixer_xma.h"
-#if defined( _X360 )
-#include "xbox/xbox_win32stubs.h"
-#include <xhv2.h>
-#elif POSIX
-#include "audio/posix_stubs.h"
+
+#if IsX360()
+# include "xbox/xbox_win32stubs.h"
+# include <xhv2.h>
+#elif IsPS3()
+# include "snd_wave_mixer_ps3_mp3.h"
+# include "ps3/ps3_win32stubs.h"
+#elif defined(POSIX)
+# include "audio/posix_stubs.h"
 #endif

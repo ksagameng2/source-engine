@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -12,21 +12,21 @@
 #include "c_te_effect_dispatch.h"
 #include "fx_quad.h"
 #include "fx.h"
-#include "clienteffectprecachesystem.h"
+#include "precache_register.h"
 #include "view.h"
 #include "view_scene.h"
 #include "beamdraw.h"
 
 // Precache our effects
-CLIENTEFFECT_REGISTER_BEGIN( PrecacheEffectCombineBall )
-CLIENTEFFECT_MATERIAL( "effects/ar2_altfire1" )
-CLIENTEFFECT_MATERIAL( "effects/ar2_altfire1b" )
-CLIENTEFFECT_MATERIAL( "effects/combinemuzzle1_nocull" )
-CLIENTEFFECT_MATERIAL( "effects/combinemuzzle2_nocull" )
-CLIENTEFFECT_MATERIAL( "effects/combinemuzzle1" )
-CLIENTEFFECT_MATERIAL( "effects/ar2_altfire1" )
-CLIENTEFFECT_MATERIAL( "effects/ar2_altfire1b" )
-CLIENTEFFECT_REGISTER_END()
+PRECACHE_REGISTER_BEGIN( GLOBAL, PrecacheEffectCombineBall )
+PRECACHE( MATERIAL, "effects/ar2_altfire1" )
+PRECACHE( MATERIAL, "effects/ar2_altfire1b" )
+PRECACHE( MATERIAL, "effects/combinemuzzle1_nocull" )
+PRECACHE( MATERIAL, "effects/combinemuzzle2_nocull" )
+PRECACHE( MATERIAL, "effects/combinemuzzle1" )
+PRECACHE( MATERIAL, "effects/ar2_altfire1" )
+PRECACHE( MATERIAL, "effects/ar2_altfire1b" )
+PRECACHE_REGISTER_END()
 
 IMPLEMENT_CLIENTCLASS_DT( C_PropCombineBall, DT_PropCombineBall, CPropCombineBall )
 	RecvPropBool( RECVINFO( m_bEmit ) ),
@@ -64,9 +64,9 @@ void C_PropCombineBall::OnDataChanged( DataUpdateType_t updateType )
 // Purpose: 
 // Output : RenderGroup_t
 //-----------------------------------------------------------------------------
-RenderGroup_t C_PropCombineBall::GetRenderGroup( void )
+RenderableTranslucencyType_t C_PropCombineBall::ComputeTranslucencyType()
 {
-	return RENDER_GROUP_TRANSLUCENT_ENTITY;
+	return RENDERABLE_IS_TRANSLUCENT;
 }
 
 //-----------------------------------------------------------------------------
@@ -228,7 +228,7 @@ void DrawHaloOriented( const Vector& source, float scale, float const *color, fl
 // Input  : flags - 
 // Output : int
 //-----------------------------------------------------------------------------
-int C_PropCombineBall::DrawModel( int flags )
+int C_PropCombineBall::DrawModel( int flags, const RenderableInstance_t &instance )
 {
 	if ( !m_bEmit )
 		return 0;
@@ -259,7 +259,7 @@ int C_PropCombineBall::DrawModel( int flags )
 		// Always orient towards the camera!
 		SetAbsAngles( angles );
 
-		BaseClass::DrawModel( flags );
+		BaseClass::DrawModel( flags, instance );
 	}
 	else
 	{
@@ -287,43 +287,24 @@ int C_PropCombineBall::DrawModel( int flags )
 //-----------------------------------------------------------------------------
 void CombineBallImpactCallback( const CEffectData &data )
 {
-	// Quick flash
-	FX_AddQuad( data.m_vOrigin,
-				data.m_vNormal,
-				data.m_flRadius * 10.0f,
-				0,
-				0.75f, 
-				1.0f,
-				0.0f,
-				0.4f,
-				random->RandomInt( 0, 360 ), 
-				0,
-				Vector( 1.0f, 1.0f, 1.0f ), 
-				0.25f, 
-				"effects/combinemuzzle1_nocull",
-				(FXQUAD_BIAS_SCALE|FXQUAD_BIAS_ALPHA) );
-
-	// Lingering burn
-	FX_AddQuad( data.m_vOrigin,
-				data.m_vNormal, 
-				data.m_flRadius * 2.0f,
-				data.m_flRadius * 4.0f,
-				0.75f, 
-				1.0f,
-				0.0f,
-				0.4f,
-				random->RandomInt( 0, 360 ), 
-				0,
-				Vector( 1.0f, 1.0f, 1.0f ), 
-				0.5f, 
-				"effects/combinemuzzle2_nocull",
-				(FXQUAD_BIAS_SCALE|FXQUAD_BIAS_ALPHA) );
+	CNewParticleEffect *pEffect = CNewParticleEffect::Create( NULL, "combine_ball_bounce" );
+	if ( pEffect )
+	{
+		pEffect->SetSortOrigin( data.m_vOrigin );
+		pEffect->SetControlPoint( 0, data.m_vOrigin );
+		Vector vecForward, vecRight, vecUp;
+		VectorVectors( data.m_vNormal, vecRight, vecUp );
+		pEffect->SetControlPointOrientation( 0, vecRight, vecUp, data.m_vNormal );
+	}
 
 	// Throw sparks
 	FX_ElectricSpark( data.m_vOrigin, 2, 1, &data.m_vNormal );
 }
 
-DECLARE_CLIENT_EFFECT( "cball_bounce", CombineBallImpactCallback );
+DECLARE_CLIENT_EFFECT_BEGIN( cball_bounce, CombineBallImpactCallback )
+	PRECACHE( PARTICLE_SYSTEM, "combine_ball_bounce" )
+DECLARE_CLIENT_EFFECT_END()
+
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -337,4 +318,4 @@ void CombineBallExplosionCallback( const CEffectData &data )
 	FX_ElectricSpark( data.m_vOrigin, 4, 1, &normal );
 }
 
-DECLARE_CLIENT_EFFECT( "cball_explode", CombineBallExplosionCallback );
+DECLARE_CLIENT_EFFECT( cball_explode, CombineBallExplosionCallback );

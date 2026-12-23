@@ -102,6 +102,9 @@ public:
 	virtual bool	ShouldGameRenderView() = 0;
 	virtual bool	IsThirdPersonCamera() = 0;
 
+	// Should sounds from the game be played?
+	virtual bool	ShouldGamePlaySounds() = 0;
+
 	// is the current tool recording?
 	virtual bool	IsToolRecording() = 0;
 

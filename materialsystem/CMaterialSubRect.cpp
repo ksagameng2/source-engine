@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -15,11 +15,17 @@
 #include "materialsystem/imaterialproxy.h"							   
 #include "shadersystem.h"
 #include "materialsystem/imaterialproxyfactory.h"
-#include "IHardwareConfigInternal.h"
+#include "ihardwareconfiginternal.h"
 #include "utlsymbol.h"
+#ifndef _PS3
+#if defined( _WIN32 )
+#include <malloc.h>
+#else
 #include <stdlib.h>
+#endif
+#endif
 #include "filesystem.h"
-#include <KeyValues.h>
+#include <keyvalues.h>
 #include "mempool.h"
 #include "shaderapi/ishaderutil.h"
 #include "vtf/vtf.h"
@@ -77,7 +83,7 @@ public:
 	void				Precache();
 	void				Uncache( bool bPreserveVars = false );
 	// If provided, pKeyValues and pPatchKeyValues should come from LoadVMTFile()
-	bool				PrecacheVars( KeyValues *pKeyValues = NULL, KeyValues *pPatchKeyValues = NULL, CUtlVector<FileNameHandle_t> *pIncludes = NULL, int nFindContext = MATERIAL_FINDCONTEXT_NONE );
+	bool				PrecacheVars( KeyValues *pKeyValues = NULL, KeyValues *pPatchKeyValues = NULL, CUtlVector<FileNameHandle_t> *pIncludes = NULL );
 	bool				IsPrecached() const;
 	bool				IsPrecachedVars( ) const;
 	bool				IsManuallyCreated() const;
@@ -100,14 +106,8 @@ public:
 	ShaderRenderState_t *GetRenderState()								{ return m_pMaterialPage->GetRenderState(); }
 	int					GetNumAnimationFrames()							{ return m_pMaterialPage->GetNumAnimationFrames(); }
 
-	void				GetLowResColorSample( float s, float t, float *color ) const
-	{
-		if ( m_pMaterialPage ) 
-			m_pMaterialPage->GetLowResColorSample( s, t, color );
-		else
-			color[ 0 ] = color[ 1 ] = color[ 2 ] = 0.0f;
-	}
-
+	void				GetLowResColorSample( float s, float t, float *color ) const { m_pMaterialPage->GetLowResColorSample( s, t, color ); }
+	
 	bool				UsesEnvCubemap( void )							{ return m_pMaterialPage->UsesEnvCubemap(); }
 	bool				NeedsSoftwareSkinning( void )					{ return m_pMaterialPage->NeedsSoftwareSkinning(); }
 	bool				NeedsSoftwareLighting( void )					{ return m_pMaterialPage->NeedsSoftwareLighting(); }
@@ -126,6 +126,8 @@ public:
 
 	bool				IsTranslucent()									{ return m_pMaterialPage->IsTranslucent(); }
 	bool				IsTranslucentInternal( float fAlphaModulation ) const { return m_pMaterialPage->IsTranslucentInternal( fAlphaModulation ); }
+	virtual bool		IsTranslucentUnderModulation( float fAlphaModulation ) const { return m_pMaterialPage->IsTranslucentUnderModulation( fAlphaModulation ); }
+
 	bool				IsAlphaTested()									{ return m_pMaterialPage->IsAlphaTested(); }
 	bool				IsVertexLit()									{ return m_pMaterialPage->IsVertexLit(); }
 
@@ -137,7 +139,7 @@ public:
 	int					GetTextureMemoryBytes( void )					{ return m_pMaterialPage->GetTextureMemoryBytes(); }
 
 	// IMaterialInternal Interface.
-	void				DrawMesh( VertexCompressionType_t vertexCompression )	{ m_pMaterialPage->DrawMesh( vertexCompression ); }
+	void				DrawMesh( VertexCompressionType_t vertexCompression, bool bIsAlphaModulating, bool bRenderingPreTessPatchMesh )	{ m_pMaterialPage->DrawMesh( vertexCompression, bIsAlphaModulating, bRenderingPreTessPatchMesh ); }
 	void				ReloadTextures( void )									{ m_pMaterialPage->ReloadTextures(); }
 	void				SetMinLightmapPageID( int pageID )				
 	{
@@ -160,8 +162,7 @@ public:
 	bool				GetNeedsWhiteLightmap( ) const					{ return m_pMaterialPage->GetNeedsWhiteLightmap(); }
 	
 	IShader *			GetShader() const								{ return m_pMaterialPage->GetShader(); }
-	void				CallBindProxy( void *proxyData )				{ m_pMaterialPage->CallBindProxy( proxyData ); }
-	IMaterial			*CheckProxyReplacement( void *proxyData )		{ return m_pMaterialPage->CheckProxyReplacement( proxyData ); }
+	void				CallBindProxy( void *proxyData, ICallQueue *pCallQueue )	{ m_pMaterialPage->CallBindProxy( proxyData, pCallQueue ); }
 	bool				HasProxy( void ) const							{ return m_pMaterialPage->HasProxy(); }
 
 	// Sets the shader associated with the material
@@ -176,9 +177,6 @@ public:
 
 	// Gets the vertex format
 	VertexFormat_t		GetVertexFormat() const							{ return m_pMaterialPage->GetVertexFormat(); }
-
-	// Gets the morph format
-	virtual MorphFormat_t GetMorphFormat() const						{ return m_pMaterialPage->GetMorphFormat(); }
 
 	// diffuse bump lightmap?
 //	bool				IsUsingDiffuseBumpedLighting() const			{ return m_pChainMaterial->IsUsingDiffuseBumpedLighting(); }
@@ -215,7 +213,6 @@ public:
 
 	bool				IsErrorMaterial() const							{ return false; }
 
-	void				SetUseFixedFunctionBakedLighting( bool bEnable ) { m_pMaterialPage->SetUseFixedFunctionBakedLighting( bEnable ); }
 	bool				NeedsFixedFunctionFlashlight() const			{ return m_pMaterialPage->NeedsFixedFunctionFlashlight(); }
 
 	virtual void		DecideShouldReloadFromWhitelist( IFileList *pFileList )		{ m_pMaterialPage->DecideShouldReloadFromWhitelist( pFileList ); }
@@ -233,6 +230,8 @@ public:
 
 	virtual void PrecacheMappingDimensions( void ) { m_pMaterialPage->PrecacheMappingDimensions(); }
 	virtual void FindRepresentativeTexture( void ) { m_pMaterialPage->FindRepresentativeTexture(); }
+
+	virtual void CompactMaterialVars()									{ ::CompactMaterialVars( m_aMaterialVars.Base(), m_aMaterialVars.Count() ); }
 
 private:
 
@@ -260,6 +259,7 @@ private:
 	DECLARE_FIXEDSIZE_ALLOCATOR( CMaterialSubRect );
 
 	IMaterialInternal			*m_pMaterialPage;
+	IMaterialInternal			*m_pModelMaterialPage;
 
 	int							m_iEnumID;
 
@@ -325,7 +325,7 @@ CMaterialSubRect::CMaterialSubRect( const char *pMaterialName, const char *pText
 
 	// Name with extension stripped off.
 	int len = Q_strlen( pMaterialName );
-	char* pTemp = ( char* )_alloca( len + 1 );
+	char* pTemp = ( char* ) stackalloc( len + 1 );
 	Q_strncpy( pTemp, pMaterialName, len + 1 );
 	Q_strlower( pTemp );
 	pTemp[ len - 4 ] = '\0';
@@ -337,6 +337,7 @@ CMaterialSubRect::CMaterialSubRect( const char *pMaterialName, const char *pText
 #endif
 
 	m_pMaterialPage = NULL;
+	m_pModelMaterialPage = NULL;
 	m_iEnumID = 0;
 	m_symTextureGroupName = pTextureGroupName;
 	m_vecOffset.Init();
@@ -371,6 +372,10 @@ CMaterialSubRect::CMaterialSubRect( const char *pMaterialName, const char *pText
 
 	// Increment the material page usage counter.
 	m_pMaterialPage->IncrementReferenceCount();
+	if ( m_pModelMaterialPage )
+	{
+		m_pModelMaterialPage->IncrementReferenceCount();
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -381,7 +386,7 @@ CMaterialSubRect::~CMaterialSubRect()
 	Uncache( );
 	if( m_nRefCount != 0 )
 	{
-		DevWarning( 2, "Reference Count for Material %s (%d) != 0\n", GetName(), m_nRefCount );
+		DevWarning( 1, "Reference Count for Material %s (%d) != 0\n", GetName(), m_nRefCount );
 	}
 
 	if ( m_pMaterialPage )
@@ -390,13 +395,19 @@ CMaterialSubRect::~CMaterialSubRect()
 		m_pMaterialPage = NULL;
 	}
 
+	if ( m_pModelMaterialPage )
+	{
+		m_pModelMaterialPage->DecrementReferenceCount();
+		m_pModelMaterialPage = NULL;
+	}
+
 	if ( m_pVMTKeyValues )
 	{
 		m_pVMTKeyValues->deleteThis();
 		m_pVMTKeyValues = NULL;
 	}
 
-	// m_aMaterialVars is freed, purged, and lit on fire in Uncache() above.
+	m_aMaterialVars.Purge();
 
 #ifdef _DEBUG
 	if ( m_pDebugName )
@@ -550,11 +561,11 @@ bool CMaterialSubRect::UsesUNCFileName() const
 void CMaterialSubRect::Precache()
 {
 	// Are we already precached?
-	if( IsPrecached() )
+	if ( IsPrecached() )
 		return;
 
 	// Load data from the .vmt file.
-	if( !PrecacheVars() )
+	if ( !PrecacheVars() )
 		return;
 
 	m_QueueFriendlyVersion.UpdateToRealTime();
@@ -567,7 +578,7 @@ void CMaterialSubRect::Precache()
 //-----------------------------------------------------------------------------
 // Purpose:
 //-----------------------------------------------------------------------------
-bool CMaterialSubRect::PrecacheVars( KeyValues * pVMTKeyValues, KeyValues * pPatchKeyValues, CUtlVector<FileNameHandle_t> *pIncludes, int nFindContext )
+bool CMaterialSubRect::PrecacheVars( KeyValues *pVMTKeyValues, KeyValues *pPatchKeyValues, CUtlVector<FileNameHandle_t> *pIncludes )
 {
 	// FIXME:  Should call through to the parent material for all of this???
 	// We should get both parameters or neither
@@ -650,7 +661,7 @@ void CMaterialSubRect::ParseMaterialVars( KeyValues &keyValues )
 
 	// Verify we have the correct "shader."  There is only one type.
 	// Needs to be case insensitive because we can't guarantee case specified in VMTs
-	if ( !Q_stricmp( pShaderName, "Subrect" ) )
+	if ( !Q_stricmp( pShaderName, "subrect" ) )
 	{
 		KeyValues *pVar = pKeyValues->GetFirstSubKey();
 		while ( pVar )
@@ -668,7 +679,15 @@ void CMaterialSubRect::ParseMaterialVars( KeyValues &keyValues )
 				m_pMaterialPage = static_cast<IMaterialInternal*>( MaterialSystem()->FindMaterial( pVar->GetString(), TEXTURE_GROUP_DECAL ) );
 				m_pMaterialPage = m_pMaterialPage->GetRealTimeVersion(); //always work with the realtime material internally
 			}
-
+			else if ( !Q_stricmp( pVar->GetName(), "$ModelMaterial" ) )
+			{
+				IMaterialInternal *pMaterial = static_cast<IMaterialInternal*>( MaterialSystem()->FindMaterial( pVar->GetString(), TEXTURE_GROUP_DECAL ) );
+				pMaterial = pMaterial->GetRealTimeVersion(); //always work with the realtime material internally
+				if ( !pMaterial->IsErrorMaterial() )
+				{
+					m_pModelMaterialPage = pMaterial;
+				}
+			}
 //			else if ( !Q_stricmp( pVar->GetName(), "$decalscale" ) )
 //			{
 //				m_flDecalScale = pVar->GetFloat();
@@ -698,9 +717,17 @@ void CMaterialSubRect::SetupMaterialVars( void )
 		return;
 	}
 
-	// Ask the material page for its size.
+	// Ask the material page for its size, causes precache to occur
 	int nMaterialPageWidth = m_pMaterialPage->GetMappingWidth();
 	int nMaterialPageHeight = m_pMaterialPage->GetMappingHeight();
+
+	if ( m_pModelMaterialPage )
+	{
+		// a subrect optionally supports a redirection for a model material
+		// precache this now, same as the subrect's material page
+		// otherwise, runtime load hitch when model rendering accesses
+		m_pModelMaterialPage->GetMappingWidth();
+	}
 
 	// Normalize the offset and scale.
 	float flOOWidth = 1.0f / static_cast<float>( nMaterialPageWidth );
@@ -755,20 +782,35 @@ IMaterialVar *CMaterialSubRect::FindVar( char const *varName, bool *found, bool 
 	return GetDummyMaterialVar();
 } 
 
-IMaterialVar *CMaterialSubRect::FindVarFast( char const *pVarName, unsigned int *pToken )
+IMaterialVar *CMaterialSubRect::FindVarFast( char const *pVarName, unsigned int *pCacheData )
 {
+	tokencache_t *pToken = reinterpret_cast<tokencache_t *>(pCacheData);
+	PrecacheVars();
+
+	int nVarCount = m_aMaterialVars.Count();
+	if ( pToken->cached && pToken->subrect )
+	{
+		if ( pToken->varIndex < nVarCount && m_aMaterialVars[pToken->varIndex]->GetNameAsSymbol() == pToken->symbol )
+			return m_aMaterialVars[pToken->varIndex];
+	}
+
 	// Look for the var in the material page - it has precedence.
-	IMaterialVar *pVar = m_pMaterialPage->FindVarFast( pVarName, pToken );
+	IMaterialVar *pVar = m_pMaterialPage->FindVarFast( pVarName, pCacheData );
 	if ( pVar )
 		return pVar;
 
-	if ( *pToken != UTL_INVAL_SYMBOL )
+	Assert( pToken->cached );
+
+	if ( pToken->symbol != UTL_INVAL_SYMBOL )
 	{
-		int nVarCount = m_aMaterialVars.Count();
 		for ( int iVar = 0; iVar < nVarCount; ++iVar )
 		{
-			if ( m_aMaterialVars[iVar]->GetNameAsSymbol() == *pToken )
+			if ( m_aMaterialVars[iVar]->GetNameAsSymbol() == pToken->symbol )
+			{
+				pToken->varIndex = iVar;
+				pToken->subrect = true;
 				return m_aMaterialVars[iVar];
+			}
 		}
 	}
 
@@ -808,29 +850,19 @@ void CMaterialSubRect::SetEnumerationID( int id )
 //-----------------------------------------------------------------------------
 void CMaterialSubRect::Uncache( bool bPreserveVars )
 {
-	MaterialLock_t hMaterialLock = MaterialSystem()->Lock();
-
 	// Don't bother if we're not cached
-	if ( IsPrecached() )
-	{
+	if( IsPrecached() )
+	{		
 		m_fLocal &= ~MATERIALSUBRECT_IS_PRECACHED;
 	}
 
 	if ( !bPreserveVars )
 	{
-		if ( IsPrecachedVars() )
+		if( IsPrecachedVars() )
 		{
-			for ( int i = 0; i < m_aMaterialVars.Count(); ++i )
-			{
-				IMaterialVar::Destroy( m_aMaterialVars[i] );
-			}
-			m_aMaterialVars.Purge();
-
 			m_fLocal &= ~MATERIALSUBRECT_VARS_IS_PRECACHED;
 		}
 	}
-
-	MaterialSystem()->Unlock( hMaterialLock );
 }
 
 //-----------------------------------------------------------------------------

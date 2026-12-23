@@ -7,6 +7,8 @@
 //===========================================================================//
 
 #include "keys.h"
+#include "host.h"
+#include "cl_splitscreen.h"
 #include "cdll_engine_int.h"
 #include "cmd.h"
 #include "toolframework/itoolframework.h"
@@ -19,6 +21,8 @@
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
+
+ConVar in_forceuser( "in_forceuser", "0", FCVAR_CHEAT, "Force user input to this split screen player." );
 
 
 enum KeyUpTarget_t
@@ -66,6 +70,11 @@ static inline bool ShouldPassKeyUpToTarget( ButtonCode_t code, KeyUpTarget_t tar
 Key_SetBinding
 ===================
 */
+static ButtonCode_t GetSplitPlayerJoystickCode( ButtonCode_t code )
+{
+	return ButtonCodeToJoystickButtonCode( code, GET_ACTIVE_SPLITSCREEN_SLOT() );
+}
+
 void Key_SetBinding( ButtonCode_t keynum, const char *pBinding )
 {
 	char	*pNewBinding;
@@ -73,6 +82,8 @@ void Key_SetBinding( ButtonCode_t keynum, const char *pBinding )
 			
 	if ( keynum == BUTTON_CODE_INVALID )
 		return;
+
+	keynum = GetSplitPlayerJoystickCode( keynum );
 
 	// free old bindings
 	if ( s_pKeyInfo[keynum].m_pKeyBinding )
@@ -201,6 +212,7 @@ void BindKey( const char *pchBind, bool bShow, const char *pchCmd )
 	
 	if ( bShow )
 	{
+		b = GetSplitPlayerJoystickCode( b );
 		if (s_pKeyInfo[b].m_pKeyBinding)
 		{
 			ConMsg( "\"%s\" = \"%s\"\n", pchBind, s_pKeyInfo[b].m_pKeyBinding );
@@ -311,16 +323,25 @@ Key_WriteBindings
 Writes lines containing "bind key value"
 ============
 */
-void Key_WriteBindings( CUtlBuffer &buf )
+void Key_WriteBindings( CUtlBuffer &buf, const int iSplitscreenSlot )
 {
-	int		i;
-
-	for ( i = 0 ; i < BUTTON_CODE_LAST ; i++ )
+	// Write the primary bindings first, followed by each secondary player's commands.
+	for ( int slot = 0; slot < host_state.max_splitscreen_players; ++slot )
 	{
-		if ( !s_pKeyInfo[i].m_pKeyBinding || !s_pKeyInfo[i].m_pKeyBinding[0] )
+		if ( iSplitscreenSlot >= 0 && iSplitscreenSlot != slot )
 			continue;
 
-		buf.Printf( "bind \"%s\" \"%s\"\n", g_pInputSystem->ButtonCodeToString( (ButtonCode_t)i ), s_pKeyInfo[i].m_pKeyBinding );
+		for ( int i = 0; i < BUTTON_CODE_LAST; ++i )
+		{
+			const char *binding = s_pKeyInfo[i].m_pKeyBinding;
+			if ( !binding || !*binding || GetJoystickForCode( (ButtonCode_t)i ) != slot )
+				continue;
+
+			const char *key = g_pInputSystem->ButtonCodeToString( (ButtonCode_t)i );
+			if ( slot > 0 && iSplitscreenSlot < 0 )
+				buf.Printf( "cmd%d ", slot + 1 );
+			buf.Printf( "bind \"%s\" \"%s\"\n", key, binding );
+		}
 	}
 }
 
@@ -607,12 +628,6 @@ static bool HandleEngineKey( const InputEvent_t &event )
 	}
 
 	// Allow the client to handle mouse wheel events while the game has focus, without having to bind keys.
-#if !defined( SWDS )
-	if ( ( code == MOUSE_WHEEL_UP || code == MOUSE_WHEEL_DOWN ) && g_pClientReplay )
-	{
-		g_ClientDLL->IN_OnMouseWheeled( code == MOUSE_WHEEL_UP ? 1 : -1 );
-	}
-#endif
 
 	// key up events only generate commands if the game key binding is
 	// a button command (leading + sign).  These will occur even in console mode,
@@ -629,7 +644,7 @@ static bool HandleEngineKey( const InputEvent_t &event )
 		if ( kb[0] == '+' )
 		{
 			Q_snprintf( cmd, sizeof( cmd ), "-%s %i\n", kb+1, code );
-			Cbuf_AddText( cmd );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), cmd );
 			return true;
 		}
 		return false;
@@ -641,7 +656,7 @@ static bool HandleEngineKey( const InputEvent_t &event )
 	{
 		// button commands add keynum as a parm
 		Q_snprintf( cmd, sizeof( cmd ), "%s %i\n", kb, code );
-		Cbuf_AddText( cmd );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), cmd );
 		return true;
 	}
 
@@ -653,8 +668,8 @@ static bool HandleEngineKey( const InputEvent_t &event )
 			return false;
 	}
 
-	Cbuf_AddText( kb );
-	Cbuf_AddText( "\n" );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), kb );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), "\n" );
 	return true;
 }
 #endif // !SWDS

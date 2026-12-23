@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -38,7 +38,7 @@ public:
 #ifdef CLIENT_DLL
 	CBaseGrenadeProjectile() {}
 	CBaseGrenadeProjectile( const CBaseGrenadeProjectile& ) {}
-	virtual int DrawModel( int flags );
+	virtual int DrawModel( int flags, const RenderableInstance_t &instance );
 	virtual void PostDataUpdate( DataUpdateType_t type );
 	
 	float m_flSpawnTime;

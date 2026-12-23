@@ -8,19 +8,13 @@
 //=============================================================================//
 
 #include "GL/gl.h"
+#include "appframework/MetalRenderer.h"
 #include <SDL2/SDL_video.h>
 
 #undef MIN
 #undef MAX
-#include "tier0/threadtools.h"
-#include "tier0/icommandline.h"
-#include "tier1/interface.h"
-#include "tier1/strtools.h"
-#include "tier1/utllinkedlist.h"
+#define DONT_DEFINE_BOOL	// Don't define BOOL!
 #include "togl/rendermechanism.h"
-#include "appframework/ilaunchermgr.h"	// gets pulled in from glmgr.h
-#include "appframework/IAppSystemGroup.h"
-#include "inputsystem/ButtonCode.h"
 
 //===============================================================================
 
@@ -70,10 +64,18 @@ GLMRendererInfo::GLMRendererInfo( GLMRendererInfoFields *info )
         m_info.m_hasUniformBuffers =  gGL->m_bHave_GL_ARB_uniform_buffer;
 #endif
 
-        GLint nMaxAniso = 0;
+#if defined(TOMT)
+        int nMaxAniso = 0;
+		if (g_pMetalRenderer->GetDevice()->supportsFamily(MTL::GPUFamilyApple3)) {
+			nMaxAniso = 16;
+		} else if (g_pMetalRenderer->GetDevice()->supportsFamily(MTL::GPUFamilyApple1)) {
+			nMaxAniso = 8;
+		}
+		m_info.m_maxAniso = clamp<int>( nMaxAniso, 0, 16 );
+#else
         gGL->glGetIntegerv( GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &nMaxAniso );
         m_info.m_maxAniso = clamp<int>( nMaxAniso, 0, 16 );
-        
+#endif
         // We don't currently used bindable uniforms, but I've been experimenting with them so I might as well check this in just in case they turn out to be useful.
         m_info.m_hasBindableUniforms = false;           // !!! FIXME hardwiring this path to false until we see how to accelerate it properly
         m_info.m_maxVertexBindableUniforms = 0;
@@ -102,17 +104,10 @@ GLMRendererInfo::GLMRendererInfo( GLMRendererInfoFields *info )
                 m_info.m_cantBlitReliably = true;                       // we do not trust the blit, so set the cant-blit cap to true
         }
 
-        // MSAA resolve issues
-        m_info.m_cantResolveFlipped     = false;
-        
-
-        m_info.m_cantResolveScaled = false;
-                
-        if ( gGL->m_bHave_GL_EXT_framebuffer_multisample_blit_scaled )
-        {
-                m_info.m_cantResolveScaled = false;
-        }
-        
+        m_info.m_cantResolveFlipped = true;
+#ifndef TOMT
+        m_info.m_cantResolveScaled = !gGL->m_bHave_GL_EXT_framebuffer_multisample_blit_scaled;
+#endif
         // gamma decode impacting shader codegen
         m_info.m_costlyGammaFlips = false;
 }
@@ -326,10 +321,23 @@ void	GLMDisplayDB::PopulateRenderers( void )
     fields.m_accelerated   = 1;
     fields.m_windowed      = 1;
 
+#if defined(TOMT)
+    int maxSamples = 0;
+	
+	constexpr std::array<NS::UInteger, 4> candidates{ 8, 4, 2, 1 };
+		for (NS::UInteger count : candidates) {
+			if (g_pMetalRenderer->GetDevice()->supportsTextureSampleCount(count)) {
+				maxSamples = count;
+				break;
+			}
+		}
+		
+	fields.m_maxSamples = maxSamples;
+#else
     GLint maxSamples;
     gGL->glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
     fields.m_maxSamples = maxSamples;
-
+#endif
     // iOS devices have unified memory; 512MB-1GB is a safe report for the engine
     fields.m_vidMemory = 512 * 1024 * 1024; 
     fields.m_texMemory = 512 * 1024 * 1024;

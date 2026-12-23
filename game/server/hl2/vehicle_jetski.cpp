@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -119,6 +119,8 @@ END_DATADESC()
 void CPropJetski::Precache( void )
 {
 	BaseClass::Precache();
+	PrecacheEffect( "waterripple" );
+	PrecacheEffect( "watersplash" );
 }
 
 //-----------------------------------------------------------------------------

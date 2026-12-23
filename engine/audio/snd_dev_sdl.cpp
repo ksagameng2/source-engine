@@ -28,7 +28,7 @@
 
 extern bool snd_firsttime;
 extern bool MIX_ScaleChannelVolume( paintbuffer_t *ppaint, channel_t *pChannel, int volume[CCHANVOLUMES], int mixchans );
-extern void S_SpatializeChannel( /*int nSlot,*/ int volume[6], int master_vol, const Vector *psourceDir, float gain, float mono );
+extern void S_SpatializeChannel( int nSlot, int volume[6], int master_vol, const Vector *psourceDir, float gain, float mono );
 SDL_AudioStream *conversionStream;
 //int bufferSize;
 
@@ -68,7 +68,7 @@ public:
 	bool		Should3DMix( void );
 	void		StopAllSounds( void );
 
-	int			PaintBegin( float mixAheadTime, int soundtime, int paintedtime );
+	int64		PaintBegin( float mixAheadTime, int64 soundtime, int64 paintedtime ) override;
 	void		ClearBuffer( void );
 	void		MixBegin( int sampleCount );
 	void		MixUpsample( int sampleCount, int filtertype );
@@ -315,16 +315,16 @@ void CAudioDeviceSDLAudio::FreeOutputBuffers()
 //-----------------------------------------------------------------------------
 // Mixing setup
 //-----------------------------------------------------------------------------
-int CAudioDeviceSDLAudio::PaintBegin( float mixAheadTime, int soundtime, int paintedtime )
+int64 CAudioDeviceSDLAudio::PaintBegin( float mixAheadTime, int64 soundtime, int64 paintedtime )
 {
 	//  soundtime - total samples that have been played out to hardware at dmaspeed
 	//  paintedtime - total samples that have been mixed at speed
 	//  endtime - target for samples in mixahead buffer at speed
-	unsigned int endtime = soundtime + mixAheadTime * DeviceDmaSpeed();
+	int64 endtime = soundtime + static_cast<int64>( mixAheadTime * DeviceDmaSpeed() );
 	
 	int samps = DeviceSampleCount() >> (DeviceChannels()-1);
 
-	if ((int)(endtime - soundtime) > samps)
+	if (endtime - soundtime > samps)
 		endtime = soundtime + samps;
 
 	if ((endtime - paintedtime) & 0x3)
@@ -556,7 +556,7 @@ void CAudioDeviceSDLAudio::TransferSamples( int end )
 void CAudioDeviceSDLAudio::SpatializeChannel( int nSlot, int volume[CCHANVOLUMES/2], int master_vol, const Vector& sourceDir, float gain, float mono )
 {
 	VPROF("CAudioDeviceSDLAudio::SpatializeChannel");
-	S_SpatializeChannel( /*nSlot,*/ volume, master_vol, &sourceDir, gain, mono );
+	S_SpatializeChannel( nSlot, volume, master_vol, &sourceDir, gain, mono );
 }
 
 void CAudioDeviceSDLAudio::StopAllSounds( void )

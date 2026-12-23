@@ -4,6 +4,7 @@
 //
 //=============================================================================//
  
+#include "cl_splitscreen.h"
 #include "tier0/vprof.h"
 #include "server.h"
 #include "host_cmd.h"
@@ -109,23 +110,11 @@ static void host_name_changed_f( IConVar *var, const char *pOldValue, float flOl
 ConVar host_name( "hostname", "", 0, "Hostname for server.", host_name_changed_f );
 ConVar host_map( "host_map", "", 0, "Current map name." );
 
-void Host_VoiceRecordStop_f(void);
-static void voiceconvar_file_changed_f( IConVar *pConVar, const char *pOldValue, float flOldValue )
-{
-#ifndef SWDS
-	ConVarRef var( pConVar );
-	if ( var.GetInt() == 0 )
-	{
-		// Force voice recording to stop if they turn off voice_inputfromfile or if sv_allow_voice_from_file is set to 0. 
-		// Prevents an exploit where clients turn it on, start voice sending a long file, and then turn it off immediately.
-		Host_VoiceRecordStop_f();
-	}
-#endif
-}
+void Host_VoiceRecordStop_f( const CCommand &args );
 
 ConVar voice_recordtofile("voice_recordtofile", "0", 0, "Record mic data and decompressed voice data into 'voice_micdata.wav' and 'voice_decompressed.wav'");
-ConVar voice_inputfromfile("voice_inputfromfile", "0", 0, "Get voice input from 'voice_input.wav' rather than from the microphone.", &voiceconvar_file_changed_f );
-ConVar sv_allow_voice_from_file( "sv_allow_voice_from_file", "1", FCVAR_REPLICATED, "Allow or disallow clients from using voice_inputfromfile on this server.", &voiceconvar_file_changed_f );
+ConVar voice_inputfromfile("voice_inputfromfile", "0", 0, "Get voice input from 'voice_input.wav' rather than from the microphone." );
+ConVar sv_allow_voice_from_file( "sv_allow_voice_from_file", "1", FCVAR_REPLICATED, "Allow or disallow clients from using voice_inputfromfile on this server." );
 
 class CStatusLineBuilder
 {
@@ -273,18 +262,12 @@ Host_Quit_f
 void Host_Quit_f( const CCommand &args )
 {
 #if !defined(SWDS)
-	
-	if ( args.FindArg( "prompt" ) )
-	{
-		// confirm they want to quit
-		EngineVGui()->ConfirmQuit();
-		return;
-	}
 
 	if ( !EngineTool_CheckQuitHandlers() )
 	{
 		return;
 	}
+	
 #endif
 
 	IGameEvent *event = g_GameEventManager.CreateEvent( "host_quit" );
@@ -609,10 +592,6 @@ CON_COMMAND( status, "Display map and connection status." )
 
 	print( "edicts  : %d used of %d max\n", sv.num_edicts - sv.free_edicts, sv.max_edicts );
 
-	if ( ( g_iServerGameDLLVersion >= 10 ) && serverGameDLL )
-	{
-		serverGameDLL->Status( print );
-	}
 
 	// Early exit for this server.
 	if ( args.ArgC() == 2 )
@@ -761,15 +740,6 @@ void Host_Map_Helper( const CCommand &args, bool bEditmode, bool bBackground, bo
 		return;
 	}
 
-	const char *pszReason = NULL;
-	if ( ( g_iServerGameDLLVersion >= 10 ) && !serverGameDLL->IsManualMapChangeOkay( &pszReason ) )
-	{
-		if ( pszReason && pszReason[0] )
-		{
-			Warning( "%s\n", pszReason );
-		}
-		return;
-	}
 
 	char szMapName[ MAX_QPATH ] = { 0 };
 	V_strncpy( szMapName, args[ 1 ], sizeof( szMapName ) );
@@ -798,7 +768,7 @@ void Host_Map_Helper( const CCommand &args, bool bEditmode, bool bBackground, bo
 		if ( g_bInEditMode )
 		{
 			// Re-read config from disk
-			Host_ReadConfiguration();
+			Host_ReadConfiguration( -1, false );
 			g_bInEditMode = false;
 		}
 	}
@@ -831,7 +801,7 @@ void Host_Map_Helper( const CCommand &args, bool bEditmode, bool bBackground, bo
 #endif
 
 	// Stop demo loop
-	cl.demonum = -1;
+	GetBaseLocalClient().demonum = -1;
 
 	Host_Disconnect( false );	// stop old game
 
@@ -1048,15 +1018,6 @@ void Host_Changelevel_f( const CCommand &args )
 		return;
 	}
 
-	const char *pszReason = NULL;
-	if ( ( g_iServerGameDLLVersion >= 10 ) && !serverGameDLL->IsManualMapChangeOkay( &pszReason ) )
-	{
-		if ( pszReason && pszReason[0] )
-		{
-			Warning( "%s", pszReason );
-		}
-		return;
-	}
 
 	HostState_ChangeLevelMP( szName, args[2] );
 }
@@ -1140,7 +1101,7 @@ void Host_Disconnect( bool bShowMainMenu, const char *pszReason )
 #ifndef SWDS
 	if ( !sv.IsDedicated() )
 	{
-		cl.Disconnect( pszReason, bShowMainMenu );
+		GetBaseLocalClient().Disconnect( pszReason, bShowMainMenu );
 	}
 #endif
 	Host_AllowQueuedMaterialSystem( false );
@@ -1149,7 +1110,7 @@ void Host_Disconnect( bool bShowMainMenu, const char *pszReason )
 
 void Disconnect()
 {
-	cl.demonum = -1;
+	GetBaseLocalClient().demonum = -1;
 	Host_Disconnect(true);
 
 #if defined( REPLAY_ENABLED )
@@ -1168,15 +1129,7 @@ void Disconnect()
 //-----------------------------------------------------------------------------
 CON_COMMAND( disconnect, "Disconnect game from server." )
 {
-#if !defined( SWDS )
-	// Just run the regular Disconnect function if we're not the client or the client didn't handle it for us
-	if( !g_ClientDLL || !g_ClientDLL->DisconnectAttempt() )
-	{
-		Disconnect();
-	}
-#else
 	Disconnect();
-#endif
 }
 
 #ifdef _WIN32
@@ -1214,7 +1167,7 @@ CON_COMMAND( pause, "Toggle the server pause state." )
 #ifndef SWDS
 	if ( !sv.IsDedicated() )
 	{
-		if ( !cl.m_szLevelFileName[ 0 ] )
+		if ( !GetBaseLocalClient().m_szLevelFileName[ 0 ] )
 			return;
 	}
 #endif
@@ -1242,7 +1195,7 @@ CON_COMMAND( pause, "Toggle the server pause state." )
 CON_COMMAND( setpause, "Set the pause state of the server." )
 {
 #ifndef SWDS
-	if ( !cl.m_szLevelFileName[ 0 ] )
+	if ( !GetBaseLocalClient().m_szLevelFileName[ 0 ] )
 		return;
 #endif
 
@@ -1262,7 +1215,7 @@ CON_COMMAND( setpause, "Set the pause state of the server." )
 CON_COMMAND( unpause, "Unpause the game." )
 {
 #ifndef SWDS
-	if ( !cl.m_szLevelFileName[ 0 ] )
+	if ( !GetBaseLocalClient().m_szLevelFileName[ 0 ] )
 		return;
 #endif
 
@@ -1721,7 +1674,7 @@ int Host_GetNumDemos()
 #ifndef SWDS
 	for ( int i = 0; i < MAX_DEMOS; ++i )
 	{
-		const char *demoname = cl.demos[ i ].Get();
+		const char *demoname = GetBaseLocalClient().demos[ i ].Get();
 		if ( !demoname[ 0 ] )
 			break;
 
@@ -1738,7 +1691,7 @@ void Host_PrintDemoList()
 {
 	int count = Host_GetNumDemos();
 
-	int next = cl.demonum;
+	int next = GetBaseLocalClient().demonum;
 	if ( next >= count || next < 0 )
 	{
 		next = 0;
@@ -1747,13 +1700,13 @@ void Host_PrintDemoList()
 #ifndef SWDS
 	for ( int i = 0; i < MAX_DEMOS; ++i )
 	{
-		const char *demoname = cl.demos[ i ].Get();
+		const char *demoname = GetBaseLocalClient().demos[ i ].Get();
 		if ( !demoname[ 0 ] )
 			break;
 
 		bool isnextdemo = next == i ? true : false;
 
-		DevMsg( "%3s % 2i : %20s\n", isnextdemo ? "-->" : "   ", i, cl.demos[ i ].Get() );
+		DevMsg( "%3s % 2i : %20s\n", isnextdemo ? "-->" : "   ", i, GetBaseLocalClient().demos[ i ].Get() );
 	}
 #endif
 
@@ -1786,10 +1739,10 @@ CON_COMMAND( startdemos, "Play demos in demo sequence." )
 
 	for ( int i=1 ; i<c+1 ; i++ )
 	{
-		cl.demos[i-1] = args[i];
+		GetBaseLocalClient().demos[i-1] = args[i];
 	}
 
-	cl.demonum = 0;
+	GetBaseLocalClient().demonum = 0;
 
 	Host_PrintDemoList();
 
@@ -1799,7 +1752,7 @@ CON_COMMAND( startdemos, "Play demos in demo sequence." )
 	}
 	else
 	{
-		cl.demonum = -1;
+		GetBaseLocalClient().demonum = -1;
 	}
 }
 
@@ -1809,21 +1762,21 @@ CON_COMMAND( startdemos, "Play demos in demo sequence." )
 //-----------------------------------------------------------------------------
 CON_COMMAND( demos, "Demo demo file sequence." )
 {
-	int oldn = cl.demonum;
-	cl.demonum = -1;
+	int oldn = GetBaseLocalClient().demonum;
+	GetBaseLocalClient().demonum = -1;
 	Host_Disconnect(false);
-	cl.demonum = oldn;
+	GetBaseLocalClient().demonum = oldn;
 
-	if (cl.demonum == -1)
-		cl.demonum = 0;
+	if (GetBaseLocalClient().demonum == -1)
+		GetBaseLocalClient().demonum = 0;
 
 	if ( args.ArgC() == 2 )
 	{
 		int numdemos = Host_GetNumDemos();
 		if ( numdemos >= 1 )
 		{
-			cl.demonum = clamp( Q_atoi( args[1] ), 0, numdemos - 1 );
-			DevMsg( "Jumping to %s\n", cl.demos[ cl.demonum ].Get() );
+			GetBaseLocalClient().demonum = clamp( Q_atoi( args[1] ), 0, numdemos - 1 );
+			DevMsg( "Jumping to %s\n", GetBaseLocalClient().demos[ GetBaseLocalClient().demonum ].Get() );
 		}
 	}
 
@@ -1853,8 +1806,8 @@ CON_COMMAND( nextdemo, "Play next demo in sequence." )
 		int numdemos = Host_GetNumDemos();
 		if ( numdemos >= 1 )
 		{
-			cl.demonum = clamp( Q_atoi( args[1] ), 0, numdemos - 1 );
-			DevMsg( "Jumping to %s\n", cl.demos[ cl.demonum ].Get() );
+			GetBaseLocalClient().demonum = clamp( Q_atoi( args[1] ), 0, numdemos - 1 );
+			DevMsg( "Jumping to %s\n", GetBaseLocalClient().demos[ GetBaseLocalClient().demonum ].Get() );
 		}
 	}
 	Host_EndGame( false, "Moving to next demo..." );
@@ -1920,18 +1873,21 @@ CON_COMMAND( killserver, "Shutdown the server." )
 #if !defined(SWDS)
 void Host_VoiceRecordStart_f(void)
 {
-#ifdef VOICE_VOX_ENABLE
+#ifdef NO_ENGINE_VOICE
+	voice_ptt.SetValue( 0 );
+#else
 	ConVarRef voice_vox( "voice_vox" );
-	if ( voice_vox.IsValid() && voice_vox.GetBool() )
-		return;
-#endif // VOICE_VOX_ENABLE
 
-	if ( cl.IsActive() )
+	if ( voice_vox.GetBool() == true )
+		return;
+
+	int iSsSlot = GET_ACTIVE_SPLITSCREEN_SLOT();
+	if ( GetLocalClient( iSsSlot ).IsActive() )
 	{
 		const char *pUncompressedFile = NULL;
 		const char *pDecompressedFile = NULL;
 		const char *pInputFile = NULL;
-		
+
 		if (voice_recordtofile.GetInt())
 		{
 			pUncompressedFile = "voice_micdata.wav";
@@ -1942,38 +1898,51 @@ void Host_VoiceRecordStart_f(void)
 		{
 			pInputFile = "voice_input.wav";
 		}
-		if ( !sv_allow_voice_from_file.GetBool() )
-		{
-			pInputFile = NULL;
-		}
 #if !defined( NO_VOICE )
 		if (Voice_RecordStart(pUncompressedFile, pDecompressedFile, pInputFile))
 		{
 		}
 #endif
 	}
+#endif // #ifndef NO_ENGINE_VOICE
 }
 
 
-void Host_VoiceRecordStop_f(void)
-{
-#ifdef VOICE_VOX_ENABLE
-	ConVarRef voice_vox( "voice_vox" );
-	if ( voice_vox.IsValid() && voice_vox.GetBool() )
-		return;
-#endif // VOICE_VOX_ENABLE
 
-	if ( cl.IsActive() )
+void Host_VoiceRecordStop_f( const CCommand &args )
+{
+#ifdef NO_ENGINE_VOICE
+	voice_ptt.SetValue( (float) Plat_FloatTime() );
+#else
+	ConVarRef voice_vox( "voice_vox" );
+
+	if ( voice_vox.GetBool() == true )
+		return;
+
+	int iSsSlot = GET_ACTIVE_SPLITSCREEN_SLOT();
+	if ( GetLocalClient( iSsSlot ).IsActive() )
 	{
 #if !defined( NO_VOICE )
 		if (Voice_IsRecording())
 		{
-			CL_SendVoicePacket( g_bUsingSteamVoice ? false : true );
-			Voice_UserDesiresStop();
+			CL_SendVoicePacket(true);
+			Voice_RecordStop();
+		}
+
+		if ( args.ArgC() == 2 && V_strcasecmp( args[1], "force" ) == 0 )
+		{
+			// do nothing
+		}
+		else
+		{
+
+			voice_vox.SetValue( 0 );
 		}
 #endif
 	}
+#endif // #ifndef NO_ENGINE_VOICE
 }
+#endif
 
 #ifdef VOICE_VOX_ENABLE
 void Host_VoiceToggle_f( const CCommand &args )
@@ -2020,8 +1989,6 @@ void Host_VoiceToggle_f( const CCommand &args )
 	}
 }
 #endif // VOICE_VOX_ENABLE
-	
-#endif // SWDS
 
 //-----------------------------------------------------------------------------
 // Purpose: Wrapper for modelloader->Print() function call
@@ -2073,7 +2040,7 @@ CON_COMMAND_F( incrementvar, "Increment specified convar value.", FCVAR_DONTRECO
 	}
 
 	// Conver incrementvar command to direct sets to avoid any problems with state in a demo loop.
-	Cbuf_AddText( va("%s %f", varName, newValue) );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), va("%s %f", varName, newValue) );
 
 	ConDMsg( "%s = %f\n", var->GetName(), newValue );
 }
@@ -2119,7 +2086,7 @@ CON_COMMAND_F( multvar, "Multiply specified convar value.", FCVAR_DONTRECORD )
 	}
 
 	// Conver incrementvar command to direct sets to avoid any problems with state in a demo loop.
-	Cbuf_AddText( va("%s %f", varName, newValue) );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), va("%s %f", varName, newValue) );
 
 	ConDMsg( "%s = %f\n", var->GetName(), newValue );
 }

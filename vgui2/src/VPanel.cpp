@@ -83,6 +83,7 @@ VPanel::VPanel()
 	_mouseInput = true; // by default you want mouse and kb input to this panel
 	_kbInput = true;
 
+	m_nMessageContextId = -1;
 	_pinsibling = NULL;
 	_pinsibling_my_corner = PIN_TOPLEFT;
 	_pinsibling_their_corner = PIN_TOPLEFT;
@@ -295,6 +296,15 @@ void VPanel::Solve()
 //-----------------------------------------------------------------------------
 void VPanel::SetPos(int x, int y)
 {
+	// This is a hack to get popups to position relative to their "split screen" context parent panel
+	if ( m_nMessageContextId != -1 && IsPopup() )
+	{
+		int px, py;
+		g_pSurface->GetAbsPosForContext( m_nMessageContextId, px, py );
+		x += px;
+		y += py;
+	}
+
 	_pos[0] = x;
 	_pos[1] = y;
 }
@@ -448,6 +458,9 @@ void VPanel::GetClipRect(int &x0, int &y0, int &x1, int &y1)
 	y0 = _clipRect[1];
 	x1 = _clipRect[2];
 	y1 = _clipRect[3];
+
+	g_pSurface->OffsetAbsPos( x0, y0 );
+	g_pSurface->OffsetAbsPos( x1, y1 );
 }
 
 //-----------------------------------------------------------------------------
@@ -771,7 +784,16 @@ bool VPanel::IsMouseInputEnabled()
 	return _mouseInput;
 }
 
-//-----------------------------------------------------------------------------
+void VPanel::SetMessageContextId( int nContextId )
+{
+	m_nMessageContextId = nContextId;
+}
+
+int VPanel::GetMessageContextId()
+{
+	return m_nMessageContextId;
+}
+
 // Purpose: sibling pins
 //-----------------------------------------------------------------------------
 void VPanel::SetSiblingPin(VPanel *newSibling, byte iMyCornerToPin, byte iSiblingCornerToPinTo )

@@ -570,7 +570,7 @@ void CVideoMode_Common::ResetCurrentModeForNewResolution( int nWidth, int nHeigh
 #endif
 		}
 	}
-	else if( materials->GetCurrentConfigForVideoCard().m_nVRModeAdapter == materials->GetCurrentAdapter() )
+	else if( false )
 	{
 		// if we aren't in VR mode but we do have a VR mode adapter set, we must not be full
 		// screen because that would show up on the HMD
@@ -706,7 +706,17 @@ void CVideoMode_Common::ComputeStartupGraphicName( char *pBuf, int nBufLen )
 
     if ( !g_pFileSystem->FileExists( pBuf, "GAME" ) )
     {
-        Q_strncpy( pBuf, ( aspectRatio >= 1.6f ) ? "materials/console/background01_widescreen.vtf" : "materials/console/background01.vtf", nBufLen );
+        const char *pBg = ( aspectRatio >= 1.6f ) ? "materials/console/background01_widescreen.vtf" : "materials/console/background01.vtf";
+        if ( g_pFileSystem->FileExists( pBg, "GAME" ) )
+        {
+            Q_strncpy( pBuf, pBg, nBufLen );
+        }
+        else
+        {
+            char startupName[MAX_PATH];
+            CL_GetStartupImage( startupName, sizeof( startupName ) );
+            Q_snprintf( pBuf, nBufLen, "materials/%s.vtf", startupName );
+        }
     }
 }
 
@@ -783,33 +793,25 @@ void CVideoMode_Common::SetupStartupGraphic()
 {
     COM_TimestampedLog( "CVideoMode_Common::Init  SetupStartupGraphic" );
 
-    char szBackgroundName[_MAX_PATH];
-    CL_GetBackgroundLevelName( szBackgroundName, sizeof(szBackgroundName), false );
-
-    // get the image to load
     char material[_MAX_PATH];
     CUtlBuffer buf;
-
-    float aspectRatio = (float)GetModeWidth() / GetModeHeight();
-    if ( aspectRatio >= 1.6f )
-    {
-        // use the widescreen version
-        Q_snprintf( material, sizeof(material), 
-            "materials/console/%s_widescreen.vtf", szBackgroundName );
-    }
-    else
-    {
-        Q_snprintf( material, sizeof(material), 
-            "materials/console/%s.vtf", szBackgroundName );
-    }
+    ComputeStartupGraphicName( material, sizeof( material ) );
 
     // load in the background vtf
 	buf.Clear();
     m_pBackgroundTexture = LoadVTF( buf, material );
     if ( !m_pBackgroundTexture )
     {
+        const float aspectRatio = (float)GetModeWidth() / GetModeHeight();
         // fallback to opening just the default background
         m_pBackgroundTexture = LoadVTF( buf, ( aspectRatio >= 1.6f ) ? "materials/console/background01_widescreen.vtf" : "materials/console/background01.vtf" );
+        if ( !m_pBackgroundTexture )
+        {
+            char startupName[MAX_PATH], startupPath[MAX_PATH];
+            CL_GetStartupImage( startupName, sizeof( startupName ) );
+            Q_snprintf( startupPath, sizeof( startupPath ), "materials/%s.vtf", startupName );
+            m_pBackgroundTexture = LoadVTF( buf, startupPath );
+        }
         if ( !m_pBackgroundTexture )
         {
             Error( "Can't find background image '%s'\n", material );
@@ -1957,7 +1959,7 @@ static void VID_ProcessMovieFrame( const MovieInfo_t& info, bool jpeg, const cha
         if ( !g_pFileSystem->WriteFile( filename, NULL, outBuf ) )
         {
             Warning( "Couldn't write movie snapshot to file %s.\n", filename );
-            Cbuf_AddText( "endmovie\n" );
+            Cbuf_AddText( Cbuf_GetCurrentPlayer(), "endmovie\n" );
         }
     }
 }
@@ -1978,7 +1980,7 @@ void CVideoMode_Common::WriteMovieFrame( const MovieInfo_t& info )
 
     if ( !pMovieName[0] )
     {
-        Cbuf_AddText( "endmovie\n" );
+        Cbuf_AddText( Cbuf_GetCurrentPlayer(), "endmovie\n" );
         ConMsg( "Tried to write movie buffer with no filename set!\n" );
         return;
     }
@@ -2404,11 +2406,11 @@ bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed
     config.m_VideoMode.m_Height = pMode->height;
 
 	// make sure VR mode is up to date
-	config.SetFlag( MATSYS_VIDCFG_FLAGS_VR_MODE, UseVR() || ShouldForceVRActive() );
+	// config.SetFlag( MATSYS_VIDCFG_FLAGS_VR_MODE, UseVR() || ShouldForceVRActive() );
 
 	if ( ShouldForceVRActive() )
 	{
-		config.m_nVRModeAdapter = materials->GetCurrentAdapter();
+		// config.m_nVRModeAdapter = materials->GetCurrentAdapter();
 	}
 
 #ifdef SWDS

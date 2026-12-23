@@ -289,7 +289,11 @@ private:
 
 //-----------------------------------------------------------------------------
 
+#ifdef OSX
+JOB_INTERFACE IThreadPool *V_CreateThreadPool()
+#else
 JOB_INTERFACE IThreadPool *CreateThreadPool()
+#endif
 {
 	return new CThreadPool;
 }

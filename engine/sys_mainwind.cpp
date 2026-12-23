@@ -8,7 +8,7 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_syswm.h>
 
-#if defined( OSX )
+#if defined( OSX ) && !defined( TOMT )
 #define DONT_DEFINE_BOOL
 #include <objc/message.h>
 #endif

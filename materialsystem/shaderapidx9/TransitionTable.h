@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -15,7 +15,7 @@
 
 #include "utlvector.h"
 #include "shadershadowdx8.h"
-#include "UtlSortVector.h"
+#include "utlsortvector.h"
 #include "checksum_crc.h"
 #include "shaderapi/ishaderapi.h"
 
@@ -27,57 +27,6 @@
 // Forward declarations
 //-----------------------------------------------------------------------------
 struct IDirect3DStateBlock9;
-//-----------------------------------------------------------------------------
-// Enumeration for ApplyStateFunc_ts
-//-----------------------------------------------------------------------------
-// Any function that does not require a texture stage
-// NOTE: If you change this, change the function table s_pRenderFunctionTable[] below!!
-enum RenderStateFunc_t
-{
-	RENDER_STATE_DepthTest = 0,
-	RENDER_STATE_ZWriteEnable,
-	RENDER_STATE_ColorWriteEnable,
-	RENDER_STATE_AlphaTest,
-	RENDER_STATE_FillMode,
-	RENDER_STATE_Lighting,
-	RENDER_STATE_SpecularEnable,
-	RENDER_STATE_SRGBWriteEnable,
-	RENDER_STATE_AlphaBlend,
-	RENDER_STATE_SeparateAlphaBlend,
-	RENDER_STATE_CullEnable,
-	RENDER_STATE_VertexBlendEnable,
-	RENDER_STATE_FogMode,
-	RENDER_STATE_ActivateFixedFunction,
-	RENDER_STATE_TextureEnable,
-	RENDER_STATE_DiffuseMaterialSource,
-	RENDER_STATE_DisableFogGammaCorrection,
-	RENDER_STATE_EnableAlphaToCoverage,
-	
-	RENDER_STATE_COUNT,
-};
-
-
-// Any function that requires a texture stage
-// NOTE: If you change this, change the function table s_pTextureFunctionTable[] below!!
-enum TextureStateFunc_t	
-{
-	TEXTURE_STATE_TexCoordIndex = 0,
-	TEXTURE_STATE_SRGBReadEnable,
-	TEXTURE_STATE_Fetch4Enable,
-#ifdef DX_TO_GL_ABSTRACTION
-	TEXTURE_STATE_ShadowFilterEnable,
-#endif	
-	// Fixed function states
-	TEXTURE_STATE_ColorTextureStage,
-	TEXTURE_STATE_AlphaTextureStage,
-	TEXTURE_STATE_COUNT
-};
-
-
-//-----------------------------------------------------------------------------
-// Types related to transition table entries
-//-----------------------------------------------------------------------------
-typedef void (*ApplyStateFunc_t)( const ShadowState_t& shadowState, int arg );
 
 
 //-----------------------------------------------------------------------------
@@ -86,15 +35,6 @@ typedef void (*ApplyStateFunc_t)( const ShadowState_t& shadowState, int arg );
 class CTransitionTable
 {
 public:
-	struct CurrentTextureStageState_t
-	{
-		D3DTEXTUREOP			m_ColorOp;
-		int						m_ColorArg1;
-		int						m_ColorArg2;
-		D3DTEXTUREOP			m_AlphaOp;
-		int						m_AlphaArg1;
-		int						m_AlphaArg2;
-	};
 	struct CurrentSamplerState_t
 	{
 		bool					m_SRGBReadEnable;
@@ -107,51 +47,48 @@ public:
 		// under certain circumstances, (which therefore can diverge from the shadow state),
 		// or states which we override in the dynamic pass.
 
-		// Alpha state
-		bool				m_AlphaBlendEnable;
-		D3DBLEND			m_SrcBlend;
-		D3DBLEND			m_DestBlend;
-		D3DBLENDOP			m_BlendOp;
-
-		// GR - Separate alpha state
-		bool				m_SeparateAlphaBlendEnable;
-		D3DBLEND			m_SrcBlendAlpha;
-		D3DBLEND			m_DestBlendAlpha;
-		D3DBLENDOP			m_BlendOpAlpha;
-
 		// Depth testing states
-		D3DZBUFFERTYPE		m_ZEnable;
-		D3DCMPFUNC			m_ZFunc;
-		PolygonOffsetMode_t	m_ZBias;
+		union
+		{
+			DepthTestState_t m_DepthTestState;
+			DepthTestState_t::UIntAlias m_nDepthTestStateAsInt;
+		};
 
-		// Alpha testing states
-		bool				m_AlphaTestEnable;
-		D3DCMPFUNC			m_AlphaFunc;
-		int					m_AlphaRef;
+		// alpha testijng and misc state
+		union
+		{
+			AlphaTestAndMiscState_t m_AlphaTestAndMiscState;
+			AlphaTestAndMiscState_t::UIntAlias m_nAlphaTestAndMiscStateAsInt;
+		};
 
-		bool				m_ForceDepthFuncEquals;
-		bool				m_bOverrideDepthEnable;
-		D3DZBUFFERTYPE		m_OverrideZWriteEnable;
+		union
+		{
+			FogAndMiscState_t m_FogAndMiscState;
+			FogAndMiscState_t::UIntAlias m_nFogAndMiscStateAsInt;
+		};
 
-		bool				m_bOverrideAlphaWriteEnable;
-		bool				m_bOverriddenAlphaWriteValue;
-		bool				m_bOverrideColorWriteEnable;
-		bool				m_bOverriddenColorWriteValue;
-		DWORD				m_ColorWriteEnable;
+		union
+		{
+			AlphaBlendState_t m_AlphaBlendState;
+			AlphaBlendState_t::UIntAlias m_nAlphaBlendStateAsInt;
+		};
+
+
+		bool				m_ForceDepthFuncEquals:1;
+		bool				m_bOverrideDepthEnable:1;
+
+		bool				m_bOverrideAlphaWriteEnable:1;
+		bool				m_bOverrideColorWriteEnable:1;
+
+		bool				m_bOverriddenAlphaWriteValue:1;
+		bool				m_bOverriddenColorWriteValue:1;
+
+		bool				m_OverrideZWriteEnable;
+		bool				m_OverrideZTestEnable;
 
 		bool				m_bLinearColorSpaceFrameBufferEnable;
 
-		bool				m_StencilEnable;
-		D3DCMPFUNC			m_StencilFunc;
-		int					m_StencilRef;
-		int					m_StencilMask;
-		DWORD				m_StencilFail;
-		DWORD				m_StencilZFail;
-		DWORD				m_StencilPass;
-		int					m_StencilWriteMask;
-
 		// Texture stage state
-		CurrentTextureStageState_t m_TextureStage[MAX_TEXTURE_STAGES];
 		CurrentSamplerState_t m_SamplerState[MAX_SAMPLERS];
 	};
 
@@ -181,7 +118,7 @@ public:
 
 	// Snapshotted state overrides
 	void ForceDepthFuncEquals( bool bEnable );
-	void OverrideDepthEnable( bool bEnable, bool bDepthEnable );
+	void OverrideDepthEnable( bool bEnable, bool bDepthWriteEnable, bool bDepthTestEnable );
 	void OverrideAlphaWriteEnable( bool bOverrideEnable, bool bAlphaWriteEnable );
 	void OverrideColorWriteEnable( bool bOverrideEnable, bool bColorWriteEnable );
 	void EnableLinearColorSpaceFrameBuffer( bool bEnable );
@@ -192,32 +129,22 @@ public:
 
 	// Gets the current shadow state
 	const ShadowState_t *CurrentShadowState() const;
-	const ShadowShaderState_t *CurrentShadowShaderState() const;
 
 	// Return the current shapshot
 	int CurrentSnapshot() const { return m_CurrentSnapshotId; }
 
 	CurrentState_t& CurrentState() { return m_CurrentState; }
 
+	void SetShadowDepthBiasValuesDirty( bool bDirty ) { m_bShadowDepthBiasValuesDirty = bDirty; }
+
 #ifdef DEBUG_BOARD_STATE
 	ShadowState_t& BoardState() { return m_BoardState; }
 	ShadowShaderState_t& BoardShaderState() { return m_BoardShaderState; }
 #endif
 
-	// The following are meant to be used by the transition table only
-public:
-	// Applies alpha blending
-	void ApplyAlphaBlend( const ShadowState_t& state );
-	// GR - separate alpha blend
-	void ApplySeparateAlphaBlend( const ShadowState_t& state );
-	void ApplyAlphaTest( const ShadowState_t& state );
-	void ApplyDepthTest( const ShadowState_t& state );
-
-	// Applies alpha texture op
-	void ApplyColorTextureStage( const ShadowState_t& state, int stage );
-	void ApplyAlphaTextureStage( const ShadowState_t& state, int stage );
-
 	void ApplySRGBWriteEnable( const ShadowState_t& state );
+
+	// The following are meant to be used by the transition table only
 private:
 	enum
 	{
@@ -231,16 +158,6 @@ private:
 	{
 		unsigned int m_FirstOperation : 24;
 		unsigned int m_NumOperations : 8;
-	};
-
-	union TransitionOp_t
-	{
-		unsigned char m_nBits;
-		struct
-		{
-			unsigned char m_nOpCode : 7;
-			unsigned char m_bIsTextureCode : 1;
-		} m_nInfo;
 	};
 
 	struct SnapshotShaderState_t
@@ -275,15 +192,6 @@ private:
 		bool Less( const SnapshotDictEntry_t &src1, const SnapshotDictEntry_t &src2, void *pCtx );
 	};
 
-	class UniqueSnapshotLessFunc
-	{
-	public:
-		bool Less( const TransitionList_t &src1, const TransitionList_t &src2, void *pCtx );
-	};
-
-	CurrentTextureStageState_t &TextureStage( int stage ) { return m_CurrentState.m_TextureStage[stage]; }
-	const CurrentTextureStageState_t &TextureStage( int stage ) const { return m_CurrentState.m_TextureStage[stage]; }
-
 	CurrentSamplerState_t &SamplerState( int stage ) { return m_CurrentState.m_SamplerState[stage]; }
 	const CurrentSamplerState_t &SamplerState( int stage ) const { return m_CurrentState.m_SamplerState[stage]; }
 
@@ -295,44 +203,18 @@ private:
 	ShadowStateId_t FindShadowState( const ShadowState_t& currentState ) const;
 	StateSnapshot_t FindStateSnapshot( ShadowStateId_t id, const ShadowShaderState_t& currentState ) const;
 
-	// Finds identical transition lists
-	unsigned int FindIdenticalTransitionList( unsigned int firstElem, 
-		unsigned short numOps, unsigned int nFirstTest ) const;
-
-	// Adds a transition
-	void AddTransition( RenderStateFunc_t func );
-	void AddTextureTransition( TextureStateFunc_t func, int stage );
-
-	// Apply a transition
-	void ApplyTransition( TransitionList_t& list, int snapshot );
-
-	// Creates an entry in the transition table
-	void CreateTransitionTableEntry( int to, int from );
-
-	// Checks if a state is valid
-	bool TestShadowState( const ShadowState_t& state, const ShadowShaderState_t &shaderState );
-
 	// Perform state block overrides
 	void PerformShadowStateOverrides( );
 
-	// Applies the transition list
-	void ApplyTransitionList( int snapshot, int nFirstOp, int nOpCount );
-
 	// Apply shader state (stuff that doesn't lie in the transition table)
-	void ApplyShaderState( const ShadowState_t &shadowState, const ShadowShaderState_t &shaderState );
+	void ApplyShaderState( const ShadowShaderState_t &shaderState );
 
-	// Wrapper for the non-standard transitions for stateblock + non-stateblock cases
-	int CreateNormalTransitions( const ShadowState_t& fromState, const ShadowState_t& toState, bool bForce );
-
-	// State setting methods
-	void SetZEnable( D3DZBUFFERTYPE nEnable );
-	void SetZFunc( D3DCMPFUNC nCmpFunc );
+	// Apply snapshot state
+	void SetBoardStateFromShadowState( ShadowState_t const &shadowState );
 
 private:
 	// Sets up the default state
 	StateSnapshot_t m_DefaultStateSnapshot;
-	TransitionList_t m_DefaultTransition;
-	ShadowState_t m_DefaultShadowState;
 	
 	// The current snapshot id
 	ShadowStateId_t m_CurrentShadowId;
@@ -347,12 +229,6 @@ private:
 	// The snapshot transition table
 	CUtlVector< CUtlVector< TransitionList_t > >	m_TransitionTable;
 
-	// List of unique transitions
-	CUtlSortVector< TransitionList_t, UniqueSnapshotLessFunc >	m_UniqueTransitions;
-
-	// Stores all state transition operations
-	CUtlVector< TransitionOp_t > m_TransitionOps;
-
 	// Stores all state for a particular snapshot
 	CUtlVector< SnapshotShaderState_t >	m_SnapshotList;
 
@@ -361,6 +237,8 @@ private:
 
 	// The current board state.
 	CurrentState_t m_CurrentState;
+	
+	bool m_bShadowDepthBiasValuesDirty;
 
 #ifdef DEBUG_BOARD_STATE
 	// Maintains the total shadow state
@@ -392,15 +270,6 @@ inline const ShadowState_t *CTransitionTable::CurrentShadowState() const
 
 	Assert( (m_CurrentShadowId >= 0) && (m_CurrentShadowId < m_ShadowStateList.Count()) );
 	return &m_ShadowStateList[m_CurrentShadowId];
-}
-
-inline const ShadowShaderState_t *CTransitionTable::CurrentShadowShaderState() const
-{
-	if ( m_CurrentShadowId == -1 )
-		return NULL;
-
-	Assert( (m_CurrentShadowId >= 0) && (m_CurrentShadowId < m_ShadowStateList.Count()) );
-	return &m_SnapshotList[m_CurrentShadowId].m_ShaderState;
 }
 
 

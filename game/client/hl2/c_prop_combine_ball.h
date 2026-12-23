@@ -1,8 +1,8 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
-//=============================================================================//
+//===========================================================================//
 
 #ifndef CPROPCOMBINEBALL_H_
 #define CPROPCOMBINEBALL_H_
@@ -19,10 +19,10 @@ public:
 
 	C_PropCombineBall( void );
 
-	virtual RenderGroup_t GetRenderGroup( void );
+	virtual RenderableTranslucencyType_t ComputeTranslucencyType();
 
 	virtual void	OnDataChanged( DataUpdateType_t updateType );
-	virtual int		DrawModel( int flags );
+	virtual int		DrawModel( int flags, const RenderableInstance_t &instance );
 
 protected:
 

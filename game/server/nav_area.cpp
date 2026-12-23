@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright � 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -29,7 +29,7 @@
 #include "AmbientLight.h"
 #endif
 
-#include "Color.h"
+#include "color.h"
 #include "collisionutils.h"
 #include "functorutils.h"
 #include "team.h"
@@ -60,7 +60,7 @@ ConVar nav_debug_blocked( "nav_debug_blocked", "0", FCVAR_CHEAT );
 ConVar nav_show_contiguous( "nav_show_continguous", "0", FCVAR_CHEAT, "Highlight non-contiguous connections" );
 
 const float DEF_NAV_VIEW_DISTANCE = 1500.0;
-ConVar nav_max_view_distance( "nav_max_view_distance", "6000", FCVAR_CHEAT, "Maximum range for precomputed nav mesh visibility (0 = default 1500 units)" );
+ConVar nav_max_view_distance( "nav_max_view_distance", "0", FCVAR_CHEAT, "Maximum range for precomputed nav mesh visibility (0 = default 1500 units)" );
 ConVar nav_update_visibility_on_edit( "nav_update_visibility_on_edit", "0", FCVAR_CHEAT, "If nonzero editing the mesh will incrementally recompue visibility" );
 ConVar nav_potentially_visible_dot_tolerance( "nav_potentially_visible_dot_tolerance", "0.98", FCVAR_CHEAT );
 ConVar nav_show_potentially_visible( "nav_show_potentially_visible", "0", FCVAR_CHEAT, "Show areas that are potentially visible from the current nav area" );
@@ -120,7 +120,7 @@ void *CNavVectorNoEditAllocator::Alloc( size_t nSize )
 {
 	if ( !m_memory.GetBase() )
 	{
-		m_memory.Init( 1024*1024, 0, 0, 4 );
+		m_memory.Init( "CNavVectorNoEditAllocator::m_memory", 1024*1024, 0, 0, 4 );
 	}
 	m_pCurrent = (int *)m_memory.Alloc( nSize );
 	m_nBytesCurrent = nSize;
@@ -242,8 +242,6 @@ CNavArea::CNavArea( void )
 
 	m_inheritVisibilityFrom.area = NULL;
 	m_isInheritedFrom = false;
-
-	m_funcNavCostVector.RemoveAll();
 }
 
 //--------------------------------------------------------------------------------------------------------------
@@ -527,9 +525,6 @@ public:
  */
 CNavArea::~CNavArea()
 {
-	// spot encounters aren't owned by anything else, so free them up here
-	m_spotEncounters.PurgeAndDeleteElements();
-
 	// if we are resetting the system, don't bother cleaning up - all areas are being destroyed
 	if (m_isReset)
 		return;
@@ -662,7 +657,6 @@ void CNavArea::OnServerActivate( void )
 {
 	ConnectElevators();
 	m_damagingTickCount = 0;
-	ClearAllNavCostEntities();
 }
 
 
@@ -675,7 +669,6 @@ void CNavArea::OnRoundRestart( void )
 	// need to redo this here since func_elevators are deleted and recreated at round restart
 	ConnectElevators();
 	m_damagingTickCount = 0;
-	ClearAllNavCostEntities();
 }
 
 
@@ -761,11 +754,6 @@ void CNavArea::OnDestroyNotify( CNavArea *dead )
 		m_connect[ d ].FindAndRemove( con );
 		m_incomingConnect[ d ].FindAndRemove( con );
 	}
-
-	// remove all visibility info, since we're editing the mesh anyways
-	m_inheritVisibilityFrom.area = NULL;
-	m_potentiallyVisibleAreas.RemoveAll();
-	m_isInheritedFrom = false;
 }
 
 
@@ -2137,7 +2125,7 @@ bool CNavArea::IsCoplanar( const CNavArea *area ) const
 float CNavArea::GetZ( float x, float y ) const RESTRICT
 {
 	// guard against division by zero due to degenerate areas
-#ifdef _X360 
+#ifdef _GAMECONSOLE 
 	// do the compare-against-zero on the integer unit to avoid a fcmp
 	// IEEE754 float positive zero is simply 0x00. There is also a 
 	// floating-point negative zero (-0.0f == 0x80000000), but given 
@@ -2284,21 +2272,6 @@ CNavArea *CNavArea::GetRandomAdjacentArea( NavDirType dir ) const
 
 	return NULL;
 }
-
-
-//--------------------------------------------------------------------------------------------------------------
-// Build a vector of all adjacent areas
-void CNavArea::CollectAdjacentAreas( CUtlVector< CNavArea * > *adjVector ) const
-{
-	for( int d=0; d<NUM_DIRECTIONS; ++d )
-	{
-		for( int i=0; i<m_connect[d].Count(); ++i )
-		{
-			adjVector->AddToTail( m_connect[d].Element(i).area );
-		}
-	}
-}
-
 
 //--------------------------------------------------------------------------------------------------------------
 /**
@@ -3124,18 +3097,8 @@ void CNavArea::DrawFilled( int r, int g, int b, int a, float deltaT, bool noDept
 	Vector sw = GetCorner( SOUTH_WEST ) + Vector( margin, -margin, 0.0f );
 	Vector se = GetCorner( SOUTH_EAST ) + Vector( -margin, -margin, 0.0f );
 
-	if ( a == 0 )
-	{
-		NDebugOverlay::Line( nw, ne, r, g, b, true, deltaT );
-		NDebugOverlay::Line( nw, sw, r, g, b, true, deltaT );
-		NDebugOverlay::Line( sw, se, r, g, b, true, deltaT );
-		NDebugOverlay::Line( se, ne, r, g, b, true, deltaT );
-	}
-	else
-	{
-		NDebugOverlay::Triangle( nw, se, ne, r, g, b, a, noDepthTest, deltaT );
-		NDebugOverlay::Triangle( se, nw, sw, r, g, b, a, noDepthTest, deltaT );
-	}
+	NDebugOverlay::Triangle( nw, se, ne, r, g, b, a, noDepthTest, deltaT );
+	NDebugOverlay::Triangle( se, nw, sw, r, g, b, a, noDepthTest, deltaT );
 
 	// backside
 // 	NDebugOverlay::Triangle( nw, ne, se, r, g, b, a, noDepthTest, deltaT );
@@ -4273,7 +4236,7 @@ bool CNavArea::ComputeLighting( void )
 
 		float ambientIntensity = ambientColor.x + ambientColor.y + ambientColor.z;
 		float lightIntensity = light.x + light.y + light.z;
-		lightIntensity = clamp( lightIntensity, 0.f, 1.f );	// sum can go well over 1.0, but it's the lower region we care about.  if it's bright, we don't need to know *how* bright.
+		lightIntensity = clamp( lightIntensity, 0, 1 );	// sum can go well over 1.0, but it's the lower region we care about.  if it's bright, we don't need to know *how* bright.
 
 		lightIntensity = MAX( lightIntensity, ambientIntensity );
 
@@ -4771,21 +4734,13 @@ void CNavArea::UpdateBlockedFromNavBlockers( void )
 
 
 //--------------------------------------------------------------------------------------------------------------
-void CNavArea::UnblockArea( int teamID )
+void CNavArea::UnblockArea( void )
 {
-	bool wasBlocked = IsBlocked( teamID );
+	bool wasBlocked = IsBlocked( TEAM_ANY );
 
-	if ( teamID == TEAM_ANY )
+	for ( int i=0; i<MAX_NAV_TEAMS; ++i )
 	{
-		for ( int i=0; i<MAX_NAV_TEAMS; ++i )
-		{
-			m_isBlocked[ i ] = false;
-		}
-	}
-	else
-	{
-		int teamIdx = teamID % MAX_NAV_TEAMS;
-		m_isBlocked[ teamIdx ] = false;
+		m_isBlocked[ i ] = false;
 	}
 
 	if ( wasBlocked )
@@ -5058,74 +5013,6 @@ void CNavArea::UpdateAvoidanceObstacles( void )
 	{
 		TheNavMesh->OnAvoidanceObstacleLeftArea( this );
 	}
-}
-
-
-//--------------------------------------------------------------------------------------------------------------
-// Clear set of func_nav_cost entities that affect this area
-void CNavArea::ClearAllNavCostEntities( void )
-{
-	RemoveAttributes( NAV_MESH_FUNC_COST );
-	m_funcNavCostVector.RemoveAll();
-}
-
-
-//--------------------------------------------------------------------------------------------------------------
-// Add the given func_nav_cost entity to the cost of this area
-void CNavArea::AddFuncNavCostEntity( CFuncNavCost *cost )
-{
-	SetAttributes( NAV_MESH_FUNC_COST );
-	m_funcNavCostVector.AddToTail( cost );
-}
-
-
-//--------------------------------------------------------------------------------------------------------------
-// Return the cost multiplier of this area's func_nav_cost entities for the given actor
-float CNavArea::ComputeFuncNavCost( CBaseCombatCharacter *who ) const
-{
-	float funcCost = 1.0f;
-
-	for( int i=0; i<m_funcNavCostVector.Count(); ++i )
-	{
-		if ( m_funcNavCostVector[i] != NULL )
-		{
-			funcCost *= m_funcNavCostVector[i]->GetCostMultiplier( who );
-		}
-	}
-
-	return funcCost;
-}
-
-
-//--------------------------------------------------------------------------------------------------------------
-bool CNavArea::HasFuncNavAvoid( void ) const
-{
-	for( int i=0; i<m_funcNavCostVector.Count(); ++i )
-	{
-		CFuncNavAvoid *avoid = dynamic_cast< CFuncNavAvoid * >( m_funcNavCostVector[i].Get() );
-		if ( avoid )
-		{
-			return true;
-		}
-	}
-
-	return false;
-}
-
-
-//--------------------------------------------------------------------------------------------------------------
-bool CNavArea::HasFuncNavPrefer( void ) const
-{
-	for( int i=0; i<m_funcNavCostVector.Count(); ++i )
-	{
-		CFuncNavPrefer *prefer = dynamic_cast< CFuncNavPrefer * >( m_funcNavCostVector[i].Get() );
-		if ( prefer )
-		{
-			return true;
-		}
-	}
-
-	return false;
 }
 
 
@@ -5609,7 +5496,7 @@ void CNavArea::ComputeVisibilityToMesh( void )
 	SetupPVS();
 
 	g_pCurVisArea = this;
-	ParallelProcess( "CNavArea::ComputeVisibilityToMesh", collector.m_area.Base(), collector.m_area.Count(), &ComputeVisToArea );
+	ParallelProcess( "ComputeVisToArea", collector.m_area.Base(), collector.m_area.Count(), &ComputeVisToArea );
 
 	m_potentiallyVisibleAreas.EnsureCapacity( g_ComputedVis.Count() );
 	while ( g_ComputedVis.Count() )

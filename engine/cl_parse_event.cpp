@@ -36,11 +36,11 @@ void CL_DescribeEvent( intp slot, CEventInfo *event, const char *eventname )
 	n.color[1] = 0.8;
 	n.color[2] = 1.0;
 
-	Con_NXPrintf( &n, "%02i %6.3ff %20s %03i bytes", slot, cl.GetTime(), eventname, Bits2Bytes( event->bits ) );
+	Con_NXPrintf( &n, "%02i %6.3ff %20s %03i bytes", slot, GetBaseLocalClient().GetTime(), eventname, Bits2Bytes( event->bits ) );
 
 	if ( cl_showevents.GetInt() == 2 )
 	{
-		DevMsg( "%02i %6.3ff %20s %03i bytes\n", slot, cl.GetTime(), eventname, Bits2Bytes( event->bits ) );
+		DevMsg( "%02i %6.3ff %20s %03i bytes\n", slot, GetBaseLocalClient().GetTime(), eventname, Bits2Bytes( event->bits ) );
 	}
 }
 
@@ -75,26 +75,26 @@ void CL_ParseEventDelta( void *RawData, void *pToData, RecvTable *pRecvTable, un
 void CL_FireEvents( void )
 {
 	VPROF("CL_FireEvents");
-	if ( !cl.IsActive() )
+	if ( !GetBaseLocalClient().IsActive() )
 	{
-		cl.events.RemoveAll();
+		GetBaseLocalClient().events.RemoveAll();
 		return;
 	}
 
 	intp i, next;
-	for ( i = cl.events.Head(); i != cl.events.InvalidIndex(); i = next )
+	for ( i = GetBaseLocalClient().events.Head(); i != GetBaseLocalClient().events.InvalidIndex(); i = next )
 	{
-		next = cl.events.Next( i );
+		next = GetBaseLocalClient().events.Next( i );
 
-		CEventInfo *ei = &cl.events[ i ];
+		CEventInfo *ei = &GetBaseLocalClient().events[ i ];
 		if ( ei->classID == 0 )
 		{
-			cl.events.Remove( i );
+			GetBaseLocalClient().events.Remove( i );
 			continue;
 		}
 
 		// Delayed event!
-		if ( ei->fire_delay && ( ei->fire_delay > cl.GetTime() ) )
+		if ( ei->fire_delay && ( ei->fire_delay > GetBaseLocalClient().GetTime() ) )
 			continue;
 
 		bool success = false;
@@ -130,7 +130,7 @@ void CL_FireEvents( void )
 			ConDMsg( "Failed to execute event for classId %i\n", ei->classID - 1 );
 		}
 
-		cl.events.Remove( i );
+		GetBaseLocalClient().events.Remove( i );
 	}
 }
 

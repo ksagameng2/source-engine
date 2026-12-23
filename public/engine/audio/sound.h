@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright � 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: client sound i/o functions
 //
@@ -16,7 +16,12 @@
 #include "tier1/strtools.h"
 #include "soundflags.h"
 #include "utlvector.h"
-#include "engine/SndInfo.h"
+#include "engine/sndinfo.h"
+#include "cdll_int.h"
+#include "soundemittersystem/isoundemittersystembase.h"
+#include "snd_channels.h"
+
+DECLARE_LOGGING_CHANNEL( LOG_SOUND_OPERATOR_SYSTEM );
 
 #define MAX_SFX  2048
 
@@ -26,6 +31,7 @@ class CSfxTable;
 enum soundlevel_t;
 struct SoundInfo_t;
 struct AudioState_t;
+struct channel_t;
 class IFileList;
 
 void S_Init (void);
@@ -33,7 +39,22 @@ void S_Shutdown (void);
 bool S_IsInitted();
 
 void S_StopAllSounds(bool clear);
-void S_Update( const AudioState_t *pAudioState );
+
+class CAudioState
+{
+public:
+	CAudioState() {}
+
+	bool IsAnyPlayerUnderwater() const;
+
+	AudioState_t &GetPerUser( int nSlot = -1 );
+	const AudioState_t &GetPerUser( int nSlot = -1 ) const;
+private:
+
+	AudioState_t m_PerUser[ MAX_SPLITSCREEN_CLIENTS ];
+};
+
+void S_Update( CAudioState *pAudioState );
 void S_ExtraUpdate (void);
 void S_ClearBuffer (void);
 void S_BlockSound (void);
@@ -44,9 +65,13 @@ void S_OnLoadScreen(bool value);
 void S_EnableThreadedMixing( bool bEnable );
 void S_EnableMusic( bool bEnable );
 
+void S_PreventSound(bool bSetting);
+
 struct StartSoundParams_t
 {
 	StartSoundParams_t() :
+		m_nSoundScriptHash( SOUNDEMITTER_INVALID_HASH ),
+		m_pSoundEntryName( NULL ),
 		staticsound( false ),
 		userdata( 0 ),
 		soundsource( 0 ), 
@@ -57,37 +82,142 @@ struct StartSoundParams_t
 		soundlevel( SNDLVL_NORM ), 
 		flags( SND_NOFLAGS ), 
 		pitch( PITCH_NORM ), 
-		specialdsp( 0 ),
 		fromserver( false ),
 		delay( 0.0f ),
 		speakerentity( -1 ),
-		suppressrecording( false ),
-		initialStreamPosition( 0 )
+		bToolSound( false ),
+		initialStreamPosition( 0 ),
+		skipInitialSamples( 0 ),
+		m_nQueuedGUID( UNINT_GUID ),
+		m_bIsScriptHandle( false ),
+		m_pOperatorsKV( NULL ),
+		opStackElapsedTime( 0.0f ),
+		opStackElapsedStopTime( 0.0f ),
+		m_bDelayedStart( false )
 	{
 		origin.Init();
 		direction.Init();
 	}
-
-	bool			staticsound;
+	void Copy( StartSoundParams_t &destParams )
+	{
+		destParams.userdata = userdata;
+		destParams.soundsource = soundsource;
+		destParams.entchannel = entchannel;
+		destParams.pSfx = pSfx;
+		VectorCopy( origin, destParams.origin );
+		VectorCopy( direction, destParams.direction );
+		destParams.fvol = fvol;
+		destParams.soundlevel = soundlevel;
+		destParams.flags = flags;
+		destParams.pitch = pitch; 
+		destParams.delay = delay;
+		destParams.speakerentity = speakerentity;
+		destParams.initialStreamPosition = initialStreamPosition;
+		destParams.skipInitialSamples = skipInitialSamples;
+		destParams.m_nQueuedGUID = m_nQueuedGUID;
+		destParams.m_nSoundScriptHash = m_nSoundScriptHash;
+		destParams.m_pSoundEntryName = m_pSoundEntryName;
+		destParams.m_pOperatorsKV = m_pOperatorsKV;
+		destParams.opStackElapsedTime = opStackElapsedTime;
+		destParams.opStackElapsedStopTime = opStackElapsedStopTime;
+		destParams.staticsound = staticsound;
+		destParams.bUpdatePositions = bUpdatePositions;
+		destParams.fromserver = fromserver;
+		destParams.bToolSound = bToolSound;
+		destParams.m_bIsScriptHandle = m_bIsScriptHandle;
+		destParams.m_bDelayedStart = m_bDelayedStart;
+	}
+	void CopyNewFromParams( StartSoundParams_t &destParams )
+	{
+		destParams.userdata = userdata;
+		// 		destParams.soundsource = soundsource;
+		// 		destParams.entchannel = entchannel;
+		destParams.pSfx = pSfx;
+		VectorCopy( origin, destParams.origin );
+		VectorCopy( direction,destParams.direction );
+		destParams.fvol = fvol;
+		destParams.soundlevel = soundlevel;
+		destParams.flags = flags;
+		destParams.pitch = pitch; 
+		destParams.delay = delay;
+		destParams.speakerentity = speakerentity;
+		// 		destParams.initialStreamPosition = initialStreamPosition;
+		// 		destParams.skipInitialSamples = skipInitialSamples;
+		// 		destParams.m_nQueuedGUID = m_nQueuedGUID;
+		// 		destParams.m_nSoundScriptHash = m_nSoundScriptHash;
+		// 		destParams.m_pSoundEntryName = m_pSoundEntryName;
+		// 		destParams.m_pOperatorsKV = m_pOperatorsKV;
+		// 		destParams.opStackElapsedTime = opStackElapsedTime;
+		// 		destParams.opStackElapsedStopTime = opStackElapsedStopTime;
+		destParams.staticsound = staticsound;
+		destParams.bUpdatePositions = bUpdatePositions;
+		destParams.fromserver = fromserver;
+		destParams.bToolSound = bToolSound;
+		destParams.m_bIsScriptHandle =m_bIsScriptHandle;
+		/*		destParams.m_bDelayedStart = m_bDelayedStart;*/
+	}
+	void CopyFromChannel( channel_t *pChannel )
+	{
+//		destParams.userdata = userdata;
+		soundsource = pChannel->soundsource;
+		entchannel =  pChannel->entchannel;
+//		destParams.pSfx = pSfx;
+		VectorCopy( origin, pChannel->origin );
+		VectorCopy( direction, pChannel->direction );
+// 		destParams.fvol = fvol;
+// 		destParams.soundlevel = soundlevel;
+//		flags = pChannel->flags;
+// 		destParams.pitch = pitch; 
+// 		destParams.delay = delay;
+		speakerentity = pChannel->speakerentity;
+// 		destParams.initialStreamPosition = initialStreamPosition;
+// 		destParams.skipInitialSamples = skipInitialSamples;
+// 		destParams.m_nQueuedGUID = m_nQueuedGUID;
+// 		destParams.m_nSoundScriptHash = m_nSoundScriptHash;
+// 		destParams.m_pSoundEntryName = m_pSoundEntryName;
+// 		destParams.m_pOperatorsKV = m_pOperatorsKV;
+// 		destParams.opStackElapsedTime = opStackElapsedTime;
+// 		destParams.opStackElapsedStopTime = opStackElapsedStopTime;
+//		destParams.staticsound = staticsound;
+//		destParams.bUpdatePositions = bUpdatePositions;
+//		fromserver = pChannel->fromserver;
+// 		destParams.bToolSound = bToolSound;
+// 		destParams.m_bIsScriptHandle =m_bIsScriptHandle;
+// 		destParams.m_bDelayedStart = m_bDelayedStart;
+	}
 	int				userdata;
     int				soundsource;
 	int				entchannel;
 	CSfxTable		*pSfx;
 	Vector			origin; 
 	Vector			direction; 
-	bool			bUpdatePositions;
 	float			fvol;
 	soundlevel_t	soundlevel;
 	int				flags;
-	int				pitch;
-	int				specialdsp;
-	bool			fromserver;
+	int				pitch; 
 	float			delay;
 	int				speakerentity;
-	bool			suppressrecording;
 	int				initialStreamPosition;
+	int				skipInitialSamples;
+	int				m_nQueuedGUID;
+	HSOUNDSCRIPTHASH m_nSoundScriptHash;
+	const char		*m_pSoundEntryName;
+	KeyValues		*m_pOperatorsKV;
+	float			opStackElapsedTime;
+	float			opStackElapsedStopTime;
+
+	bool			staticsound : 1;
+	bool			bUpdatePositions : 1;
+	bool			fromserver : 1;
+	bool			bToolSound : 1;
+	bool			m_bIsScriptHandle : 1;
+	bool			m_bDelayedStart : 1;
+
+	static const int	UNINT_GUID = -1;
+	static const int	GENERATE_GUID = -2;		// Generate GUID regardless of the other vol and pitch flags.
 };
 
+int S_StartSoundEntry( StartSoundParams_t &pStartParams, int nSeed, bool bFromQueue = false );
 int S_StartSound( StartSoundParams_t& params );
 void S_StopSound ( int entnum, int entchannel );
 enum clocksync_index_t
@@ -99,12 +229,16 @@ enum clocksync_index_t
 
 extern float S_ComputeDelayForSoundtime( float soundtime, clocksync_index_t syncIndex );
 
-void S_StopSoundByGuid( int guid );
+
+void S_StopSoundByGuid( int guid, bool bForceSync = false );
+float S_SoundDuration( channel_t * pChannel );
 float S_SoundDurationByGuid( int guid );
 int S_GetGuidForLastSoundEmitted();
 bool S_IsSoundStillPlaying( int guid );
+bool S_GetSoundChannelVolume( const char* sound, float &flVolumeLeft, float &flVolumeRight );
 void S_GetActiveSounds( CUtlVector< SndInfo_t >& sndlist );
 void S_SetVolumeByGuid( int guid, float fvol );
+float S_GetElapsedTime( const channel_t * pChannel );
 float S_GetElapsedTimeByGuid( int guid );
 bool S_IsLoopingSoundByGuid( int guid );
 void S_ReloadSound( const char *pSample );
@@ -146,5 +280,59 @@ struct musicsave_t
 
 void S_GetCurrentlyPlayingMusic( CUtlVector< musicsave_t >& list );
 void S_RestartSong( const musicsave_t *song );
+
+struct channelsave
+{
+	DECLARE_SIMPLE_DATADESC();
+
+	char soundName[64];
+	Vector origin;
+	soundlevel_t soundLevel;
+	int soundSource;
+	int entChannel;
+	int pitch;
+	float opStackElapsedTime;
+	float opStackElapsedStopTime;
+	short masterVolume;
+};
+
+typedef CUtlVector< channelsave > ChannelSaveVector;
+
+void S_GetActiveSaveRestoreChannels( ChannelSaveVector& channelSaves );
+void S_RestartChannel( channelsave const& channelSave );
+
+
+bool S_DSPGetCurrentDASRoomNew(void);
+bool S_DSPGetCurrentDASRoomChanged(void);
+bool S_DSPGetCurrentDASRoomSkyAbove(void);
+float S_DSPGetCurrentDASRoomSkyPercent(void);
+
+enum setmixer_t
+{
+	MIXER_SET = 0,
+	MIXER_MULT
+};
+
+void S_SetMixGroupOfCurrentMixer( const char *szgroupname, const char *szparam, float val, int setMixerType );
+int S_GetMixGroupIndex( const char *pMixGroupName );
+int S_GetMixLayerIndex(const char *szmixlayername);
+void S_SetMixLayerLevel(int index, float level);
+void S_SetMixLayerTriggerFactor( const char *pMixLayerName, const char *pMixGroupName, float flFactor );
+void S_SetMixLayerTriggerFactor( int nMixLayerIndex, int nMixGroupIndex, float flFactor );
+
+// global pitch scale
+void S_SoundSetPitchScale( float flPitchScale );
+float S_SoundGetPitchScale( void );
+
+bool S_SOSSetOpvarFloat( const char *pOpVarName, float flValue );
+bool S_SOSGetOpvarFloat( const char *pOpVarName, float &flValue );
+
+void S_ValidateSoundCache( char const *pchWavFile );
+
+#if defined( _GAMECONSOLE )
+void S_UnloadSound( const char *pName );
+#endif
+
+void S_PurgeSoundsDueToLanguageChange();
 
 #endif // SOUND_H

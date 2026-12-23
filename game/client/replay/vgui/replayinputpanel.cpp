@@ -165,7 +165,7 @@ void CReplayInputPanel::OnCommand( const char *command )
 			C_BasePlayer *pLocalPlayer = C_BasePlayer::GetLocalPlayer();
 			if ( pLocalPlayer )
 			{
-				g_pClientMode->DisplayReplayMessage( pLocalPlayer->IsAlive() ? "#Replay_ReplaySavedAlive" : "#Replay_ReplaySavedDead", -1.0f, false, "replay\\saved.wav", false );
+				GetClientMode()->DisplayReplayMessage( pLocalPlayer->IsAlive() ? "#Replay_ReplaySavedAlive" : "#Replay_ReplaySavedDead", -1.0f, false, "replay\\saved.wav", false );
 
 				// Check to see if player's dead - used later to determine if we should show items window
 				bLocalPlayerDead = !pLocalPlayer->IsAlive();

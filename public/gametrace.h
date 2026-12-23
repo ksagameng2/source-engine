@@ -96,7 +96,17 @@ typedef CGameTrace trace_t;
 #define TLD_DEF_LEAF_MAX	256
 #define TLD_DEF_ENTITY_MAX	1024
 
-class CTraceListData : public IPartitionEnumerator
+class ITraceListData
+{
+public:
+	virtual ~ITraceListData() {}
+
+	virtual void Reset() = 0;
+	virtual bool IsEmpty() = 0;
+	virtual bool CanTraceRay( const Ray_t &ray ) = 0;
+};
+
+class CTraceListData : public ITraceListData, public IPartitionEnumerator
 {
 public:
 
@@ -125,7 +135,8 @@ public:
 		m_nEntityCount = 0;
 	}
 
-	bool	IsEmpty( void ) const			{ return ( m_nLeafCount == 0 && m_nEntityCount == 0 ); }
+	bool	IsEmpty( void )					{ return ( m_nLeafCount == 0 && m_nEntityCount == 0 ); }
+	bool	CanTraceRay( const Ray_t &ray )	{ return true; }
 
 	int		LeafCount( void ) const			{ return m_nLeafCount; }
 	int		LeafCountMax( void ) const		{ return m_aLeafList.Count(); }

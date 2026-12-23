@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: A special kind of beam effect that traces from its start position to
 //			its end position and stops if it hits anything.
@@ -7,8 +7,8 @@
 //=============================================================================//
 
 #include "cbase.h"
-#include "EnvLaser.h"
-#include "Sprite.h"
+#include "envlaser.h"
+#include "sprite.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"

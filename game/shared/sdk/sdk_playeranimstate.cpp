@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -19,7 +19,7 @@
 #ifdef CLIENT_DLL
 	#include "c_sdk_player.h"
 	#include "bone_setup.h"
-	#include "interpolatedvar.h"
+	#include "tier1/interpolatedvar.h"
 #else
 	#include "sdk_player.h"
 #endif
@@ -254,7 +254,7 @@ int CSDKPlayerAnimState::CalcReloadLayerSequence()
 }
 
 
-#ifdef CLIENT_DLL
+#ifdef SDK_CLIENT_DLL
 	void CSDKPlayerAnimState::UpdateLayerSequenceGeneric( CStudioHdr *pStudioHdr, int iLayer, bool &bEnabled, float &flCurCycle, int &iSequence, bool bWaitAtEnd )
 	{
 		if ( !bEnabled )
@@ -280,12 +280,12 @@ int CSDKPlayerAnimState::CalcReloadLayerSequence()
 		// Now dump the state into its animation layer.
 		C_AnimationLayer *pLayer = m_pOuter->GetAnimOverlay( iLayer );
 
-		pLayer->m_flCycle = flCurCycle;
-		pLayer->m_nSequence = iSequence;
+		pLayer->SetCycle( flCurCycle );
+		pLayer->SetSequence( iSequence );
 
-		pLayer->m_flPlaybackRate = 1.0;
-		pLayer->m_flWeight = 1.0f;
-		pLayer->m_nOrder = iLayer;
+		pLayer->SetPlaybackRate(  1.0 );
+		pLayer->SetWeight( 1.0f );
+		pLayer->SetOrder( iLayer );
 	}
 #endif
 

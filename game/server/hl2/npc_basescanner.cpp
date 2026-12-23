@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//====== Copyright © 1996-2005, Valve Corporation, All rights reserved. =======
 //
 // Purpose: 
 //
@@ -85,12 +85,6 @@ CNPC_BaseScanner::CNPC_BaseScanner()
 //-----------------------------------------------------------------------------
 void CNPC_BaseScanner::Spawn(void)
 {
-#ifdef _XBOX
-	// Always fade the corpse
-	AddSpawnFlags( SF_NPC_FADE_CORPSE );
-	AddEffects( EF_NOSHADOW );
-#endif // _XBOX
-
 	SetHullType( HULL_TINY_CENTERED );
 	SetHullSizeNormal();
 
@@ -416,14 +410,14 @@ int CNPC_BaseScanner::OnTakeDamage_Dying( const CTakeDamageInfo &info )
 //-----------------------------------------------------------------------------
 // Purpose:
 //-----------------------------------------------------------------------------
-void CNPC_BaseScanner::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr, CDmgAccumulator *pAccumulator )
+void CNPC_BaseScanner::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr )
 {
 	if ( info.GetDamageType() & DMG_BULLET)
 	{
 		g_pEffects->Ricochet(ptr->endpos,ptr->plane.normal);
 	}
 
-	BaseClass::TraceAttack( info, vecDir, ptr, pAccumulator );
+	BaseClass::TraceAttack( info, vecDir, ptr );
 }
 
 //-----------------------------------------------------------------------------
@@ -996,7 +990,7 @@ bool CNPC_BaseScanner::OverridePathMove( CBaseEntity *pMoveTarget, float flInter
 	Vector lastPatrolDir = GetNavigator()->GetCurWaypointPos() - GetAbsOrigin();
 
 	// Continue on our path
-	if ( ProgressFlyPath( flInterval, pMoveTarget, (MASK_NPCSOLID|CONTENTS_WATER), false, 64 ) == AINPP_COMPLETE )
+	if ( ProgressFlyPath( flInterval, pMoveTarget, (GetAITraceMask()|CONTENTS_WATER), false, 64 ) == AINPP_COMPLETE )
 	{
 		if ( IsCurSchedule( SCHED_SCANNER_PATROL ) )
 		{
@@ -1029,10 +1023,7 @@ bool CNPC_BaseScanner::OverrideMove( float flInterval )
 		Vector vMoveTargetPos(0,0,0);
 		CBaseEntity *pMoveTarget = NULL;
 
-		// The original line of code was, due to the accidental use of '|' instead of
-		// '&', always true. Replacing with 'true' to suppress the warning without changing
-		// the (long-standing) behavior.
-		if ( true ) //!GetNavigator()->IsGoalActive() || ( GetNavigator()->GetCurWaypointFlags() | bits_WP_TO_PATHCORNER ) )
+		if ( !GetNavigator()->IsGoalActive() || ( GetNavigator()->GetCurWaypointFlags() | bits_WP_TO_PATHCORNER ) )
 		{
 			// Select move target 
 			if ( GetTarget() != NULL )
@@ -1062,7 +1053,7 @@ bool CNPC_BaseScanner::OverrideMove( float flInterval )
 		if ( pMoveTarget )
 		{
 			trace_t tr;
-			AI_TraceHull( GetAbsOrigin(), vMoveTargetPos, GetHullMins(), GetHullMaxs(), MASK_NPCSOLID_BRUSHONLY, this, COLLISION_GROUP_NONE, &tr );
+			AI_TraceHull( GetAbsOrigin(), vMoveTargetPos, GetHullMins(), GetHullMaxs(), GetAITraceMask_BrushOnly(), this, COLLISION_GROUP_NONE, &tr );
 
 			float fTargetDist = (1.0f-tr.fraction)*(GetAbsOrigin() - vMoveTargetPos).Length();
 
@@ -1144,7 +1135,7 @@ Vector CNPC_BaseScanner::IdealGoalForMovement( const Vector &goalPos, const Vect
 
 	// Trace down and make sure we can fit here
 	trace_t	tr;
-	AI_TraceHull( vIdealPos, vIdealPos - Vector( 0, 0, MinGroundDist() ), GetHullMins(), GetHullMaxs(), MASK_NPCSOLID, this, COLLISION_GROUP_NONE, &tr );
+	AI_TraceHull( vIdealPos, vIdealPos - Vector( 0, 0, MinGroundDist() ), GetHullMins(), GetHullMaxs(), GetAITraceMask(), this, COLLISION_GROUP_NONE, &tr );
 
 	// Move up otherwise
 	if ( tr.fraction < 1.0f )

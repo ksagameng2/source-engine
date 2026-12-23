@@ -52,6 +52,9 @@ enum CompiledVtfFlags
 	// newer flags from the *.txt config file
 	TEXTUREFLAGS_ENVMAP			               = 0x00004000,
 	TEXTUREFLAGS_RENDERTARGET	               = 0x00008000,
+	TEXTUREFLAGS_PWL_CORRECTED				   = 0x00000040,
+	TEXTUREFLAGS_DEFAULT_POOL				   = 0x00100000,
+	TEXTUREFLAGS_MOST_MIPS					   = 0x10000000,
 	TEXTUREFLAGS_DEPTHRENDERTARGET	           = 0x00010000,
 	TEXTUREFLAGS_NODEBUGOVERRIDE               = 0x00020000,
 	TEXTUREFLAGS_SINGLECOPY		               = 0x00040000,
@@ -141,11 +144,10 @@ enum CubeMapFaceIndex_t
 	CUBEMAP_FACE_UP,
 	CUBEMAP_FACE_DOWN,
 
-	// This is the fallback for low-end
-	CUBEMAP_FACE_SPHEREMAP,
+	CUBEMAP_FACE_COUNT,
 
-	// NOTE: Cubemaps have *7* faces; the 7th is the fallback spheremap
-	CUBEMAP_FACE_COUNT
+	// This is the fallback for low-end
+	CUBEMAP_FACE_SPHEREMAP = CUBEMAP_FACE_COUNT
 };
 
 
@@ -663,3 +665,5 @@ struct TextureStreamSettings_t
 #pragma pack()
 
 #endif // VTF_H
+
+#define VTF_PS3_MAJOR_VERSION	0x0333

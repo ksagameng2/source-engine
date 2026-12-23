@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose:		Player for SDK Game
 //
@@ -25,7 +25,6 @@ public:
 	DECLARE_CLASS( CSDKPlayer, CBasePlayer );
 	DECLARE_SERVERCLASS();
 	DECLARE_PREDICTABLE();
-	DECLARE_DATADESC();
 
 	CSDKPlayer();
 	~CSDKPlayer();
@@ -36,8 +35,8 @@ public:
 	// This passes the event to the client's and server's CPlayerAnimState.
 	void DoAnimationEvent( PlayerAnimEvent_t event, int nData = 0 );
 
-	virtual void FlashlightTurnOn( void );
-	virtual void FlashlightTurnOff( void );
+	virtual bool FlashlightTurnOn( bool playSound = false );
+	virtual void FlashlightTurnOff( bool playSound = false );
 	virtual int FlashlightIsOn( void );
 
 	virtual void PreThink();

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -84,7 +84,9 @@ void CHLMachineGun::PrimaryAttack( void )
 	}
 
 	m_iPrimaryAttacks++;
+	#if !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
 	gamestats->Event_WeaponFired( pPlayer, true, GetClassname() );
+	#endif
 
 	// Fire the bullets
 	FireBulletsInfo_t info;
@@ -278,7 +280,7 @@ BEGIN_DATADESC( CHLSelectFireMachineGun )
 	DEFINE_FIELD( m_iFireMode,		FIELD_INTEGER ),
 	
 	// Function pinters
-	DEFINE_FUNCTION( BurstThink ),
+	DEFINE_THINKFUNC( BurstThink ),
 
 END_DATADESC()
 
@@ -357,7 +359,9 @@ void CHLSelectFireMachineGun::PrimaryAttack( void )
 	if ( pOwner )
 	{
 		m_iPrimaryAttacks++;
+		#if !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
 		gamestats->Event_WeaponFired( pOwner, true, GetClassname() );
+		#endif
 	}
 }
 
@@ -393,7 +397,9 @@ void CHLSelectFireMachineGun::SecondaryAttack( void )
 	if ( pOwner )
 	{
 		m_iSecondaryAttacks++;
+		#if !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
 		gamestats->Event_WeaponFired( pOwner, false, GetClassname() );
+		#endif
 	}
 }
 

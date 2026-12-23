@@ -3,8 +3,6 @@
 
 #include "yuv_rgb.h"
 
-#include <emmintrin.h>
-
 #ifdef _MSC_VER
 // MSVC does not have __SSE2__ macro
   #if (defined(_M_AMD64) || defined(_M_X64) || (_M_IX86_FP == 2))
@@ -16,6 +14,10 @@
     #define _YUVRGB_SSE2_
   #endif // __SSE2__
 #endif // _MSC_VER
+
+#ifdef _YUVRGB_SSE2_
+#include <emmintrin.h>
+#endif
 
 uint8_t clamp(int16_t value)
 {

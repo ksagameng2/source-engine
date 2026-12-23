@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: A volume in which no portal can be placed. Keeps a global list loaded in from the map
 //			and provides an interface with which prop_portal can get this list and avoid successfully
@@ -10,8 +10,6 @@
 #include "cbase.h"
 #include "func_noportal_volume.h"
 #include "prop_portal_shared.h"
-#include "portal_shareddefs.h"
-#include "portal_util_shared.h"
 #include "collisionutils.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -47,6 +45,10 @@ BEGIN_DATADESC( CFuncNoPortalVolume )
 	DEFINE_FUNCTION( IsActive ),
 
 END_DATADESC()
+
+IMPLEMENT_SERVERCLASS_ST( CFuncNoPortalVolume, DT_FuncNoPortalVolume )
+	SendPropBool( SENDINFO(m_bActive) ),
+END_SEND_TABLE()
 
 
 CFuncNoPortalVolume::CFuncNoPortalVolume()
@@ -95,8 +97,8 @@ void CFuncNoPortalVolume::OnActivate( void )
 		for( int i = 0; i != iPortalCount; ++i )
 		{
 			CProp_Portal *pTempPortal = pPortals[i];
-			if( pTempPortal->m_bActivated && 
-				IsOBBIntersectingOBB( pTempPortal->GetAbsOrigin(), pTempPortal->GetAbsAngles(), CProp_Portal_Shared::vLocalMins, CProp_Portal_Shared::vLocalMaxs, 
+			if( pTempPortal->IsActive() && 
+				IsOBBIntersectingOBB( pTempPortal->GetAbsOrigin(), pTempPortal->GetAbsAngles(), pTempPortal->GetLocalMins(), pTempPortal->GetLocalMaxs(), 
 									  GetAbsOrigin(), GetCollideable()->GetCollisionAngles(), GetCollideable()->OBBMins(), GetCollideable()->OBBMaxs() ) )
 			{
 				pTempPortal->DoFizzleEffect( PORTAL_FIZZLE_KILLED, false );

@@ -1,11 +1,11 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose:		Flare effects
 //
 // $NoKeywords: $
 //=============================================================================//
 #include "cbase.h"
-#include "clienteffectprecachesystem.h"
+#include "precache_register.h"
 #include "particles_simple.h"
 #include "iefx.h"
 #include "dlight.h"
@@ -18,11 +18,11 @@
 #include "tier0/memdbgon.h"
 
 //Precahce the effects
-CLIENTEFFECT_REGISTER_BEGIN( PrecacheEffectFlares )
-CLIENTEFFECT_MATERIAL( "effects/redflare" )
-CLIENTEFFECT_MATERIAL( "effects/yellowflare" )
-CLIENTEFFECT_MATERIAL( "effects/yellowflare_noz" )
-CLIENTEFFECT_REGISTER_END()
+PRECACHE_REGISTER_BEGIN( GLOBAL, PrecacheEffectFlares )
+PRECACHE( MATERIAL, "effects/redflare" )
+PRECACHE( MATERIAL, "effects/yellowflare" )
+PRECACHE( MATERIAL, "effects/yellowflare_noz" )
+PRECACHE_REGISTER_END()
 
 class C_Flare : public C_BaseCombatCharacter, CSimpleEmitter
 {
@@ -203,7 +203,13 @@ void C_Flare::Update( float timeDelta )
 	params.Init(GetAbsOrigin());
 	params.proxySize = 8.0f; // Inches
 	
-	float visible = PixelVisibility_FractionVisible( params, &m_queryHandle );
+	float visible = 0.0f;
+	FOR_EACH_VALID_SPLITSCREEN_PLAYER( hh )
+	{
+		ACTIVE_SPLITSCREEN_PLAYER_GUARD( hh );
+
+		visible = MAX( visible, PixelVisibility_FractionVisible( params, &m_queryHandle ) );
+	}
 
 	float	fColor;
 #ifdef HL2_CLIENT_DLL
@@ -304,11 +310,13 @@ void C_Flare::Update( float timeDelta )
 
 	if ( m_bSmoke )
 	{
+		int nSlot = GET_ACTIVE_SPLITSCREEN_SLOT();
+
 		while ( m_teSmokeSpawn.NextEvent( dt ) )
 		{
 			Vector	smokeOrg = GetAbsOrigin();
 
-			Vector	flareScreenDir = ( smokeOrg - MainViewOrigin() );
+			Vector	flareScreenDir = ( smokeOrg - MainViewOrigin(nSlot) );
 			VectorNormalize( flareScreenDir );
 
 			smokeOrg = smokeOrg + ( flareScreenDir * 2.0f );

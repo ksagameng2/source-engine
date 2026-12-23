@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -11,7 +11,7 @@
 #pragma once
 #endif
 
-#include <KeyValues.h>
+#include <keyvalues.h>
 
 typedef struct activityentry_s activityentry_t;
 
@@ -44,7 +44,9 @@ class CActivityRemapCache
 {
 public:
 
-	CActivityRemapCache() = default;
+	CActivityRemapCache()
+	{
+	}
 
 	CActivityRemapCache( const CActivityRemapCache& src )
 	{

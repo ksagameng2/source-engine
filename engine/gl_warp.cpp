@@ -213,7 +213,8 @@ void MakeSkyVec( float s, float t, int axis, float zFar, Vector& position, Vecto
 	int			j, k;
 	float		width;
 
-	width = zFar * SQRT3INV;
+	static float flScale = SQRT3INV;
+	width = zFar * flScale;
 
 	if ( s < -1 )
 		s = -1;
@@ -242,6 +243,10 @@ void MakeSkyVec( float s, float t, int axis, float zFar, Vector& position, Vecto
 	s = (s+1)*0.5;
 	t = (t+1)*0.5;
 
+	// AV - I'm commenting this out since our skyboxes aren't 512x512 and we don't
+	//      modify the textures to deal with the border seam fixup correctly.
+	//      The code below was causing seams in the skyboxes.
+	/*
 	if (s < 1.0/512)
 		s = 1.0/512;
 	else if (s > 511.0/512)
@@ -250,6 +255,7 @@ void MakeSkyVec( float s, float t, int axis, float zFar, Vector& position, Vecto
 		t = 1.0/512;
 	else if (t > 511.0/512)
 		t = 511.0/512;
+	*/
 
 	t = 1.0 - t;
 	VectorCopy( v, position );
@@ -273,6 +279,9 @@ void R_DrawSkyBox( float zFar, int nDrawFlags /*= 0x3F*/  )
 	{
 		return;
 	}
+
+	// Check whether the skybox textures have changed
+	R_LoadSkys();
 
 	CMatRenderContextPtr pRenderContext( materials );
 
@@ -313,8 +322,9 @@ void R_DrawSkyBox( float zFar, int nDrawFlags /*= 0x3F*/  )
 		// Normals are reversed so looking at face dots to 1.0, looking away from is -1.0
 		// Reject backfacing surfaces on the inside of the cube to avoid binding their texture
 		// Assuming a 90 fov looking at face is 0 degrees, so reject at 107
-		if ( DotProduct( CurrentViewForward(), normal ) < -0.29289f )
-			continue;
+		// AV - Disabling this since it doesn't work in L4D and doesn't really buy us any perf
+		//if ( DotProduct( CurrentViewForward(), normal ) < -0.29289f )
+		//	continue;
 
 		Vector positionArray[4];
 		Vector2D texCoordArray[4];
@@ -330,7 +340,7 @@ void R_DrawSkyBox( float zFar, int nDrawFlags /*= 0x3F*/  )
 			IMesh* pMesh = pRenderContext->GetDynamicMesh();
 
 			CMeshBuilder meshBuilder;
-			meshBuilder.Begin( pMesh, MATERIAL_TRIANGLES, 4, 6 );
+			meshBuilder.Begin( pMesh, MATERIAL_QUADS, 1 );
 
 			// meshbuilder Begin can fail if dynamic mesh is not available (eg, alt-tabbed away)
 			if ( meshBuilder.BaseVertexData() == NULL )
@@ -342,8 +352,6 @@ void R_DrawSkyBox( float zFar, int nDrawFlags /*= 0x3F*/  )
 				meshBuilder.TexCoord2fv( 0, texCoordArray[j].Base() );
 				meshBuilder.AdvanceVertex();
 			}
-			CIndexBuilder &indexBuilder = meshBuilder;
-			indexBuilder.FastQuad( 0 );
 		
 			meshBuilder.End();
 			pMesh->Draw();

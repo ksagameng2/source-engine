@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: NOTE: This file is for backward compat!
 // We'll get rid of it soon. Most of the contents of this file were moved
@@ -54,18 +54,13 @@ enum ShaderTexWrapMode_t
 
 
 //-----------------------------------------------------------------------------
-// Sampler + texture stage identifiers
-// NOTE: Texture stages are used only by fixed function shading algorithms
+// Sampler identifiers
 // Samplers are used to enable and bind textures + by programmable shading algorithms
 //-----------------------------------------------------------------------------
-enum TextureStage_t
-{
-	SHADER_TEXTURE_STAGE0 = 0,
-	SHADER_TEXTURE_STAGE1,
-};
-
 enum Sampler_t
 {
+	SHADER_SAMPLER_INVALID = -1,
+
 	SHADER_SAMPLER0 = 0,
 	SHADER_SAMPLER1,
 	SHADER_SAMPLER2,
@@ -82,7 +77,31 @@ enum Sampler_t
 	SHADER_SAMPLER13,
 	SHADER_SAMPLER14,
 	SHADER_SAMPLER15,
+
+	SHADER_SAMPLER_COUNT,
 };
+
+//----------------------------------------------------------------------
+// texture binding options
+//----------------------------------------------------------------------
+enum TextureBindFlags_t
+{
+	// these flags are OR'd into the sampler index for texture binding commands
+	TEXTURE_BINDFLAGS_SRGBREAD =  ( 1 << 31 ),
+	
+	// Enables shadow filtering or ATI Fetch4 depending on the platform/device caps.
+	TEXTURE_BINDFLAGS_SHADOWDEPTH = ( 1 << 30 ),
+		
+	TEXTURE_BINDFLAGS_NONE = 0,
+};
+
+#define TEXTURE_BINDFLAGS_VALID_MASK ( TEXTURE_BINDFLAGS_SRGBREAD | TEXTURE_BINDFLAGS_SHADOWDEPTH )
+
+// return the appropriate bindflags based upon a bool which reflects whether srgbread is desired.
+static inline TextureBindFlags_t SRGBReadMask( bool bSRGBRead )
+{
+	return ( bSRGBRead ) ? TEXTURE_BINDFLAGS_SRGBREAD : TEXTURE_BINDFLAGS_NONE;
+}
 
 //-----------------------------------------------------------------------------
 // Vertex texture sampler identifiers

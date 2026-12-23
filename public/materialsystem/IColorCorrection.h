@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//====== Copyright © 1996-2005, Valve Corporation, All rights reserved. =====//
 //
 // Purpose: 
 //
@@ -36,7 +36,7 @@ public:
 	virtual void LockLookup( ColorCorrectionHandle_t handle ) = 0;
 
 	virtual void UnlockLookup() = 0;
-	virtual void UnlockLookup( ColorCorrectionHandle_t handle ) = 0;
+	virtual void UnlockLookup( ColorCorrectionHandle_t handle, bool bDownload = true ) = 0;
 
 	virtual void SetLookup( RGBX5551_t inColor, color24 outColor ) = 0;
 	virtual void SetLookup( ColorCorrectionHandle_t handle, RGBX5551_t inColor, color24 outColor ) = 0;
@@ -68,6 +68,8 @@ public:
 
 	// FIXME: Move this to a private interface only the material system can see?
 	virtual void GetCurrentColorCorrection( ShaderColorCorrectionInfo_t* pInfo ) = 0;
+
+	virtual void OnProceduralRegenComplete( ColorCorrectionHandle_t handle ) = 0;
 };
 
 #endif

@@ -183,7 +183,7 @@ bool ConvertImageFormatEx(
 {
 	// format conversion expects pc oriented data
 	// but, formats that are >8 bits per channels need to be element pre-swapped
-	ImageLoader::PreConvertSwapImageData( pSourceImage, sourceImageSize, sourceFormat );
+	ImageLoader::PreConvertSwapImageData( pSourceImage, sourceImageSize, sourceFormat, VTF_CONSOLE_360 );
 
 	bool bRetVal = ImageLoader::ConvertImageFormat( 
 				pSourceImage, 
@@ -198,7 +198,7 @@ bool ConvertImageFormatEx(
 	}
 
 	// convert to proper channel order for 360 d3dformats
-	ImageLoader::PostConvertSwapImageData( pTargetImage, targetImageSize, targetFormat ); 
+	ImageLoader::PostConvertSwapImageData( pTargetImage, targetImageSize, targetFormat, VTF_CONSOLE_360 ); 
 
 	// Convert colors from sRGB gamma space into 360 piecewise linear gamma space
 	if ( bSrgbGammaConvert == true )

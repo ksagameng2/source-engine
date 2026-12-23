@@ -10,6 +10,7 @@
 #pragma once
 #endif
 
+#include "vgui/VGUI.h"
 #include "basetypes.h"
 #include "interface.h"
 #include "mathlib/mathlib.h"
@@ -32,11 +33,13 @@ struct model_t;
 class CSentence;
 struct vrect_t;
 struct cmodel_t;
+class ISPSharedMemory;
 class IMaterial;
 class CAudioSource;
 class CMeasureSection;
 class SurfInfo;
 class ISpatialQuery;
+struct SpatializationInfo_t;
 struct cache_user_t;
 class IMaterialSystem;
 class VMatrix;
@@ -59,6 +62,7 @@ class IFileList;
 class CRenamedRecvTableInfo;
 class CMouthInfo;
 class IConVar;
+class IMaterialProxy;
 
 //-----------------------------------------------------------------------------
 // Purpose: This data structure is filled in by the engine when the client .dll requests information about
@@ -132,6 +136,14 @@ struct SkyBoxMaterials_t
 // The value for each stage goes up as you move through the frame so you can check ranges of values
 //  and if new stages get added in-between, the range is still valid.
 //-----------------------------------------------------------------------------
+enum BindingLookupOption_t
+{
+	BINDINGLOOKUP_ALL = -1,
+	BINDINGLOOKUP_KEYBOARD_ONLY = 0,
+	BINDINGLOOKUP_JOYSTICK_ONLY,
+	BINDINGLOOKUP_STEAMCONTROLLER_ONLY,
+};
+
 enum ClientFrameStage_t
 {
 	FRAME_UNDEFINED=-1,			// (haven't run any frames yet)
@@ -159,6 +171,21 @@ enum RenderViewInfo_t
 	RENDERVIEW_DRAWVIEWMODEL = (1<<0),
 	RENDERVIEW_DRAWHUD		 = (1<<1),
 	RENDERVIEW_SUPPRESSMONITORRENDERING = (1<<2),
+};
+
+// Spectator Movement modes (mods define these i
+enum ClientDLLObserverMode_t
+{
+	CLIENT_DLL_OBSERVER_NONE = 0,	// not in spectator mode
+
+	CLIENT_DLL_OBSERVER_DEATHCAM,	// special mode for death cam animation
+	CLIENT_DLL_OBSERVER_FREEZECAM,	// zooms to a target, and freeze-frames on them
+	CLIENT_DLL_OBSERVER_FIXED,		// view from a fixed camera position
+	CLIENT_DLL_OBSERVER_IN_EYE,	// follow a player in first person view
+	CLIENT_DLL_OBSERVER_CHASE,		// follow a player in third person view
+	CLIENT_DLL_OBSERVER_ROAMING,	// free roaming
+
+	CLIENT_DLL_OBSERVER_OTHER,
 };
 
 //-----------------------------------------------------------------------------
@@ -354,6 +381,8 @@ public:
 	// Get the name of the current map
 	virtual void GetChapterName( char *pchBuff, int iMaxLength ) = 0;
 	virtual char const	*GetLevelName( void ) = 0;
+	virtual char const	*GetLevelNameShort( void ) = 0;
+	virtual const char *GetModDirectory( void ) = 0;
 	virtual int	GetLevelVersion( void ) = 0;
 #if !defined( NO_VOICE )
 	// Obtain access to the voice tweaking API
@@ -450,6 +479,7 @@ public:
 
 	// current screen aspect ratio (eg. 4.0f/3.0f, 16.0f/9.0f)
 	virtual float		GetScreenAspectRatio() = 0;
+	virtual float		GetScreenAspectRatio( int viewportWidth, int viewportHeight ) = 0;
 
 	// allow the game UI to login a user
 	virtual bool		REMOVED_SteamRefreshLogin( const char *password, bool isSecure ) = 0;
@@ -502,7 +532,7 @@ public:
 	virtual void			ChangeTeam( const char *pTeamName ) = 0;
 
 	// Causes the engine to read in the user's configuration on disk
-	virtual void			ReadConfiguration( const bool readDefault = false ) = 0; 
+	virtual void			ReadConfiguration( const int iController, const bool readDefault ) = 0; 
 
 	virtual void SetAchievementMgr( IAchievementMgr *pAchievementMgr ) = 0;
 	virtual IAchievementMgr *GetAchievementMgr() = 0;
@@ -517,6 +547,7 @@ public:
 	virtual void			StartXboxExitingProcess() = 0;
 	virtual bool			IsSaveInProgress() = 0;
 	virtual uint			OnStorageDeviceAttached( void ) = 0;
+	uint OnStorageDeviceAttached( int ) { return OnStorageDeviceAttached(); }
 	virtual void			OnStorageDeviceDetached( void ) = 0;
 
 	virtual void			ResetDemoInterpolation( void ) = 0;
@@ -548,18 +579,65 @@ public:
 	//  returns the string name of the key to which this string is bound. Returns NULL if no such binding exists
 	// Unlike Key_LookupBinding, leading '+' characters are not stripped from bindings.
 	virtual	const char		*Key_LookupBindingExact( const char *pBinding ) = 0;
+	virtual	const char		*Key_LookupBindingEx( const char *pBinding, int iUserId = -1, int iStartCount = 0, BindingLookupOption_t nFlags = BINDINGLOOKUP_ALL ) { return Key_LookupBinding( pBinding ); }
+	virtual	int				Key_CodeForBinding( const char *pBinding, int iUserId = -1, int iStartCount = 0, BindingLookupOption_t nFlags = BINDINGLOOKUP_ALL ) { return -1; }
+	virtual void UpdateDAndELights( void ) {}
 	
-	virtual void			AddPhonemeFile( const char *pszPhonemeFile ) = 0;
 	virtual float			GetPausedExpireTime( void ) = 0;
 
 	virtual bool			StartDemoRecording( const char *pszFilename, const char *pszFolder = NULL ) = 0;
 	virtual void			StopDemoRecording( void ) = 0;
 	virtual void			TakeScreenshot( const char *pszFilename, const char *pszFolder = NULL ) = 0;
+	// For non-split screen games this will always be zero
+	virtual int				GetActiveSplitScreenPlayerSlot() = 0;
+	virtual int				SetActiveSplitScreenPlayerSlot( int slot ) = 0;
+
+	// This is the current # of players on the local host
+	virtual bool			SetLocalPlayerIsResolvable( char const *pchContext, int nLine, bool bResolvable ) = 0;
+	virtual bool			IsLocalPlayerResolvable() = 0;
+	virtual void			ConfigureSystemLevel( int nCPULevel, int nGPULevel ) {}
+	virtual void			EnablePaintmapRender() {}
+
+	virtual int				GetSplitScreenPlayer( int nSlot ) = 0;
+	virtual bool			IsSplitScreenActive() = 0;
+	virtual bool			IsValidSplitScreenSlot( int nSlot ) = 0;
+	virtual int				FirstValidSplitScreenSlot() = 0; // -1 == invalid
+	virtual int				NextValidSplitScreenSlot( int nPreviousSlot ) = 0; // -1 == invalid
+
+	// Finds or creates a shared memory space; the returned pointer will automatically be AddRef()ed.
+	virtual ISPSharedMemory *GetSinglePlayerSharedMemorySpace( const char *szName, int ent_num = MAX_EDICTS ) = 0;
+
+	virtual bool HasPaintmap() = 0;
+	virtual void RemoveAllPaint() {}
+	virtual void PaintAllSurfaces( BYTE color ) {}
+	virtual void RemovePaint( const model_t *pModel ) {}
 };
+
+FORWARD_DECLARE_HANDLE( InputContextHandle_t );
+enum EngineInputContextId_t
+{
+	ENGINE_INPUT_CONTEXT_GAME = 0,
+	ENGINE_INPUT_CONTEXT_UI,
+	ENGINE_INPUT_CONTEXT_COUNT
+};
+typedef void (*pfnDemoCustomDataCallback)( uint8 *pData, size_t iSize );
 
 abstract_class IVEngineClient : public IVEngineClient013
 {
 public:
+	bool IsAutoSaveDangerousInProgress() { return false; }
+	bool IsAutoSaveInProgress() { return false; }
+	void RecordDemoCustomData( pfnDemoCustomDataCallback pCallback, const void *pData, size_t iDataLength ) {}
+	int GetMixLayerIndex( const char *szmixlayername ) { return -1; }
+	int GetMixGroupIndex( const char *pMixGroupName ) { return -1; }
+	void SetMixLayerTriggerFactor( int nMixLayerIndex, int nMixGroupIndex, float flFactor ) {}
+	void SetMixLayerTriggerFactor( const char *pMixLayerIndex, const char *pMixGroupIndex, float flFactor ) {}
+	float GetServerSimulationFrameTime() const { return 0.0f; }
+	void SolidMoved( class IClientEntity *pSolidEnt, class ICollideable *pSolidCollide, const Vector* pPrevAbsOrigin, bool accurateBboxTriggerChecks ) {}
+	void TriggerMoved( class IClientEntity *pTriggerEnt, bool accurateBboxTriggerChecks ) {}
+	InputContextHandle_t GetInputContext( EngineInputContextId_t id ) { return (InputContextHandle_t)0; }
+	bool SOSSetOpvarFloat( const char *pOpVarName, float flValue ) { return false; }
+	bool SOSGetOpvarFloat( const char *pOpVarName, float &flValue ) { return false; }
 	virtual uint GetProtocolVersion() = 0;
 	virtual bool IsWindowedMode() = 0;
 
@@ -571,10 +649,27 @@ public:
 
 	// Is App Active 
 	virtual bool IsActiveApp() = 0;
+	virtual bool IsClientLocalToActiveServer() = 0;
+	virtual int			GetFrustumList( Frustum_t **pList, int listMax ) = 0;
+	virtual float GetTimescale( void ) const = 0;
+	virtual void SetLeafFlag( int nLeafIndex, int nFlagBits ) = 0;
+	virtual void RecalculateBSPLeafFlags( void ) = 0;
+	virtual void SetTimescale( float flTimescale ) = 0;
+	virtual void TickProgressBar() = 0;
+	virtual int GetLastAcknowledgedCommand( void ) = 0;
+	virtual int GetServerTick( void ) = 0;
+	virtual void SetConnectionPassword( char const *pchCurrentPW ) = 0;
+	virtual void HideLoadingPlaque() = 0;
+	virtual bool IsInCommentaryMode( void ) = 0;
 
 	virtual void DisconnectInternal() = 0;
 
 	virtual int GetInstancesRunningCount( ) = 0;
+
+	virtual bool SpherePaintSurface( const model_t *model, const Vector &position, BYTE color, float radius, float coat ) = 0;
+	virtual void SphereTracePaintSurface( const model_t *model, const Vector &position, const Vector &normal, float radius, CUtlVector<BYTE> &colors ) = 0;
+	virtual void ComputeLeavesConnected( const Vector &vecOrigin, int nCount, const int *pLeafIndices, bool *pIsConnected );
+	virtual void GetStartupImage( char *pOutBuff, int nOutBuffSize ) = 0;
 };
 
 
@@ -585,18 +680,14 @@ abstract_class IBaseClientDLL
 {
 public:
 	// Called once when the client DLL is loaded
-	virtual int				Init( CreateInterfaceFn appSystemFactory, 
-									CreateInterfaceFn physicsFactory,
-									CGlobalVarsBase *pGlobals ) = 0;
+	virtual int				Connect( CreateInterfaceFn appSystemFactory, CGlobalVarsBase *pGlobals ) = 0;
+	virtual void			Disconnect( void ) = 0;
+	virtual int				Init( CreateInterfaceFn appSystemFactory, CGlobalVarsBase *pGlobals ) = 0;
 
 	virtual void			PostInit() = 0;
 
 	// Called once when the client DLL is being unloaded
 	virtual void			Shutdown( void ) = 0;
-	
-	// Called once the client is initialized to setup client-side replay interface pointers
-	virtual bool			ReplayInit( CreateInterfaceFn replayFactory ) = 0;
-	virtual bool			ReplayPostInit() = 0;
 
 	// Called at the start of each level change
 	virtual void			LevelInitPreEntity( char const* pMapName ) = 0;
@@ -632,8 +723,6 @@ public:
 	virtual void			IN_ClearStates (void) = 0;
 	// If key is found by name, returns whether it's being held down in isdown, otherwise function returns false
 	virtual bool			IN_IsKeyDown( const char *name, bool& isdown ) = 0;
-	// Notify the client that the mouse was wheeled while in game - called prior to executing any bound commands.
-	virtual void			IN_OnMouseWheeled( int nDelta ) = 0;
 	// Raw keyboard signal, if the client .dll returns 1, the engine processes the key as usual, otherwise,
 	//  if the client .dll returns 0, the key is swallowed.
 	virtual int				IN_KeyEvent( int eventcode, ButtonCode_t keynum, const char *pszCurrentBinding ) = 0;
@@ -652,10 +741,9 @@ public:
 
 	// Encode the delta (changes) between the CUserCmd in slot from vs the one in slot to.  The game code will have
 	//  matching logic to read the delta.
-	virtual bool			WriteUsercmdDeltaToBuffer( bf_write *buf, int from, int to, bool isnewcommand ) = 0;
-	// Demos need to be able to encode/decode CUserCmds to memory buffers, so these functions wrap that
-	virtual void			EncodeUserCmdToBuffer( bf_write& buf, int slot ) = 0;
-	virtual void			DecodeUserCmdFromBuffer( bf_read& buf, int slot ) = 0;
+	virtual bool			WriteUsercmdDeltaToBuffer( int nSlot, bf_write *buf, int from, int to, bool isnewcommand ) = 0;	
+	virtual void			EncodeUserCmdToBuffer( int nSlot, bf_write& buf, int slot ) = 0;
+	virtual void			DecodeUserCmdFromBuffer( int nSlot, bf_read& buf, int slot ) = 0;
 
 	// Set up and render one or more views (e.g., rear view window, etc.).  This called into RenderView below
 	virtual void			View_Render( vrect_t *rect ) = 0;
@@ -682,7 +770,7 @@ public:
 	// entindex is -1 to represent the local client talking (before the data comes back from the server). 
 	// entindex is -2 to represent the local client's voice being acked by the server.
 	// entindex is GetPlayer() when the server acknowledges that the local client is talking.
-	virtual void			VoiceStatus( int entindex, qboolean bTalking ) = 0;
+	virtual void			VoiceStatus( int entindex, int iSsSlot, qboolean bTalking ) = 0;
 
 	// Networked string table definitions have arrived, allow client .dll to 
 	//  hook string changes with a callback function ( see INetworkStringTableClient.h )
@@ -742,11 +830,6 @@ public:
 	// Gets the current view
 	virtual bool			GetPlayerView( CViewSetup &playerView ) = 0;
 
-	// Matchmaking
-	virtual void			SetupGameProperties( CUtlVector< XUSER_CONTEXT > &contexts, CUtlVector< XUSER_PROPERTY > &properties ) = 0;
-	virtual uint			GetPresenceID( const char *pIDName ) = 0;
-	virtual const char		*GetPropertyIdString( const uint id ) = 0;
-	virtual void			GetPropertyDisplayString( uint id, uint value, char *pOutput, int nBytes ) = 0;
 
 #ifdef WIN32
 	virtual void			StartStatsReporting( HANDLE handle, bool bArbitrated ) = 0;
@@ -756,41 +839,26 @@ public:
 
 	virtual void			IN_SetSampleTime( float frametime ) = 0;
 
-
-	// For sv_pure mode. The filesystem figures out which files the client needs to reload to be "pure" ala the server's preferences.
-	virtual void			ReloadFilesInList( IFileList *pFilesToReload ) = 0;
-#ifdef POSIX
-	// AR: Same as above win32 defn but down here at the end of the vtable for back compat
-	virtual void			StartStatsReporting( HANDLE handle, bool bArbitrated ) = 0;
-#endif
-
-	// Let the client handle UI toggle - if this function returns false, the UI will toggle, otherwise it will not.
-	virtual bool			HandleUiToggle() = 0;
-
-	// Allow the console to be shown?
-	virtual bool			ShouldAllowConsole() = 0;
-
-	// Get renamed recv tables
-	virtual CRenamedRecvTableInfo	*GetRenamedRecvTableInfos() = 0;
-
-	// Get the mouthinfo for the sound being played inside UI panels
-	virtual CMouthInfo		*GetClientUIMouthInfo() = 0;
-
-	// Notify the client that a file has been received from the game server
-	virtual void			FileReceived( const char * fileName, unsigned int transferID ) = 0;
-	
-	virtual const char* TranslateEffectForVisionFilter( const char *pchEffectType, const char *pchEffectName ) = 0;
-
-	// Give the client a chance to modify sound settings however they want before the sound plays. This is used for
-	// things like adjusting pitch of voice lines in Pyroland in TF2.
-	virtual void			ClientAdjustStartSoundParams( struct StartSoundParams_t& params ) = 0;
-
-	// Returns true if the disconnect command has been handled by the client
-	virtual bool DisconnectAttempt( void ) = 0;
-
-	virtual bool IsConnectedUserInfoChangeAllowed( IConVar *pCvar ) = 0;
-
 	virtual void IN_TouchEvent( int type, int fingerId, int x, int y ) = 0;
+
+	virtual void			OnActiveSplitscreenPlayerChanged( int nNewSlot ) = 0;
+	// We are entering into/leaving split screen mode (or # of players is changing)
+	virtual void			OnSplitScreenStateChanged() = 0;
+
+	// For non-split screen games this will always be zero
+	virtual int				GetActiveSplitScreenPlayerSlot() = 0;
+	virtual int				SetActiveSplitScreenPlayerSlot( int slot ) = 0;
+
+	virtual int				GetSplitScreenPlayer( int nSlot ) = 0;
+	virtual bool			IsSplitScreenActive() = 0;
+	virtual bool			IsValidSplitScreenSlot( int nSlot ) = 0;
+	virtual int				FirstValidSplitScreenSlot() = 0; // -1 == invalid
+	virtual int				NextValidSplitScreenSlot( int nPreviousSlot ) = 0; // -1 == invalid
+
+	virtual vgui::VPANEL	GetFullscreenClientDLLVPanel( void ) = 0;
+
+	virtual IMaterialProxy *InstantiateMaterialProxy( const char *proxyName ) = 0;
+	virtual bool			GetSoundSpatialization( SpatializationInfo_t& info ) = 0;
 };
 
 #define CLIENT_DLL_INTERFACE_VERSION		"VClient017"

@@ -72,7 +72,7 @@ bool g_LostVideoMemory = false;
 
 IMaterial*	g_materialEmpty;	// purple checkerboard for missing textures
 
-void ReleaseMaterialSystemObjects();
+void ReleaseMaterialSystemObjects( int nChangeFlags );
 void RestoreMaterialSystemObjects( int nChangeFlags );
 
 extern ConVar mat_colorcorrection;
@@ -183,7 +183,7 @@ void mat_hdr_level_Callback( IConVar *var, const char *pOldString, float flOldVa
 		 )
 	{
 		NukeModeSwitchSaveGames();
-		Cbuf_AddText( "save modeswitchsave;wait;load modeswitchsave\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "save modeswitchsave;wait;load modeswitchsave\n" );
 	}
 #endif
 }
@@ -524,7 +524,7 @@ static void ReadMaterialSystemConfigFromRegistry( MaterialSystem_Config_t &confi
 		if ( conVar.IsValid() )
 		{
 			conVar.SetValue( nValue );
-			config.m_nVRModeAdapter = ReadVideoConfigInt( "VRModeAdapter", -1 );
+			// config.m_nVRModeAdapter = ReadVideoConfigInt( "VRModeAdapter", -1 );
 		}
 	}
 
@@ -555,7 +555,7 @@ static void WriteMaterialSystemConfigToRegistry( const MaterialSystem_Config_t &
 	WriteVideoConfigInt( "ScreenMSAAQuality", config.m_nAAQuality );
 	WriteVideoConfigInt( "MotionBlur", config.m_bMotionBlur ? 1 : 0 );
 	WriteVideoConfigInt( "ShadowDepthTexture", config.m_bShadowDepthTexture ? 1 : 0 );
-	WriteVideoConfigInt( "VRModeAdapter", config.m_nVRModeAdapter );
+	// WriteVideoConfigInt( "VRModeAdapter", -1 );
 
 	// Registry only stores ints, so divide/multiply by 100 when reading/writing.
 	WriteVideoConfigString( "ScreenMonitorGamma", mat_monitorgamma.GetString() );
@@ -721,7 +721,7 @@ void OverrideMaterialSystemConfig( MaterialSystem_Config_t &config )
 
 	// if VRModeAdapter is set, don't let things come up full screen
 	// They will be on the HMD display and that's BAD.
-	if( config.m_nVRModeAdapter != -1 )
+	if( false )
 	{
 		WriteVideoConfigInt( "ScreenWindowed", 1 );
 		config.SetFlag( MATSYS_VIDCFG_FLAGS_WINDOWED, true );
@@ -774,7 +774,7 @@ void InitMaterialSystemConfig( bool bInEditMode )
 	if ( autoConfigVersion != AUTOCONFIG_VERSION )
 	{
 		uint max_dxlevel, recommended_dxlevel;
-		materials->GetDXLevelDefaults( max_dxlevel, recommended_dxlevel );
+		max_dxlevel = recommended_dxlevel = 95;
 		uint currentDXLevel = ReadVideoConfigInt( "DXLevel_V1", -1 );
 		if ((max_dxlevel != recommended_dxlevel) && (currentDXLevel != recommended_dxlevel))
 		{
@@ -872,14 +872,14 @@ void GetMaterialSystemConfigForBenchmarkUpload(KeyValues *dataToUpload)
 	dataToUpload->SetInt( "ShadowDepthTexture", g_pMaterialSystemConfig->ShadowDepthTexture() );
 	dataToUpload->SetInt( "MotionBlur", g_pMaterialSystemConfig->MotionBlur() );
 	dataToUpload->SetInt( "Windowed", (g_pMaterialSystemConfig->m_Flags & MATSYS_VIDCFG_FLAGS_WINDOWED) ? 1 : 0 );
-	dataToUpload->SetInt( "Trilinear", (g_pMaterialSystemConfig->m_Flags & MATSYS_VIDCFG_FLAGS_FORCE_TRILINEAR) ? 1 : 0 );
-	dataToUpload->SetInt( "ForceHWSync", (g_pMaterialSystemConfig->m_Flags & MATSYS_VIDCFG_FLAGS_FORCE_HWSYNC) ? 1 : 0 );
+	dataToUpload->SetInt( "Trilinear", 0 ? 1 : 0 );
+	dataToUpload->SetInt( "ForceHWSync", 0 ? 1 : 0 );
 	dataToUpload->SetInt( "NoWaitForVSync", (g_pMaterialSystemConfig->m_Flags & MATSYS_VIDCFG_FLAGS_NO_WAIT_FOR_VSYNC) ? 1 : 0 );
 	dataToUpload->SetInt( "DisableSpecular", (g_pMaterialSystemConfig->m_Flags & MATSYS_VIDCFG_FLAGS_DISABLE_SPECULAR) ? 1 : 0 );
 	dataToUpload->SetInt( "DisableBumpmapping", (g_pMaterialSystemConfig->m_Flags & MATSYS_VIDCFG_FLAGS_DISABLE_BUMPMAP) ? 1 : 0 );
 	dataToUpload->SetInt( "EnableParallaxMapping", (g_pMaterialSystemConfig->m_Flags & MATSYS_VIDCFG_FLAGS_ENABLE_PARALLAX_MAPPING) ? 1 : 0 );
 	dataToUpload->SetInt( "ZPrefill", (g_pMaterialSystemConfig->m_Flags & MATSYS_VIDCFG_FLAGS_USE_Z_PREFILL) ? 1 : 0 );
-	dataToUpload->SetInt( "ReduceFillRate", (g_pMaterialSystemConfig->m_Flags & MATSYS_VIDCFG_FLAGS_REDUCE_FILLRATE) ? 1 : 0 );
+	dataToUpload->SetInt( "ReduceFillRate", 0 ? 1 : 0 );
 	dataToUpload->SetInt( "RenderToTextureShadows", r_shadowrendertotexture.GetInt() ? 1 : 0 );
 	dataToUpload->SetInt( "FlashlightDepthTexture", r_flashlightdepthtexture.GetInt() ? 1 : 0 );
 #ifndef _X360
@@ -904,12 +904,12 @@ void PrintMaterialSystemConfig( const MaterialSystem_Config_t &config )
 	Warning( "dxSupportLevel: %d\n", config.dxSupportLevel );
 	Warning( "monitorGamma: %f\n", config.m_fMonitorGamma );
 	Warning( "MATSYS_VIDCFG_FLAGS_WINDOWED: %s\n", ( config.m_Flags & MATSYS_VIDCFG_FLAGS_WINDOWED ) ? "true" : "false" );
-	Warning( "MATSYS_VIDCFG_FLAGS_FORCE_TRILINEAR: %s\n", ( config.m_Flags & MATSYS_VIDCFG_FLAGS_FORCE_TRILINEAR ) ? "true" : "false" );
-	Warning( "MATSYS_VIDCFG_FLAGS_FORCE_HWSYNC: %s\n", ( config.m_Flags & MATSYS_VIDCFG_FLAGS_FORCE_HWSYNC ) ? "true" : "false" );
+	Warning( "MATSYS_VIDCFG_FLAGS_FORCE_TRILINEAR: %s\n", 0 ? "true" : "false" );
+	Warning( "MATSYS_VIDCFG_FLAGS_FORCE_HWSYNC: %s\n", 0 ? "true" : "false" );
 	Warning( "MATSYS_VIDCFG_FLAGS_DISABLE_SPECULAR: %s\n", ( config.m_Flags & MATSYS_VIDCFG_FLAGS_DISABLE_SPECULAR ) ? "true" : "false" );
 	Warning( "MATSYS_VIDCFG_FLAGS_ENABLE_PARALLAX_MAPPING: %s\n", ( config.m_Flags & MATSYS_VIDCFG_FLAGS_ENABLE_PARALLAX_MAPPING ) ? "true" : "false" );
 	Warning( "MATSYS_VIDCFG_FLAGS_USE_Z_PREFILL: %s\n", ( config.m_Flags & MATSYS_VIDCFG_FLAGS_USE_Z_PREFILL ) ? "true" : "false" );
-	Warning( "MATSYS_VIDCFG_FLAGS_REDUCE_FILLRATE: %s\n", ( config.m_Flags & MATSYS_VIDCFG_FLAGS_REDUCE_FILLRATE ) ? "true" : "false" );
+	Warning( "MATSYS_VIDCFG_FLAGS_REDUCE_FILLRATE: %s\n", 0 ? "true" : "false" );
 	Warning( "r_shadowrendertotexture: %s\n", r_shadowrendertotexture.GetInt() ? "true" : "false" );
 	Warning( "motionblur: %s\n", config.m_bMotionBlur ? "true" : "false" );
 	Warning( "shadowdepthtexture: %s\n", config.m_bShadowDepthTexture ? "true" : "false" );
@@ -1132,7 +1132,7 @@ static ITexture *CreateFullFrameDepthTexture( void )
 	if ( IsX360() )
 	{
 		return materials->CreateNamedRenderTargetTextureEx2( "_rt_FullFrameDepth", 1, 1, 
-			RT_SIZE_FULL_FRAME_BUFFER, materials->GetShadowDepthTextureFormat(), MATERIAL_RT_DEPTH_NONE,
+			RT_SIZE_FULL_FRAME_BUFFER, IMAGE_FORMAT_D24X8, MATERIAL_RT_DEPTH_NONE,
 			TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_POINTSAMPLE,
 			CREATERENDERTARGETFLAGS_NOEDRAM );
 
@@ -1182,11 +1182,11 @@ void InitWellKnownRenderTargets( void )
 	{
 		int nWidth, nHeight;
 		g_pSourceVR->GetRenderTargetFrameBufferDimensions( nWidth, nHeight );
-		g_pMaterialSystem->SetRenderTargetFrameBufferSizeOverrides( nWidth, nHeight );
+		// g_pMaterialSystem->SetRenderTargetFrameBufferSizeOverrides( nWidth, nHeight );
 	}
 	else
 	{
-		g_pMaterialSystem->SetRenderTargetFrameBufferSizeOverrides( 0, 0 );
+		// g_pMaterialSystem->SetRenderTargetFrameBufferSizeOverrides( 0, 0 );
 	}
 
 	// Create the render targets upon which mods may rely
@@ -1603,7 +1603,7 @@ void ShutdownMaterialSystem( void )
 //-----------------------------------------------------------------------------
 // Methods to restore, release material system objects
 //-----------------------------------------------------------------------------
-void ReleaseMaterialSystemObjects()
+void ReleaseMaterialSystemObjects( int nChangeFlags )
 {
 #ifndef SWDS
 	DispInfo_ReleaseMaterialSystemObjects( host_state.worldmodel );
@@ -1658,7 +1658,7 @@ void RestoreMaterialSystemObjects( int nChangeFlags )
 	}
 
 #ifndef DEDICATED
-	cl.ForceFullUpdate();
+	GetBaseLocalClient().ForceFullUpdate();
 #endif
 
 	Host_AllowQueuedMaterialSystem( bThreadingAllowed );
@@ -1777,14 +1777,15 @@ static inline bool CheckMSurfaceBaseTexture2( worldbrushdata_t *pBrushData, Surf
 //			overbright - overbright factor (for colors)
 //			&builder - mesh that holds the vertex buffer
 //-----------------------------------------------------------------------------
+static byte flatColor[4] = { 255, 255, 255, 255 };
+static byte flatColorNoAlpha[4] = { 255, 255, 255, 0 };
+
 #ifdef NEWMESH
-void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t surfID, float overbright, 
-							   CVertexBufferBuilder &builder )
+void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t surfID, CVertexBufferBuilder &builder )
 {
 	SurfaceCtx_t ctx;
 	SurfSetupSurfaceContext( ctx, surfID );
 
-	byte flatColor[4] = { 255, 255, 255, 255 };
 
 	Vector tVect;
 	bool negate = false;
@@ -1820,6 +1821,11 @@ void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t su
 			// this to compute the actual texture coordinates
 			builder.TexCoord2f( 2, ctx.m_BumpSTexCoordOffset, 0.0f );
 		}
+		else
+		{
+			// PORTAL 2 FIX - paint shader assumes it can use 3 lightmapped coordinates in all cases, so set the offset to something reasonable
+			builder.TexCoord2f( 2, 0.0f, 0.0f );
+		}
 
 		Vector& normal = pBrushData->vertnormals[ pBrushData->vertnormalindices[MSurf_FirstVertNormal( surfID ) + i] ];
 		builder.Normal3fv( normal.Base() );
@@ -1847,11 +1853,11 @@ void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t su
 				Warning( "Warning: WorldTwoTextureBlend found on a non-displacement surface (material: %s). This wastes perf for no benefit.\n", pMaterialName );
 			}
 
-			builder.Color4ub( 255, 255, 255, 0 );
+			builder.Color4ubv( flatColorNoAlpha );
 		}
 		else
 		{
-			builder.Color3ubv( flatColor );
+			builder.Color4ubv( flatColor );
 		}
 		
 		builder.AdvanceVertex();
@@ -1865,13 +1871,10 @@ void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t su
 //			overbright - overbright factor (for colors)
 //			&builder - mesh that holds the vertex buffer
 //-----------------------------------------------------------------------------
-void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t surfID, float overbright, 
-							   CMeshBuilder &builder )
+void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t surfID, CMeshBuilder &builder )
 {
 	SurfaceCtx_t ctx;
 	SurfSetupSurfaceContext( ctx, surfID );
-
-	byte flatColor[4] = { 255, 255, 255, 255 };
 
 	Vector tVect;
 	bool negate = false;
@@ -1914,6 +1917,11 @@ void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t su
 			}
 			builder.TexCoord2f( 2, ctx.m_BumpSTexCoordOffset, 0.0f );
 		}
+		else
+		{
+			// PORTAL 2 FIX - paint shader assumes it can use 3 lightmapped coordinates in all cases, so set the offset to something reasonable
+			builder.TexCoord2f( 2, 0.0f, 0.0f );
+		}
 
 		Vector& normal = pBrushData->vertnormals[ pBrushData->vertnormalindices[MSurf_FirstVertNormal( surfID ) + i] ];
 		builder.Normal3fv( normal.Base() );
@@ -1941,11 +1949,11 @@ void BuildMSurfaceVertexArrays( worldbrushdata_t *pBrushData, SurfaceHandle_t su
 				Warning( "Warning: WorldTwoTextureBlend found on a non-displacement surface (material: %s). This wastes perf for no benefit.\n", pMaterialName );
 			}
 
-			builder.Color4ub( 255, 255, 255, 0 );
+			builder.Color4ubv( flatColorNoAlpha );
 		}
 		else
 		{
-			builder.Color3ubv( flatColor );
+			builder.Color4ubv( flatColor );
 		}
 		
 		builder.AdvanceVertex();
@@ -2162,7 +2170,7 @@ void WorldStaticMeshCreate( void )
 				const surfacesortgroup_t &group = matSortArray.GetGroupForSortID(0,j);
 				MSL_FOREACH_SURFACE_IN_GROUP_BEGIN(matSortArray, group, surfID);
 					MSurf_VertBufferIndex( surfID ) = vertBufferIndex;
-					BuildMSurfaceVertexArrays( host_state.worldbrush, surfID, OVERBRIGHT, vertexBufferBuilder );
+					BuildMSurfaceVertexArrays( host_state.worldbrush, surfID, vertexBufferBuilder );
 		
 					vertBufferIndex += MSurf_VertCount( surfID );
 
@@ -2195,7 +2203,7 @@ void WorldStaticMeshCreate( void )
 				MSL_FOREACH_SURFACE_IN_GROUP_BEGIN(matSortArray, group, surfID);
 
 					MSurf_VertBufferIndex( surfID ) = vertBufferIndex;
-					BuildMSurfaceVertexArrays( host_state.worldbrush, surfID, OVERBRIGHT, meshBuilder );
+					BuildMSurfaceVertexArrays( host_state.worldbrush, surfID, meshBuilder );
 					vertBufferIndex += MSurf_VertCount( surfID );
 
 				MSL_FOREACH_SURFACE_IN_GROUP_END();

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -10,13 +10,19 @@
 #include "utlvector.h"
 #include "igamesystem.h"
 #include "collisionutils.h"
-#include "UtlSortVector.h"
+#include "utlsortvector.h"
 #include "tier0/vprof.h"
 #include "mapentities.h"
 #include "client.h"
 #include "ai_initutils.h"
 #include "globalstate.h"
 #include "datacache/imdlcache.h"
+#include "tier1/utlhash.h"
+
+#ifdef PORTAL2
+#include "team.h"
+#include "portal_mp_gamerules.h"
+#endif // PORTAL2
 
 #ifdef HL2_DLL
 #include "npc_playercompanion.h"
@@ -25,7 +31,6 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-CBaseEntity *FindPickerEntity( CBasePlayer *pPlayer );
 void SceneManager_ClientActive( CBasePlayer *player );
 
 static CUtlVector<IServerNetworkable*> g_DeleteList;
@@ -75,6 +80,14 @@ public:
 
 	// IEntityListener
 	virtual void OnEntityCreated( CBaseEntity *pEntity ) {}
+	virtual void OnEntitySpawned( CBaseEntity *pEntity )
+	{
+		if ( ShouldAddEntity( pEntity ) )
+		{
+			RemoveEntity( pEntity );
+			AddEntity( pEntity );
+		}
+	}
 	virtual void OnEntityDeleted( CBaseEntity *pEntity )
 	{
 		if ( !(pEntity->GetFlags() & FL_AIMTARGET) )
@@ -95,12 +108,17 @@ public:
 			m_targetList.FastRemove( index );
 		}
 	}
+
 	int ListCount() { return m_targetList.Count(); }
 	int ListCopy( CBaseEntity *pList[], int listMax )
 	{
 		int count = MIN(listMax, ListCount() );
 		memcpy( pList, m_targetList.Base(), sizeof(CBaseEntity *) * count );
 		return count;
+	}
+	CBaseEntity *ListElement( int iIndex )
+	{
+		return m_targetList[iIndex];
 	}
 
 private:
@@ -116,6 +134,10 @@ int AimTarget_ListCount()
 int AimTarget_ListCopy( CBaseEntity *pList[], int listMax )
 {
 	return g_AimManager.ListCopy( pList, listMax );
+}
+CBaseEntity *AimTarget_ListElement( int iIndex )
+{
+	return g_AimManager.ListElement( iIndex );
 }
 void AimTarget_ForceRepopulateList()
 {
@@ -161,7 +183,6 @@ public:
 
 	void OnEntityCreated( CBaseEntity *pEntity )
 	{
-		Assert( m_entinfoIndex[pEntity->GetRefEHandle().GetEntryIndex()] == 0xFFFF );
 	}
 	void OnEntityDeleted( CBaseEntity *pEntity )
 	{
@@ -202,6 +223,8 @@ public:
 				Assert(m_simThinkList[i].nextThinkTick>=0);
 				int entinfoIndex = m_simThinkList[i].entEntry;
 				const CEntInfo *pInfo = gEntList.GetEntInfoPtrByIndex( entinfoIndex );
+				if ( !pInfo->m_pEntity )
+					continue;
 				pList[out] = (CBaseEntity *)pInfo->m_pEntity;
 				Assert(m_simThinkList[i].nextThinkTick==0 || pList[out]->GetFirstThinkTick()==m_simThinkList[i].nextThinkTick);
 				Assert( gEntList.IsEntityPtr( pList[out] ) );
@@ -244,6 +267,7 @@ public:
 			}
 			else
 			{
+				Assert( m_simThinkList[m_entinfoIndex[index]].entEntry == index );
 				// updating existing entry - if no sim, reset think time
 				if ( pEntity->IsEFlagSet(EFL_NO_GAME_PHYSICS_SIMULATION) )
 				{
@@ -280,6 +304,39 @@ void SimThink_EntityChanged( CBaseEntity *pEntity )
 	g_SimThinkManager.EntityChanged( pEntity );
 }
 
+// This manages a list of entities queued up to receive PostClientMessages callbacks
+class CPostClientMessageManager
+{
+public:
+	void LevelShutdownPostEntity()
+	{
+		m_list.Purge();
+	}
+	void AddEntity( CBaseEntity *pEntity )
+	{
+		MEM_ALLOC_CREDIT();
+		m_list.AddToTail( (unsigned short)pEntity->GetRefEHandle().GetEntryIndex() );
+	}
+	void PostClientMessagesSent()
+	{
+		for ( int i = m_list.Count()-1; i >= 0; --i )
+		{
+			CBaseEntity *pEntity = (CBaseEntity *)gEntList.GetEntInfoPtrByIndex( m_list[i] )->m_pEntity;
+
+			if ( pEntity )
+			{
+				pEntity->PostClientMessagesSent();
+			}
+		}
+		m_list.RemoveAll();
+	}
+private:
+	// UNDONE: Need to use ehandles instead?
+	CUtlVector<unsigned short>	m_list;
+};
+
+static CPostClientMessageManager g_PostClientManager;
+
 static CBaseEntityClassList *s_pClassLists = NULL;
 CBaseEntityClassList::CBaseEntityClassList()
 {
@@ -290,6 +347,40 @@ CBaseEntityClassList::~CBaseEntityClassList()
 {
 }
 
+//-----------------------------------------------------------------------------
+// Entity hash tables
+//-----------------------------------------------------------------------------
+
+struct EntsByStringList_t
+{
+	string_t iszStr;
+	CBaseEntity *pHead;
+};
+
+class CEntsByStringHashFuncs
+{
+public:
+	CEntsByStringHashFuncs( int ) {}
+
+	bool operator()( const EntsByStringList_t &lhs, const EntsByStringList_t &rhs ) const
+	{
+		return lhs.iszStr == rhs.iszStr;
+	}
+
+	unsigned int operator()( const EntsByStringList_t &item ) const
+	{
+		COMPILE_TIME_ASSERT( sizeof(char *) == sizeof(intp) );
+		return HashInt( (int)(intp)item.iszStr.ToCStr() );
+	}
+};
+
+typedef CUtlHash<EntsByStringList_t	, CEntsByStringHashFuncs, CEntsByStringHashFuncs > CEntsByStringTable;
+
+//-------------------------------------
+
+CEntsByStringTable g_EntsByClassname( 512 );
+
+//-----------------------------------------------------------------------------
 CGlobalEntityList::CGlobalEntityList()
 {
 	m_iHighestEnt = m_iNumEnts = m_iNumEdicts = 0;
@@ -300,6 +391,20 @@ CGlobalEntityList::CGlobalEntityList()
 // removes the entity from the global list
 // only called from with the CBaseEntity destructor
 static bool g_fInCleanupDelete;
+
+void CGlobalEntityList::UpdateName( IHandleEntity *pHandleEnt, CBaseHandle hEnt )
+{
+	CEntInfo *pEntInfo = const_cast<CEntInfo *>( GetEntInfoPtr( hEnt ) );
+	IServerUnknown *pUnk = static_cast<IServerUnknown*>(LookupEntity( hEnt ));
+	CBaseEntity *pEnt = pUnk->GetBaseEntity();
+	pEntInfo->m_iClassName = MAKE_STRING( pEnt->GetClassname() );
+	pEntInfo->m_iName = pEnt->GetEntityName();
+}
+
+void CGlobalEntityList::UpdateName( IHandleEntity *pEnt )
+{
+	UpdateName( pEnt, pEnt->GetRefEHandle() );
+}
 
 
 // mark an entity as deleted
@@ -376,6 +481,16 @@ void CGlobalEntityList::Clear( void )
 	CleanupDeleteList();
 	// free the memory
 	g_DeleteList.Purge();
+
+#ifdef _DEBUG
+	for ( UtlHashHandle_t handle = g_EntsByClassname.GetFirstHandle(); g_EntsByClassname.IsValidHandle(handle);	handle = g_EntsByClassname.GetNextHandle(handle) )
+	{
+		EntsByStringList_t &element = g_EntsByClassname[handle];
+		Assert( element.pHead == NULL );
+	}
+#endif
+
+	g_EntsByClassname.RemoveAll();
 
 	CBaseEntity::m_nDebugPlayer = -1;
 	CBaseEntity::m_bInDebugSelect = false; 
@@ -455,6 +570,15 @@ void CGlobalEntityList::ReportEntityFlagsChanged( CBaseEntity *pEntity, unsigned
 	}
 }
 
+void CGlobalEntityList::AddPostClientMessageEntity( CBaseEntity *pEntity )
+{
+	g_PostClientManager.AddEntity( pEntity );
+}
+void CGlobalEntityList::PostClientMessagesSent()
+{
+	g_PostClientManager.PostClientMessagesSent();
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Used to confirm a pointer is a pointer to an entity, useful for
 //			asserts.
@@ -492,8 +616,25 @@ CBaseEntity *CGlobalEntityList::FindEntityByClassname( CBaseEntity *pStartEntity
 			continue;
 		}
 
-		if ( pEntity->ClassMatches(szName) )
+		if ( EntityNamesMatch( szName, pInfo->m_iClassName ) )
 			return pEntity;
+	}
+
+	return NULL;
+}
+
+CBaseEntity *CGlobalEntityList::FindEntityByClassnameFast( CBaseEntity *pStartEntity, string_t iszClassname )
+{
+	if ( pStartEntity )
+	{
+		return pStartEntity->m_pNextByClass;
+	}
+
+	EntsByStringList_t key = { iszClassname };
+	UtlHashHandle_t hEntry = g_EntsByClassname.Find( key );
+	if ( hEntry != g_EntsByClassname.InvalidHandle() )
+	{
+		return g_EntsByClassname[hEntry].pHead;
 	}
 
 	return NULL;
@@ -551,12 +692,44 @@ CBaseEntity *CGlobalEntityList::FindEntityProcedural( const char *szName, CBaseE
 		}
 		else if ( FStrEq( pName, "picker" ) )
 		{
-			return FindPickerEntity( UTIL_PlayerByIndex(1) );
+			return UTIL_PlayerByIndex(1) ? UTIL_PlayerByIndex(1)->FindPickerEntity() : NULL;
 		}
 		else if ( FStrEq( pName, "self" ) )
 		{
 			return pSearchingEntity;
 		}
+#ifdef PORTAL2
+		else if ( FStrEq( pName, "player_orange" ) )
+		{
+			CTeam *pTeam = GetGlobalTeam( TEAM_RED );
+			Assert( pTeam );
+			if ( pTeam == NULL )
+				return NULL;
+
+			for ( int i = 0; i < pTeam->GetNumPlayers(); i++ )
+			{
+				if ( pTeam->GetPlayer( i ) != NULL )
+				{
+					return (CBaseEntity *) pTeam->GetPlayer( i );
+				}
+			}
+		}
+		else if ( FStrEq( pName, "player_blue" ) )
+		{
+			CTeam *pTeam = GetGlobalTeam( TEAM_BLUE );
+			Assert( pTeam );
+			if ( pTeam == NULL )
+				return NULL;
+
+			for ( int i = 0; i < pTeam->GetNumPlayers(); i++ )
+			{
+				if ( pTeam->GetPlayer( i ) != NULL )
+				{
+					return (CBaseEntity *) pTeam->GetPlayer( i );
+				}
+			}
+		}
+#endif // PORTAL2
 		else 
 		{
 			Warning( "Invalid entity search name %s\n", szName );
@@ -602,14 +775,42 @@ CBaseEntity *CGlobalEntityList::FindEntityByName( CBaseEntity *pStartEntity, con
 			continue;
 		}
 
-		if ( !ent->m_iName )
+		if ( pInfo->m_iName == NULL_STRING )
 			continue;
 
-		if ( ent->NameMatches( szName ) )
+		if ( EntityNamesMatch( szName, pInfo->m_iName ) )
 		{
 			if ( pFilter && !pFilter->ShouldFindEntity(ent) )
 				continue;
 
+			return ent;
+		}
+	}
+
+	return NULL;
+}
+
+CBaseEntity *CGlobalEntityList::FindEntityByNameFast( CBaseEntity *pStartEntity, string_t iszName )
+{
+	if ( iszName == NULL_STRING || STRING(iszName)[0] == 0 )
+		return NULL;
+
+	const CEntInfo *pInfo = pStartEntity ? GetEntInfoPtr( pStartEntity->GetRefEHandle() )->m_pNext : FirstEntInfo();
+
+	for ( ;pInfo; pInfo = pInfo->m_pNext )
+	{
+		CBaseEntity *ent = (CBaseEntity *)pInfo->m_pEntity;
+		if ( !ent )
+		{
+			DevWarning( "NULL entity in global entity list!\n" );
+			continue;
+		}
+
+		if ( pInfo->m_iName == NULL_STRING )
+			continue;
+
+		if ( pInfo->m_iName == iszName )
+		{
 			return ent;
 		}
 	}
@@ -670,6 +871,48 @@ CBaseEntity	*CGlobalEntityList::FindEntityByTarget( CBaseEntity *pStartEntity, c
 
 		if ( FStrEq( STRING(ent->m_target), szName ) )
 			return ent;
+	}
+
+	return NULL;
+}
+
+
+//-----------------------------------------------------------------------------
+// Purpose: Iterates the entities with a given target.
+// Input  : pStartEntity - 
+//			szName - 
+//-----------------------------------------------------------------------------
+// FIXME: obsolete, remove
+CBaseEntity	*CGlobalEntityList::FindEntityByOutputTarget( CBaseEntity *pStartEntity, string_t iTarget )
+{
+	const CEntInfo *pInfo = pStartEntity ? GetEntInfoPtr( pStartEntity->GetRefEHandle() )->m_pNext : FirstEntInfo();
+
+	for ( ;pInfo; pInfo = pInfo->m_pNext )
+	{
+		CBaseEntity *ent = (CBaseEntity *)pInfo->m_pEntity;
+		if ( !ent )
+		{
+			DevWarning( "NULL entity in global entity list!\n" );
+			continue;
+		}
+
+		datamap_t *dmap = ent->GetDataDescMap();
+		while ( dmap )
+		{
+			int fields = dmap->dataNumFields;
+			for ( int i = 0; i < fields; i++ )
+			{
+				typedescription_t *dataDesc = &dmap->dataDesc[i];
+				if ( ( dataDesc->fieldType == FIELD_CUSTOM ) && ( dataDesc->flags & FTYPEDESC_OUTPUT ) )
+				{
+					CBaseEntityOutput *pOutput = (CBaseEntityOutput *)((intp)ent + (intp)dataDesc->fieldOffset);
+					if ( pOutput->GetActionForTarget( iTarget ) )
+						return ent;
+				}
+			}
+
+			dmap = dmap->baseMap;
+		}
 	}
 
 	return NULL;
@@ -834,6 +1077,78 @@ CBaseEntity *CGlobalEntityList::FindEntityByClassnameNearest( const char *szName
 }
 
 
+CBaseEntity *CGlobalEntityList::FindEntityByClassnameNearestFast( string_t iszName, const Vector &vecSrc, float flRadius )
+{
+	CBaseEntity *pEntity = NULL;
+
+	//
+	// Check for matching class names within the search radius.
+	//
+	float flMaxDist2 = flRadius * flRadius;
+	if (flMaxDist2 == 0)
+	{
+		flMaxDist2 = MAX_TRACE_LENGTH * MAX_TRACE_LENGTH;
+	}
+
+	CBaseEntity *pSearch = NULL;
+	while ((pSearch = gEntList.FindEntityByClassnameFast( pSearch, iszName )) != NULL)
+	{
+		if ( !pSearch->edict() )
+			continue;
+
+		float flDist2 = (pSearch->GetAbsOrigin() - vecSrc).LengthSqr();
+
+		if (flMaxDist2 > flDist2)
+		{
+			pEntity = pSearch;
+			flMaxDist2 = flDist2;
+		}
+	}
+
+	return pEntity;
+}
+
+
+//-----------------------------------------------------------------------------
+// Purpose: Finds the nearest entity by class name withing given search radius.
+// Input  : szName - Entity name to search for. Treated as a target name first,
+//				then as an entity class name, ie "info_target".
+//			vecSrc - Center of search radius.
+//			flRadius - Search radius for classname search, 0 to search everywhere.
+// Output : Returns a pointer to the found entity, NULL if none.
+//-----------------------------------------------------------------------------
+CBaseEntity *CGlobalEntityList::FindEntityByClassnameNearest2D( const char *szName, const Vector &vecSrc, float flRadius )
+{
+	CBaseEntity *pEntity = NULL;
+
+	//
+	// Check for matching class names within the search radius.
+	//
+	float flMaxDist2 = flRadius * flRadius;
+	if (flMaxDist2 == 0)
+	{
+		flMaxDist2 = MAX_TRACE_LENGTH * MAX_TRACE_LENGTH;
+	}
+
+	CBaseEntity *pSearch = NULL;
+	while ((pSearch = gEntList.FindEntityByClassname( pSearch, szName )) != NULL)
+	{
+		if ( !pSearch->edict() )
+			continue;
+
+		float flDist2 = (pSearch->GetAbsOrigin().AsVector2D() - vecSrc.AsVector2D()).LengthSqr();
+
+		if (flMaxDist2 > flDist2)
+		{
+			pEntity = pSearch;
+			flMaxDist2 = flDist2;
+		}
+	}
+
+	return pEntity;
+}
+
+
 
 //-----------------------------------------------------------------------------
 // Purpose: Finds the first entity within radius distance by class name.
@@ -857,12 +1172,13 @@ CBaseEntity *CGlobalEntityList::FindEntityByClassnameWithin( CBaseEntity *pStart
 
 	while ((pEntity = gEntList.FindEntityByClassname( pEntity, szName )) != NULL)
 	{
-		if ( !pEntity->edict() )
+		if ( !pEntity->edict() && !pEntity->IsEFlagSet( EFL_SERVER_ONLY ) )
 			continue;
 
-		float flDist2 = (pEntity->GetAbsOrigin() - vecSrc).LengthSqr();
-
-		if (flMaxDist2 > flDist2)
+		// Instead of checking absorigin vs sphere, check if the obb intersects the sphere.
+		Vector vecRelativeCenter;
+		pEntity->CollisionProp()->WorldToCollisionSpace( vecSrc, &vecRelativeCenter );
+		if ( IsBoxIntersectingSphere( pEntity->CollisionProp()->OBBMins(),	pEntity->CollisionProp()->OBBMaxs(), vecRelativeCenter, flRadius ) )
 		{
 			return pEntity;
 		}
@@ -1133,6 +1449,25 @@ void CGlobalEntityList::NotifyCreateEntity( CBaseEntity *pEnt )
 	if ( !pEnt )
 		return;
 
+	// Make sure no one is trying to build an entity without game strings.
+	Assert( MAKE_STRING( pEnt->GetClassname() ) == FindPooledString( pEnt->GetClassname() ) && 
+		( pEnt->GetEntityName() == NULL_STRING || pEnt->GetEntityName() == FindPooledString( pEnt->GetEntityName().ToCStr() ) ) );
+
+	Assert( pEnt->m_pPrevByClass == NULL && pEnt->m_pNextByClass == NULL && pEnt->m_ListByClass == g_EntsByClassname.InvalidHandle() );
+
+	EntsByStringList_t dummyEntry = { MAKE_STRING( pEnt->GetClassname() ), 0 };
+	UtlHashHandle_t hEntry = g_EntsByClassname.Insert( dummyEntry );
+
+	EntsByStringList_t *pEntry = &g_EntsByClassname[hEntry];
+	pEnt->m_ListByClass = hEntry;
+	if ( pEntry->pHead )
+	{
+		pEntry->pHead->m_pPrevByClass = pEnt;
+		pEnt->m_pNextByClass = pEntry->pHead;
+		Assert( pEnt->m_pPrevByClass == NULL );
+	}
+	pEntry->pHead = pEnt;
+
 	//DevMsg(2,"Deleted %s\n", pBaseEnt->GetClassname() );
 	for ( int i = m_entityListeners.Count()-1; i >= 0; i-- )
 	{
@@ -1155,9 +1490,8 @@ void CGlobalEntityList::NotifySpawn( CBaseEntity *pEnt )
 // NOTE: This doesn't happen in OnRemoveEntity() specifically because 
 // listeners may want to reference the object as it's being deleted
 // OnRemoveEntity isn't called until the destructor and all data is invalid.
-void CGlobalEntityList::NotifyRemoveEntity( CBaseHandle hEnt )
+void CGlobalEntityList::NotifyRemoveEntity( CBaseEntity *pBaseEnt )
 {
-	CBaseEntity *pBaseEnt = GetBaseEntity( hEnt );
 	if ( !pBaseEnt )
 		return;
 
@@ -1165,6 +1499,31 @@ void CGlobalEntityList::NotifyRemoveEntity( CBaseHandle hEnt )
 	for ( int i = m_entityListeners.Count()-1; i >= 0; i-- )
 	{
 		m_entityListeners[i]->OnEntityDeleted( pBaseEnt );
+	}
+
+	if ( pBaseEnt->m_ListByClass != g_EntsByClassname.InvalidHandle() )
+	{
+		EntsByStringList_t *pEntry = &g_EntsByClassname[pBaseEnt->m_ListByClass];
+		if ( pEntry->pHead == pBaseEnt )
+		{
+			pEntry->pHead = pBaseEnt->m_pNextByClass;
+			// Don't remove empty list, on the assumption that the number of classes that are not referenced again is small
+			// Plus during map load we get a lot of precache others that hit this [8/8/2008 tom]
+		}
+
+		Assert( g_EntsByClassname[pBaseEnt->m_ListByClass].pHead != pBaseEnt );
+		if ( pBaseEnt->m_pNextByClass )
+		{
+			pBaseEnt->m_pNextByClass->m_pPrevByClass = pBaseEnt->m_pPrevByClass;
+		}
+
+		if ( pBaseEnt->m_pPrevByClass )
+		{
+			pBaseEnt->m_pPrevByClass->m_pNextByClass = pBaseEnt->m_pNextByClass;
+		}
+
+		pBaseEnt->m_pPrevByClass = pBaseEnt->m_pNextByClass = NULL;
+		pBaseEnt->m_ListByClass = g_EntsByClassname.InvalidHandle();
 	}
 }
 
@@ -1328,7 +1687,14 @@ public:
 	{
 		if ( pEntity->IsMarkedForDeletion() )
 			return;
+
+		Assert( !m_updateList.IsValidIndex( m_updateList.Find( pEntity ) ) );
 		m_updateList.AddToTail( pEntity );
+	}
+
+	void RemoveEntity( CBaseEntity *pEntity )
+	{
+		m_updateList.FindAndFastRemove( pEntity );
 	}
 
 private:
@@ -1340,6 +1706,11 @@ static CEntityTouchManager g_TouchManager;
 void EntityTouch_Add( CBaseEntity *pEntity )
 {
 	g_TouchManager.AddEntity( pEntity );
+}
+
+void EntityTouch_Remove( CBaseEntity *pEntity )
+{
+	g_TouchManager.RemoveEntity( pEntity );
 }
 
 
@@ -1413,6 +1784,7 @@ public:
 	{
 		g_TouchManager.LevelShutdownPostEntity();
 		g_AimManager.LevelShutdownPostEntity();
+		g_PostClientManager.LevelShutdownPostEntity();
 		g_SimThinkManager.LevelShutdownPostEntity();
 #ifdef HL2_DLL
 		OverrideMoveCache_LevelShutdownPostEntity();
@@ -1469,7 +1841,7 @@ public:
 			// Allocate a CBasePlayer for pev, and call spawn
 			if ( nPlayerIndex >= 0 )
 			{
-				edict_t *pEdict = engine->PEntityOfEntIndex( nPlayerIndex );
+				edict_t *pEdict = INDEXENT( nPlayerIndex );
 				ClientPutInServer( pEdict, "unnamed" );
 				ClientActive( pEdict, false );
 
@@ -1528,36 +1900,41 @@ public:
 		const char *pLastClass = "";
 		int count = 0;
 		int edicts = 0;
+		int totalEdicts = 0;
 		for ( int i = 0; i < m_sortedList.Count(); i++ )
 		{
 			CBaseEntity *pEntity = m_sortedList[i];
 			if ( !pEntity )
 				continue;
 
-			if ( pEntity->edict() )
-				edicts++;
-
 			const char *pClassname = pEntity->GetClassname();
 			if ( !FStrEq( pClassname, pLastClass ) )
 			{
 				if ( count )
 				{
-					Msg("Class: %s (%d)\n", pLastClass, count );
+					Assert( !edicts || ( edicts == count ) ); // All ents of a given type have edicts, or none do
+					Msg( "(%4d) %s Class: %s\n", count, ( edicts ? "[edict]" : "       " ), pLastClass );
 				}
 
 				pLastClass = pClassname;
-				count = 1;
+				count = 0;
+				edicts = 0;
 			}
-			else
-				count++;
+
+			count++;
+			if ( pEntity->edict() )
+			{
+				edicts++;
+				totalEdicts++;
+			}
 		}
 		if ( pLastClass[0] != 0 && count )
 		{
-			Msg("Class: %s (%d)\n", pLastClass, count );
+			Msg( "(%4d) %s Class: %s\n", count, ( edicts ? "[EDICT]" : "       " ), pLastClass );
 		}
 		if ( m_sortedList.Count() )
 		{
-			Msg("Total %d entities (%d empty, %d edicts)\n", m_sortedList.Count(), m_emptyCount, edicts );
+			Msg( "Total %d entities (%d empty, %d edicts)\n", m_sortedList.Count(), m_emptyCount, totalEdicts );
 		}
 	}
 private:
@@ -1569,9 +1946,6 @@ private:
 
 CON_COMMAND(report_entities, "Lists all entities")
 {
-	if ( !UTIL_IsCommandIssuedByServerAdmin() )
-		return;
-
 	CSortedEntityList list;
 	CBaseEntity *pEntity = gEntList.FirstEnt();
 	while ( pEntity )
@@ -1585,9 +1959,6 @@ CON_COMMAND(report_entities, "Lists all entities")
 
 CON_COMMAND(report_touchlinks, "Lists all touchlinks")
 {
-	if ( !UTIL_IsCommandIssuedByServerAdmin() )
-		return;
-
 	CSortedEntityList list;
 	CBaseEntity *pEntity = gEntList.FirstEnt();
 	const char *pClassname = NULL;
@@ -1617,9 +1988,6 @@ CON_COMMAND(report_touchlinks, "Lists all touchlinks")
 
 CON_COMMAND(report_simthinklist, "Lists all simulating/thinking entities")
 {
-	if ( !UTIL_IsCommandIssuedByServerAdmin() )
-		return;
-
 	CBaseEntity *pTmp[NUM_ENT_ENTRIES];
 	int count = SimThink_ListCopy( pTmp, ARRAYSIZE(pTmp) );
 

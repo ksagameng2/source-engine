@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: A wet version of base * lightmap
 //
@@ -6,13 +6,16 @@
 // $NoKeywords: $
 //=============================================================================//
 
-#include "BaseVSShader.h"
+#include "basevsshader.h"
 
 #include "particlesphere_vs20.inc"
 #include "particlesphere_ps20.inc"
 #include "particlesphere_ps20b.inc"
+#include "common_hlsl_cpp_consts.h"
 
 #include "cpp_shader_constant_register_map.h"
+
+static ConVar mat_depthfeather_enable( "mat_depthfeather_enable", "1", FCVAR_DEVELOPMENTONLY );
 
 int GetDefaultDepthFeatheringValue( void ); //defined in spritecard.cpp
 
@@ -25,6 +28,7 @@ BEGIN_VS_SHADER_FLAGS( ParticleSphere_DX9, "Help for BumpmappedEnvMap", SHADER_N
 			   
 	BEGIN_SHADER_PARAMS
 		SHADER_PARAM( DEPTHBLEND, SHADER_PARAM_TYPE_INTEGER, "0", "fade at intersection boundaries" )
+		SHADER_PARAM( SCENEDEPTH, SHADER_PARAM_TYPE_TEXTURE, "", "" )
 		SHADER_PARAM( DEPTHBLENDSCALE, SHADER_PARAM_TYPE_FLOAT, "50.0", "Amplify or reduce DEPTHBLEND fading. Lower values make harder edges." )
 		SHADER_PARAM( USINGPIXELSHADER, SHADER_PARAM_TYPE_BOOL, "0", "Tells to client code whether the shader is using DX8 vertex/pixel shaders or not" )
 		SHADER_PARAM( BUMPMAP, SHADER_PARAM_TYPE_TEXTURE, "models/shadertest/shader1_normal", "bumpmap" )
@@ -47,44 +51,38 @@ BEGIN_VS_SHADER_FLAGS( ParticleSphere_DX9, "Help for BumpmappedEnvMap", SHADER_N
 		{
 			params[ DEPTHBLENDSCALE ]->SetFloatValue( 50.0f );
 		}
-	}
-
-	bool UsePixelShaders( IMaterialVar **params ) const
-	{
-		return  (!params || params[BUMPMAP]->IsDefined()) && g_pHardwareConfig->SupportsVertexAndPixelShaders();
+		if ( IsPS3() && !params[SCENEDEPTH]->IsDefined() )
+		{
+			params[SCENEDEPTH]->SetStringValue( "^PS3^DEPTHBUFFER" );
+		}
 	}
 
 	SHADER_INIT
 	{
-		// If this would return false, then we should have fallen back to the DX6 one.
-		Assert( UsePixelShaders( params ) );
-
 		params[USINGPIXELSHADER]->SetIntValue( true );
+		
+		if( params[SCENEDEPTH]->IsDefined() )
+		{
+			LoadTexture( SCENEDEPTH, 0 );
+		}
+
 		LoadBumpMap( BUMPMAP );
 	}
 
 	SHADER_FALLBACK
 	{
-		if ( !UsePixelShaders(params) )
-		{
-			return "UnlitGeneric_DX6";
-		}
-
-		if ( g_pHardwareConfig->GetDXSupportLevel() < 90 )
-		{
-			return "ParticleSphere_DX8";
-		}
-
 		return 0;
 	}
 
 	SHADER_DRAW
 	{
+		bool bDepthBlend = ( params[DEPTHBLEND]->GetIntValue() != 0 ) && mat_depthfeather_enable.GetBool();
+
 		SHADOW_STATE
 		{
 			pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
 
-			if ( params[DEPTHBLEND]->GetIntValue() )
+			if ( bDepthBlend )
 			{
 				pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
 			}
@@ -103,7 +101,7 @@ BEGIN_VS_SHADER_FLAGS( ParticleSphere_DX9, "Help for BumpmappedEnvMap", SHADER_N
 			if( g_pHardwareConfig->SupportsPixelShaders_2_b() )
 			{
 				DECLARE_STATIC_PIXEL_SHADER( particlesphere_ps20b );
-				SET_STATIC_PIXEL_SHADER_COMBO( DEPTHBLEND, params[DEPTHBLEND]->GetIntValue() );
+				SET_STATIC_PIXEL_SHADER_COMBO( DEPTHBLEND, bDepthBlend );
 				SET_STATIC_PIXEL_SHADER( particlesphere_ps20b );
 			}
 			else
@@ -116,11 +114,18 @@ BEGIN_VS_SHADER_FLAGS( ParticleSphere_DX9, "Help for BumpmappedEnvMap", SHADER_N
 		}
 		DYNAMIC_STATE
 		{
-			BindTexture( SHADER_SAMPLER0, BUMPMAP );
+			BindTexture( SHADER_SAMPLER0, TEXTURE_BINDFLAGS_NONE, BUMPMAP );
 
-			if ( params[DEPTHBLEND]->GetIntValue() )
+			if ( bDepthBlend )
 			{
-				pShaderAPI->BindStandardTexture( SHADER_SAMPLER1, TEXTURE_FRAME_BUFFER_FULL_DEPTH );
+				if ( IsPS3() )
+				{
+					BindTexture( SHADER_SAMPLER1, TEXTURE_BINDFLAGS_NONE, SCENEDEPTH, -1 );
+				}
+				else
+				{
+					pShaderAPI->BindStandardTexture( SHADER_SAMPLER1, TEXTURE_BINDFLAGS_NONE, TEXTURE_FRAME_BUFFER_FULL_DEPTH );
+				}
 			}
 
 			pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, params[LIGHT_POSITION]->GetVecValue() );
@@ -132,16 +137,15 @@ BEGIN_VS_SHADER_FLAGS( ParticleSphere_DX9, "Help for BumpmappedEnvMap", SHADER_N
 			// (It does this by seeing if the intensity*1/distSqr is > 1. If so, then it scales it so
 			// it is equal to 1).
 			const float *f = params[LIGHT_COLOR]->GetVecValue();
-			Vector4D vLightColor( f[0], f[1], f[2], 0.f );
-			float flScale = max( vLightColor.x, max( vLightColor.y, vLightColor.z ) );
+			Vector vLightColor( f[0], f[1], f[2] );
+			float flScale = MAX( vLightColor.x, MAX( vLightColor.y, vLightColor.z ) );
 			if ( flScale < 0.01f )
 				flScale = 0.01f;
-
-			Vector4D vScaleVec = { flScale, flScale, flScale, 0.f };
+			float vScaleVec[3] = { flScale, flScale, flScale };
 			vLightColor /= flScale;
 
 			pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_1, vLightColor.Base() );
-			pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_2, vScaleVec.Base() );
+			pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_2, vScaleVec );
 
 			pShaderAPI->SetPixelShaderFogParams( PSREG_FOG_PARAMS );
 
@@ -152,6 +156,20 @@ BEGIN_VS_SHADER_FLAGS( ParticleSphere_DX9, "Help for BumpmappedEnvMap", SHADER_N
 
 			pShaderAPI->SetDepthFeatheringPixelShaderConstant( 0, params[DEPTHBLENDSCALE]->GetFloatValue() );
 
+			// Get viewport and render target dimensions and set shader constant to do a 2D mad
+			int nViewportX, nViewportY, nViewportWidth, nViewportHeight;
+			pShaderAPI->GetCurrentViewport( nViewportX, nViewportY, nViewportWidth, nViewportHeight );
+
+			int nRtWidth, nRtHeight;
+			pShaderAPI->GetCurrentRenderTargetDimensions( nRtWidth, nRtHeight );
+
+			// Compute viewport mad that takes projection space coords (post divide by W) into normalized screenspace, taking into account the currently set viewport.
+			float vViewportMad[4];
+			vViewportMad[0] =  .5f * ( ( float )nViewportWidth / ( float )nRtWidth );
+			vViewportMad[1] = -.5f * ( ( float )nViewportHeight / ( float )nRtHeight );
+			vViewportMad[2] =  vViewportMad[0] + ( ( float )nViewportX / ( float )nRtWidth );
+			vViewportMad[3] = -vViewportMad[1] + ( ( float )nViewportY / ( float )nRtHeight );
+			pShaderAPI->SetPixelShaderConstant( DEPTH_FEATHER_VIEWPORT_MAD, vViewportMad, 1 );
 
 			// Compute the vertex shader index.
 			DECLARE_DYNAMIC_VERTEX_SHADER( particlesphere_vs20 );
@@ -161,13 +179,11 @@ BEGIN_VS_SHADER_FLAGS( ParticleSphere_DX9, "Help for BumpmappedEnvMap", SHADER_N
 			if( g_pHardwareConfig->SupportsPixelShaders_2_b() )
 			{
 				DECLARE_DYNAMIC_PIXEL_SHADER( particlesphere_ps20b );
-				SET_DYNAMIC_PIXEL_SHADER_COMBO( PIXELFOGTYPE, pShaderAPI->GetPixelFogCombo() );
 				SET_DYNAMIC_PIXEL_SHADER( particlesphere_ps20b );
 			}
 			else
 			{
 				DECLARE_DYNAMIC_PIXEL_SHADER( particlesphere_ps20 );
-				SET_DYNAMIC_PIXEL_SHADER_COMBO( PIXELFOGTYPE, pShaderAPI->GetPixelFogCombo() );
 				SET_DYNAMIC_PIXEL_SHADER( particlesphere_ps20 );
 			}
 		}

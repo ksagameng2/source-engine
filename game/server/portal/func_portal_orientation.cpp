@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -8,10 +8,10 @@
 #include "cbase.h"
 #include "func_portal_orientation.h"
 #include "prop_portal_shared.h"
-#include "portal_shareddefs.h"
-#include "portal_util_shared.h"
 #include "portal_placement.h"
 #include "collisionutils.h"
+
+#include "CegClientWrapper.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -31,7 +31,7 @@ CFuncPortalOrientation* GetPortalOrientationVolumeList()
 //			pPortal - The portal attempting to place
 // Output : Returns true on success, false on failure.
 //-----------------------------------------------------------------------------
-bool UTIL_TestForOrientationVolumes( QAngle& vecCurAngles, const Vector& vecCurOrigin, const CProp_Portal* pPortal )
+CEG_NOINLINE bool UTIL_TestForOrientationVolumes( QAngle& vecCurAngles, const Vector& vecCurOrigin, const CProp_Portal* pPortal )
 {
 	if ( !pPortal )
 		return false;
@@ -46,7 +46,7 @@ bool UTIL_TestForOrientationVolumes( QAngle& vecCurAngles, const Vector& vecCurO
 			continue;
 		}
 
-		if ( IsOBBIntersectingOBB( vecCurOrigin, vecCurAngles, CProp_Portal_Shared::vLocalMins, CProp_Portal_Shared::vLocalMaxs, 
+		if ( IsOBBIntersectingOBB( vecCurOrigin, vecCurAngles, pPortal->GetLocalMins(), pPortal->GetLocalMaxs(), 
 			pList->GetAbsOrigin(), pList->GetCollideable()->GetCollisionAngles(), pList->GetCollideable()->OBBMins(), pList->GetCollideable()->OBBMaxs() ) )
 		{
 			QAngle vecGoalAngles;
@@ -55,7 +55,7 @@ bool UTIL_TestForOrientationVolumes( QAngle& vecCurAngles, const Vector& vecCurO
 			{
 				// This feature requires a linked portal on a floor or ceiling. Bail without effecting
 				// the placement angles if we fail those requirements.
-				CProp_Portal* pLinked = pPortal->m_hLinkedPortal.Get();
+				CProp_Portal* pLinked = (CProp_Portal *)pPortal->m_hLinkedPortal.Get();
 				if ( !pLinked || !(AnglesAreEqual( vecCurAngles.x, -90.0f, 0.1f ) || AnglesAreEqual( vecCurAngles.x, 90.0f, 0.1f )) )
 					return false;
 
@@ -114,6 +114,8 @@ void CFuncPortalOrientation::Spawn()
 	SetRenderMode( kRenderNone );	// Don't draw
 	SetSolid( SOLID_VPHYSICS );	// we may want slanted walls, so we'll use OBB
 	AddSolidFlags( FSOLID_NOT_SOLID );
+
+	SetTransmitState( FL_EDICT_DONTSEND );
 }
 
 //-----------------------------------------------------------------------------
@@ -131,13 +133,13 @@ void CFuncPortalOrientation::OnActivate( void )
 		for( int i = 0; i != iPortalCount; ++i )
 		{
 			CProp_Portal *pTempPortal = pPortals[i];
-			if( IsOBBIntersectingOBB( pTempPortal->GetAbsOrigin(), pTempPortal->GetAbsAngles(), CProp_Portal_Shared::vLocalMins, CProp_Portal_Shared::vLocalMaxs, 
+			if( IsOBBIntersectingOBB( pTempPortal->GetAbsOrigin(), pTempPortal->GetAbsAngles(), pTempPortal->GetLocalMins(), pTempPortal->GetLocalMaxs(), 
 			GetAbsOrigin(), GetCollideable()->GetCollisionAngles(), GetCollideable()->OBBMins(), GetCollideable()->OBBMaxs() ) )
 			{
 				QAngle angNewAngles;
 				if ( m_bMatchLinkedAngles )
 				{
-					CProp_Portal* pLinked = pTempPortal->m_hLinkedPortal.Get();
+					CProp_Portal* pLinked = (CProp_Portal *)pTempPortal->m_hLinkedPortal.Get();
 					if ( !pLinked )
 						return;
 
@@ -148,7 +150,7 @@ void CFuncPortalOrientation::OnActivate( void )
 					angNewAngles = m_vecAnglesToFace;
 				}
 
-				pTempPortal->PlacePortal( pTempPortal->GetAbsOrigin(), angNewAngles, PORTAL_ANALOG_SUCCESS_NO_BUMP );
+				pTempPortal->PlacePortal( pTempPortal->GetAbsOrigin(), angNewAngles, PORTAL_PLACEMENT_SUCCESS );
 			}
 		}
 	}

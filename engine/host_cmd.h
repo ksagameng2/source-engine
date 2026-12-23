@@ -33,6 +33,7 @@ void Disconnect();
 
 extern ConVar host_name;
 
+int32 GetHostVersion();
 extern int  gHostSpawnCount;
 
 #endif // LAUNCHERONLY

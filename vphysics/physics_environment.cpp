@@ -1112,6 +1112,9 @@ CPhysicsEnvironment::CPhysicsEnvironment( void )
 	m_inSimulation = false;
 	m_fixedTimestep = true;	// try to simulate using fixed timesteps
 	m_enableConstraintNotify = false;
+	m_bPredicted = false;
+	m_nPredictionCommandNum = 0;
+	m_nHighestPredictionCommandNum = 0;
 
     // build a default environment
     IVP_Environment_Manager *env_manager;
@@ -1269,6 +1272,18 @@ void CPhysicsEnvironment::GetGravity( Vector *pGravityVector ) const
     const IVP_U_Point *gravity = m_pPhysEnv->get_gravity();
 
 	ConvertPositionToHL( *gravity, *pGravityVector );
+}
+
+void CPhysicsEnvironment::SetAlternateGravity( const Vector &gravityVector )
+{
+	IVP_U_Point gravity;
+	ConvertPositionToIVP( gravityVector, gravity );
+	m_pPhysEnv->get_gravity_controller()->set_alternate_gravity( &gravity );
+}
+
+void CPhysicsEnvironment::GetAlternateGravity( Vector *pGravityVector ) const
+{
+	ConvertPositionToHL( m_pPhysEnv->get_gravity_controller()->alt_grav_vec, *pGravityVector );
 }
 
 
@@ -1563,6 +1578,81 @@ float CPhysicsEnvironment::GetSimulationTimestep( void ) const
 	return m_pPhysEnv->get_delta_PSI_time();
 }
 
+float CPhysicsEnvironment::GetDeltaFrameTime( int maxTicks ) const
+{
+	return (float)( m_pPhysEnv->get_next_PSI_time() - m_pPhysEnv->get_current_time() ) + (float)maxTicks * m_pPhysEnv->get_delta_PSI_time();
+}
+
+void CPhysicsEnvironment::ForceObjectsToSleep( IPhysicsObject **pList, int listCount )
+{
+	for ( int i = 0; i < listCount; i++ )
+	{
+		if ( pList[i] )
+		{
+			pList[i]->Sleep();
+		}
+	}
+}
+
+void CPhysicsEnvironment::SetPredicted( bool bPredicted )
+{
+	if ( m_objects.Count() != 0 || m_playerControllers.Count() != 0 )
+	{
+		Warning( "Predicted physics not designed to change once objects have been made\n" );
+		return;
+	}
+	m_bPredicted = bPredicted;
+}
+
+bool CPhysicsEnvironment::IsPredicted( void )
+{
+	return m_bPredicted;
+}
+
+void CPhysicsEnvironment::SetPredictionCommandNum( int iCommandNum )
+{
+	if ( !m_bPredicted )
+		return;
+
+	if ( iCommandNum > m_nHighestPredictionCommandNum )
+	{
+		int idx = m_PredictedData.AddToTail();
+		m_PredictedData[idx].m_nCommandNum = iCommandNum;
+		m_PredictedData[idx].m_flSimTime = 0.0f;
+		m_nHighestPredictionCommandNum = iCommandNum;
+	}
+	m_nPredictionCommandNum = iCommandNum;
+}
+
+int CPhysicsEnvironment::GetPredictionCommandNum( void )
+{
+	return m_nPredictionCommandNum;
+}
+
+void CPhysicsEnvironment::DoneReferencingPreviousCommands( int iCommandNum )
+{
+	if ( !m_bPredicted )
+		return;
+
+	int iRemoveCount = 0;
+	for ( int i = 0; i < m_PredictedData.Count(); i++ )
+	{
+		if ( m_PredictedData[i].m_nCommandNum >= iCommandNum )
+			break;
+		iRemoveCount++;
+	}
+	if ( iRemoveCount > 0 )
+	{
+		m_PredictedData.RemoveMultipleFromHead( iRemoveCount );
+	}
+}
+
+void CPhysicsEnvironment::RestorePredictedSimulation( void )
+{
+	if ( !m_bPredicted )
+		return;
+}
+
 void CPhysicsEnvironment::SetSimulationTimestep( float timestep )
 {
 	m_pPhysEnv->set_delta_PSI_time( timestep );
@@ -1831,6 +1921,32 @@ float CPhysicsEnvironment::GetAirDensity( void ) const
 void CPhysicsEnvironment::CleanupDeleteList()
 {
 	ClearDeadObjects();
+}
+
+extern IPhysicsCollision *physcollision;
+
+class CDeleteCollideProxy : public IDeleteQueueItem
+{
+public:
+	CDeleteCollideProxy( CPhysCollide *pCollide ) : m_pCollide( pCollide ) {}
+	virtual void Delete() { physcollision->DestroyCollide( m_pCollide ); }
+private:
+	CPhysCollide *m_pCollide;
+};
+
+void CPhysicsEnvironment::DestroyCollideOnDeadObjectFlush( CPhysCollide *pCollide )
+{
+	if ( !pCollide )
+		return;
+
+	if ( m_deadObjects.Count() > 0 || m_inSimulation || m_queueDeleteObject )
+	{
+		m_pDeleteQueue->Add( new CDeleteCollideProxy( pCollide ) );
+	}
+	else
+	{
+		physcollision->DestroyCollide( pCollide );
+	}
 }
 
 bool CPhysicsEnvironment::IsCollisionModelUsed( CPhysCollide *pCollide ) const
@@ -2226,3 +2342,5 @@ IPhysicsObjectPairHash *CreateObjectPairHash()
 {
 	return new CObjectPairHash;
 }
+
+

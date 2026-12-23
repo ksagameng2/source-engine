@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -13,15 +13,14 @@
 
 
 #include "weapon_portalbasecombatweapon.h"
+#include "weapon_portalgun_shared.h"
 
 #include "c_prop_portal.h"
 #include "fx_interpvalue.h"
 #include "beamdraw.h"
 #include "iviewrender_beams.h"
-
-//----------------------------------------------------------------------------------------------------------------------------------------------------------
-//  CPhysCannonEffect class
-//----------------------------------------------------------------------------------------------------------------------------------------------------------
+#include "portal_shareddefs.h"
+#include "dlight.h"
 
 class CPortalgunEffect
 {
@@ -53,13 +52,13 @@ public:
 		m_hMaterial.Init( materialName, TEXTURE_GROUP_CLIENT_EFFECTS );
 		return ( m_hMaterial != NULL );
 	}
-
+	
 	CMaterialReference &GetMaterial( void ) { return m_hMaterial; }
 
 	CInterpolatedValue &GetAlpha( void ) { return m_Alpha; }
 	CInterpolatedValue &GetScale( void ) { return m_Scale; }
 
-	virtual PortalWeaponID GetWeaponID( void ) const { return WEAPON_PORTALGUN; }
+	virtual int GetWeaponID( void ) const { return WEAPON_PORTALGUN; }
 
 private:
 	CInterpolatedValue	m_Alpha;
@@ -70,33 +69,6 @@ private:
 	bool				m_bVisible3rdPerson;
 	int					m_nAttachment;
 	CMaterialReference	m_hMaterial;
-};
-
-
-class CPortalgunEffectBeam
-{
-public:
-	CPortalgunEffectBeam( void );;
-	~CPortalgunEffectBeam( void );
-
-	void Release( void );
-
-	void Init( int startAttachment, int endAttachment, CBaseEntity *pEntity, bool firstPerson );
-
-	void SetVisibleViewModel( bool visible = true );
-	int IsVisibleViewModel( void ) const;
-
-	void SetVisible3rdPerson( bool visible = true );
-	int SetVisible3rdPerson( void ) const;
-
-	void SetBrightness( float fBrightness );
-
-	void DrawBeam( void );
-
-private:
-	Beam_t	*m_pBeam;
-
-	float	m_fBrightness;
 };
 
 
@@ -114,8 +86,6 @@ private:
 	CNetworkVar( bool,	m_bCanFirePortal2 );	// Is able to use secondary fire
 	CNetworkVar( int,	m_iLastFiredPortal );	// Which portal was placed last
 	CNetworkVar( bool,	m_bOpenProngs );		// Which portal was placed last
-	CNetworkVar( float,	m_fCanPlacePortal1OnThisSurface );	// Tells the gun if it can place on the surface it's pointing at
-	CNetworkVar( float,	m_fCanPlacePortal2OnThisSurface );	// Tells the gun if it can place on the surface it's pointing at
 
 	CNetworkVar( float,	m_fEffectsMaxSize1 );
 	CNetworkVar( float,	m_fEffectsMaxSize2 );
@@ -135,8 +105,7 @@ public:
 	void DoEffectCreate( Vector &vDir, Vector &ptStart, Vector &ptEnd, bool bPortal1, bool bPlayer );
 
 	virtual bool ShouldDrawCrosshair( void );
-	float GetPortal1Placablity( void ) { return m_fCanPlacePortal1OnThisSurface; }
-	float GetPortal2Placablity( void ) { return m_fCanPlacePortal2OnThisSurface; }
+	void SetLastFiredPortal( int iLastFiredPortal ) { m_iLastFiredPortal = iLastFiredPortal; }
 	int GetLastFiredPortal( void ) { return m_iLastFiredPortal; }
 	bool IsHoldingObject( void ) { return m_bOpenProngs; }
 
@@ -146,11 +115,19 @@ public:
 	void ItemHolsterFrame( void );
 	bool Holster( CBaseCombatWeapon *pSwitchingTo = NULL );
 	bool Deploy( void );
+	void ResetRefireTime( void );
 
 	void SetCanFirePortal1( bool bCanFire = true );
 	void SetCanFirePortal2( bool bCanFire = true );
-	float CanFirePortal1( void ) { return m_bCanFirePortal1; }
-	float CanFirePortal2( void ) { return m_bCanFirePortal2; }
+	bool CanFirePortal1( void ) const;
+	bool CanFirePortal2( void ) const;
+
+	void FirePortal1( void );
+	void FirePortal2( void );
+	PortalPlacementResult_t FirePortal( bool bPortal2, Vector *pVector = 0 );
+	bool TraceFirePortal( const Vector &vTraceStart, const Vector &vDirection, bool bPortal2, PortalPlacedBy_t ePlacedBy, TracePortalPlacementInfo_t &placementInfo );
+
+	void PortalPlaced( void ) {}
 
 	void PrimaryAttack( void );
 	void SecondaryAttack( void );
@@ -158,8 +135,23 @@ public:
 	void DelayAttack( float fDelay );
 
 	void DryFire( void );
+	void UseDeny( void );
 	virtual float GetFireRate( void ) { return 0.7; };
 	void WeaponIdle( void );
+
+	virtual void GetToolRecordingState( KeyValues *msg );
+	virtual void GetToolViewModelState( KeyValues *msg );
+	void GetToolRecordingEffectState( KeyValues *msg, bool b3rdPerson ); // helper for viewmodel to call
+	virtual Activity GetPrimaryAttackActivity( void );
+
+	Vector GetBluePortalPosition( void ) { return m_vecBluePortalPos; }
+	Vector GetOrangePortalPosition( void ) { return m_vecOrangePortalPos; }
+	void GetPrimaryPortalPosition( Vector &vOutPos, QAngle &vOutAng );
+	void GetSecondaryPortalPosition( Vector &vOutPos, QAngle &vOutAng );
+
+	CProp_Portal *GetAssociatedPortal( bool bPortal2 ); //There are 2 portals meant to be fired this gun. Retrieve the pointer to one.
+
+	virtual void InitPredictable( C_BasePlayer *pOwner );
 
 protected:
 
@@ -175,74 +167,11 @@ protected:
 	void	DoEffectHolding( void );
 	void	DoEffectNone( void );
 
-	enum EffectType_t
-	{
-		PORTALGUN_GRAVLIGHT = 0,
-		PORTALGUN_GRAVLIGHT_WORLD,
-		PORTALGUN_PORTAL1LIGHT,
-		PORTALGUN_PORTAL1LIGHT_WORLD,
-		PORTALGUN_PORTAL2LIGHT,
-		PORTALGUN_PORTAL2LIGHT_WORLD,
+	void PostAttack( void );
 
-		PORTALGUN_GLOW1,	// Must be in order!
-		PORTALGUN_GLOW2,
-		PORTALGUN_GLOW3,
-		PORTALGUN_GLOW4,
-		PORTALGUN_GLOW5,
-		PORTALGUN_GLOW6,
-
-		PORTALGUN_GLOW1_WORLD,
-		PORTALGUN_GLOW2_WORLD,
-		PORTALGUN_GLOW3_WORLD,
-		PORTALGUN_GLOW4_WORLD,
-		PORTALGUN_GLOW5_WORLD,
-		PORTALGUN_GLOW6_WORLD,
-
-		PORTALGUN_ENDCAP1,	// Must be in order!
-		PORTALGUN_ENDCAP2,
-		PORTALGUN_ENDCAP3,
-
-		PORTALGUN_ENDCAP1_WORLD,
-		PORTALGUN_ENDCAP2_WORLD,
-		PORTALGUN_ENDCAP3_WORLD,
-
-		PORTALGUN_MUZZLE_GLOW,
-
-		PORTALGUN_MUZZLE_GLOW_WORLD,
-
-		PORTALGUN_TUBE_BEAM1,
-		PORTALGUN_TUBE_BEAM2,
-		PORTALGUN_TUBE_BEAM3,
-		PORTALGUN_TUBE_BEAM4,
-		PORTALGUN_TUBE_BEAM5,
-
-		PORTALGUN_TUBE_BEAM1_WORLD,
-		PORTALGUN_TUBE_BEAM2_WORLD,
-		PORTALGUN_TUBE_BEAM3_WORLD,
-		PORTALGUN_TUBE_BEAM4_WORLD,
-		PORTALGUN_TUBE_BEAM5_WORLD,
-
-		NUM_PORTALGUN_PARAMETERS	// Must be last!
-	};
-
-	#define	NUM_GLOW_SPRITES ((C_WeaponPortalgun::PORTALGUN_GLOW6-C_WeaponPortalgun::PORTALGUN_GLOW1)+1)
-	#define	NUM_GLOW_SPRITES_WORLD ((C_WeaponPortalgun::PORTALGUN_GLOW6_WORLD-C_WeaponPortalgun::PORTALGUN_GLOW1_WORLD)+1)
-	#define NUM_ENDCAP_SPRITES ((C_WeaponPortalgun::PORTALGUN_ENDCAP3-C_WeaponPortalgun::PORTALGUN_ENDCAP1)+1)
-	#define NUM_ENDCAP_SPRITES_WORLD ((C_WeaponPortalgun::PORTALGUN_ENDCAP3_WORLD-C_WeaponPortalgun::PORTALGUN_ENDCAP1_WORLD)+1)
-	#define NUM_TUBE_BEAM_SPRITES ((C_WeaponPortalgun::PORTALGUN_TUBE_BEAM5-C_WeaponPortalgun::PORTALGUN_TUBE_BEAM1)+1)
-	#define NUM_TUBE_BEAM_SPRITES_WORLD ((C_WeaponPortalgun::PORTALGUN_TUBE_BEAM5_WORLD-C_WeaponPortalgun::PORTALGUN_TUBE_BEAM1_WORLD)+1)
-
-	#define	NUM_PORTALGUN_BEAMS	6
-
-	void			DrawEffects( bool b3rdPerson );
 	Vector			GetEffectColor( int iPalletIndex );
-	void			GetEffectParameters( EffectType_t effectID, color32 &color, float &scale, IMaterial **pMaterial, Vector &vecAttachment, bool b3rdPerson );
-	void			DrawEffectSprite( EffectType_t effectID, bool b3rdPerson );
-	inline bool		IsEffectVisible( EffectType_t effectID, bool b3rdPerson );
 	void			UpdateElementPosition( void );
 
-	CPortalgunEffect		m_Parameters[NUM_PORTALGUN_PARAMETERS];	// Interpolated parameters for the effects
-	CPortalgunEffectBeam	m_Beams[NUM_PORTALGUN_BEAMS];				// Beams
 
 	int				m_nOldEffectState;	// Used for parity checks
 	bool			m_bOldCanFirePortal1;
@@ -251,17 +180,34 @@ protected:
 	bool			m_bPulseUp;
 	float			m_fPulse;
 
+	Vector			m_vecBluePortalPos;
+	Vector			m_vecOrangePortalPos;
+
+	unsigned char	m_iPortalLinkageGroupID;
+
 	CNetworkVar( int,	m_EffectState );		// Current state of the effects on the gun
+
+	CHandle<C_Prop_Portal>	m_hPrimaryPortal;
+	CHandle<C_Prop_Portal>	m_hSecondaryPortal;
+
+	CUtlReference<CNewParticleEffect>	m_hPortalGunEffectFP;
+	CUtlReference<CNewParticleEffect>	m_hPortalGunEffectTP;
+	CUtlReference<CNewParticleEffect>	m_hPortalGunEffectHoldingFP;
+	CUtlReference<CNewParticleEffect>	m_hPortalGunEffectHoldingTP;
 
 public:
 
-	virtual int		DrawModel( int flags );
-	virtual void	ViewModelDrawn( C_BaseViewModel *pBaseViewModel );
 	virtual void	OnPreDataChanged( DataUpdateType_t updateType );
 	virtual void	OnDataChanged( DataUpdateType_t updateType );
 	virtual void	ClientThink( void );
 
 	void DoEffectIdle( void );
+	void DoEffectBlast( CBaseEntity *pOwner, bool bPortal2, int iPlacedBy, const Vector &ptStart, const Vector &ptFinalPos, const QAngle &qStartAngles, float fDelay );
+	void DoCleanseEffect( bool bPortal1Active, bool bPortal2Active );
+
+	bool AttemptStealCoopPortal( TracePortalPlacementInfo_t &placementInfo );
+	bool PortalTraceClippedByBlockers( ComplexPortalTrace_t *pTraceResults, int nNumResultSegments, const Vector &vecDirection, bool bIsSecondPortal, TracePortalPlacementInfo_t &placementInfo );
+	bool AttemptSnapToPlacementHelper( CProp_Portal *pPortal, ComplexPortalTrace_t *pTraceResults, int nNumResultSegments, PortalPlacedBy_t ePlacedBy, TracePortalPlacementInfo_t &placementInfo );
 
 public:
 
@@ -274,5 +220,6 @@ private:
 
 };
 
+typedef C_WeaponPortalgun CWeaponPortalgun;
 
 #endif // C_WEAPON_PORTALGUN_H

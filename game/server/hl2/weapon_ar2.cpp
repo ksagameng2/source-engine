@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose:
 //
@@ -97,7 +97,7 @@ acttable_t	CWeaponAR2::m_acttable[] =
 	{ ACT_RUN_CROUCH_AIM,			ACT_RUN_CROUCH_AIM_RIFLE,		true },
 	{ ACT_GESTURE_RANGE_ATTACK1,	ACT_GESTURE_RANGE_ATTACK_AR2,	false },
 	{ ACT_COVER_LOW,				ACT_COVER_SMG1_LOW,				false },		// FIXME: hook to AR2 unique
-	{ ACT_RANGE_AIM_LOW,			ACT_RANGE_AIM_AR2_LOW,			false },
+	{ ACT_RANGE_AIM_LOW,			ACT_RANGE_AIM_SMG1_LOW,			false },		// FIXME: hook to AR2 unique
 	{ ACT_RANGE_ATTACK1_LOW,		ACT_RANGE_ATTACK_SMG1_LOW,		true },		// FIXME: hook to AR2 unique
 	{ ACT_RELOAD_LOW,				ACT_RELOAD_SMG1_LOW,			false },
 	{ ACT_GESTURE_RELOAD,			ACT_GESTURE_RELOAD_SMG1,		true },
@@ -126,6 +126,7 @@ void CWeaponAR2::Precache( void )
 
 	UTIL_PrecacheOther( "prop_combine_ball" );
 	UTIL_PrecacheOther( "env_entity_dissolver" );
+	PrecacheEffect( "AR2Impact" );
 }
 
 //-----------------------------------------------------------------------------
@@ -382,6 +383,7 @@ void CWeaponAR2::FireNPCSecondaryAttack( CBaseCombatCharacter *pOperator, bool b
 		
 		Vector vecTarget;
 
+#if !defined( PORTAL2 )
 		CNPC_Combine *pSoldier = dynamic_cast<CNPC_Combine *>( pNPC );
 		if ( pSoldier )
 		{
@@ -390,6 +392,7 @@ void CWeaponAR2::FireNPCSecondaryAttack( CBaseCombatCharacter *pOperator, bool b
 			vecTarget = pSoldier->GetAltFireTarget();
 		}
 		else
+#endif // !PORTAL2
 		{
 			// All other users of the AR2 alt-fire shoot directly at their enemy.
 			if ( !pNPC->GetEnemy() )
@@ -445,8 +448,9 @@ void CWeaponAR2::Operator_ForceNPCFire( CBaseCombatCharacter *pOperator, bool bS
 //-----------------------------------------------------------------------------
 void CWeaponAR2::Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatCharacter *pOperator )
 {
-	switch( pEvent->event )
+	switch( pEvent->Event() )
 	{ 
+		case EVENT_WEAPON_SMG1:
 		case EVENT_WEAPON_AR2:
 			{
 				FireNPCPrimaryAttack( pOperator, false );

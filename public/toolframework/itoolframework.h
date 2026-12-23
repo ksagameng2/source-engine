@@ -29,6 +29,17 @@ class CBoneList;
 //-----------------------------------------------------------------------------
 // Standard messages
 //-----------------------------------------------------------------------------
+struct EffectRecordingState_t
+{
+	bool m_bVisible : 1;
+	bool m_bThirdPerson : 1;
+	Color m_Color;
+	float m_Scale;
+	const char *m_pMaterialName;
+	int m_nAttachment;
+	Vector m_vecAttachment; // only used if m_nAttachment is -1
+};
+
 struct BaseEntityRecordingState_t
 {
 	BaseEntityRecordingState_t() :	
@@ -46,7 +57,9 @@ struct BaseEntityRecordingState_t
 	float m_flTime;
 	const char *m_pModelName;
 	int m_nOwner;
-	int m_nEffects;
+	union { int m_nEffects; int m_fEffects; };
+	int m_numEffects = 0;
+	EffectRecordingState_t *m_pEffects = NULL;
 	bool m_bVisible : 1;
 	bool m_bRecordFinalVisibleSample : 1;
 	Vector m_vecRenderOrigin;
@@ -84,6 +97,7 @@ struct CameraRecordingState_t
 	float m_flFOV;
 	Vector m_vecEyePosition;
 	QAngle m_vecEyeAngles;
+	bool m_bPlayerEyeIsPortalled; //for portal. Need to reverse some portal recursion draw logic when the player eye and body straddle a portal
 };
 
 struct MonitorRecordingState_t
@@ -112,6 +126,9 @@ struct PortalRecordingState_t
 	float			m_fStaticAmount;
 	float			m_fSecondaryStaticAmount;
 	float			m_fOpenAmount;
+	float			m_fHalfWidth;
+	float			m_fHalfHeight;
+	const char *	m_portalType;
 	bool			m_bIsPortal2; //for any set of portals, one must be portal 1, and the other portal 2. Uses different render targets
 };
 
@@ -244,6 +261,9 @@ public:  // Other Hooks
 	// Should the game be allowed to render the world?
 	virtual bool	ShouldGameRenderView() = 0;
 
+	// Should sounds from the game be played?
+	virtual bool	ShouldGamePlaySounds() = 0;
+	
 	virtual IMaterialProxy *LookupProxy( const char *proxyName ) = 0;
 
 public:  // general framework hooks

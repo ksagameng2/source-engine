@@ -146,7 +146,7 @@ dlight_t *CVEfx::GetElightByKey( int key )
 			{
 				// then if the light is active, return it. If it's died,
 				// return NULL.
-				if ( cl_elights[i].die > cl.GetTime() ) 
+				if ( cl_elights[i].die > GetBaseLocalClient().GetTime() ) 
 				{
 					return cl_elights + i;
 				}
@@ -164,3 +164,23 @@ dlight_t *CVEfx::GetElightByKey( int key )
 
 // Expose it to the client .dll
 EXPOSE_SINGLE_INTERFACE( CVEfx, IVEfx, VENGINE_EFFECTS_INTERFACE_VERSION );
+
+void IVEfx::DecalShoot( int textureIndex, int entity, const model_t *model,
+	const Vector &origin, const QAngle &angles, const Vector &position,
+	const Vector *saxis, int flags, const Vector *normal )
+{
+	Vector localPosition = position, localNormal;
+	if ( entity )
+	{
+		matrix3x4_t matrix;
+		AngleMatrix( angles, origin, matrix );
+		VectorITransform( position, matrix, localPosition );
+		if ( normal )
+		{
+			VectorIRotate( *normal, matrix, localNormal );
+			normal = &localNormal;
+		}
+	}
+	color32 white = { 255, 255, 255, 255 };
+	R_DecalShoot( textureIndex, entity, model, localPosition, saxis, flags, white, normal );
+}

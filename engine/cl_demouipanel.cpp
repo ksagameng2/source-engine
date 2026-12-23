@@ -218,7 +218,7 @@ void CDemoUIPanel::OnCommand(const char *command)
 {
 	if ( !Q_strcasecmp( command, "stop" ) )
 	{
-		Cbuf_AddText( "disconnect\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "disconnect\n" );
 	}
 	else if ( !Q_strcasecmp( command, "play" ) )
 	{
@@ -227,11 +227,11 @@ void CDemoUIPanel::OnCommand(const char *command)
 			char cmd[ 256 ];
 			Q_snprintf( cmd, sizeof( cmd ), "playdemo %s\n", demoaction->GetCurrentDemoFile() );
 
-			Cbuf_AddText( cmd );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), cmd );
 		}
 		else
 		{
-			Cbuf_AddText( !demoplayer->IsPlaybackPaused() ? "demo_pause\n" : "demo_resume\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), !demoplayer->IsPlaybackPaused() ? "demo_pause\n" : "demo_resume\n" );
 		}
 	}
 	else if ( !Q_strcasecmp( command, "load" ) )
@@ -240,7 +240,7 @@ void CDemoUIPanel::OnCommand(const char *command)
 	}
 	else if ( !Q_strcasecmp( command, "reload" ) )
 	{
-		Cbuf_AddText( "demo_gototick 0 0 1\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "demo_gototick 0 0 1\n" );
 	}
 	else if ( !Q_strcasecmp( command, "edit" ) )
 	{
@@ -262,7 +262,7 @@ void CDemoUIPanel::OnCommand(const char *command)
 		char cmd[256];
 		Q_snprintf( cmd, sizeof(cmd), "demo_gototick %s 0 1\n", tick );
 
-		Cbuf_AddText( cmd );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), cmd );
 		
 		// demoplayer->PausePlayback( -1 );
 		// demoplayer->SkipToTick( Q_atoi(tick), false );
@@ -350,8 +350,8 @@ void CDemoUIPanel::OnFileSelected( char const *fullpath )
 	}
 
 	// It's a dem file
-	Cbuf_AddText( va( "playdemo %s\n", relativepath ) );
-	Cbuf_AddText( "demopauseafterinit\n" );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "playdemo %s\n", relativepath ) );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), "demopauseafterinit\n" );
 
 	if ( m_hFileOpenDialog != 0 )
 	{
@@ -770,7 +770,7 @@ void CDemoUIPanel2::OnCommand(const char *command)
 {
 	if ( !Q_strcasecmp( command, "stop" ) )
 	{
-		Cbuf_AddText( "disconnect\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "disconnect\n" );
 	}
 	else if ( !Q_strcasecmp( command, "play" ) )
 	{
@@ -789,11 +789,11 @@ void CDemoUIPanel2::OnCommand(const char *command)
 	}
 	else if ( !Q_strcasecmp( command, "reload" ) )
 	{
-		Cbuf_AddText( "demo_gototick 0 0 1\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "demo_gototick 0 0 1\n" );
 	}
 	else if ( !Q_strcasecmp( command, "nextframe" ) )
 	{
-		Cbuf_AddText( "demo_gototick 1 1 1\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "demo_gototick 1 1 1\n" );
 	}
 	else
 	{
@@ -836,7 +836,7 @@ void CDemoUIPanel2::OnMessage(const KeyValues *params, VPANEL fromPanel)
 			int iDemoCurrentTickPos = demoplayer->GetPlaybackTick();
 			
 			if ( iNewTickPos != iDemoCurrentTickPos )
-				Cbuf_AddText( va( "demo_gototick %d 0 1\n", iNewTickPos ) );
+				Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "demo_gototick %d 0 1\n", iNewTickPos ) );
 		}
 
 		if ( !Q_strcmp( "SliderMoved", params->GetName() ) )
@@ -883,8 +883,8 @@ void CDemoUIPanel2::OnFileSelected( char const *fullpath )
 	}
 
 	// It's a dem file
-	Cbuf_AddText( va( "playdemo %s\n", relativepath ) );
-	Cbuf_AddText( "demopauseafterinit\n" );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "playdemo %s\n", relativepath ) );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), "demopauseafterinit\n" );
 
 	if ( m_hFileOpenDialog != 0 )
 	{

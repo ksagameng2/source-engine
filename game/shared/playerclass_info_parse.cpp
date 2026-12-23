@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Weapon data file parsing, shared by game & client dlls.
 //
@@ -106,7 +106,6 @@ void ResetFilePlayerClassInfoDatabase( void )
 #endif
 }
 
-#ifndef _XBOX
 KeyValues* ReadEncryptedKVPlayerClassFile( IFileSystem *filesystem, const char *szFilenameWithoutExtension, const unsigned char *pICEKey )
 {
 	Assert( strchr( szFilenameWithoutExtension, '.' ) == NULL );
@@ -161,7 +160,6 @@ KeyValues* ReadEncryptedKVPlayerClassFile( IFileSystem *filesystem, const char *
 
 	return pKV;
 }
-#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: Read data on weapon from script file

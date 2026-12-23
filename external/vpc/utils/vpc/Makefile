@@ -23,8 +23,8 @@ CXX:=g++
 
 ifeq ($(OS),Darwin)
 SDKROOT:=$(shell xcodebuild -sdk macosx -version Path)
-CC:=clang -m32
-CXX:=clang++ -m32
+CC:=clang -m64
+CXX:=clang++ -m64
 EXE_POSTFIX:=_osx
 endif
 
@@ -194,7 +194,7 @@ CFG_INC:=-I../../public -I../../common -I../../public/tier0 \
 	-I../../public/tier1 -I../../public/tier2 -I../../public/vstdlib
 
 
-CFLAGS=-D_POSIX -DPOSIX -DGNUC -DNDEBUG $(CONFIG_DEPENDENT_FLAGS) -msse -mmmx -pipe -w -fpermissive -fPIC $(CFG_INC)
+CFLAGS=-D_POSIX -DPOSIX -DGNUC -DNDEBUG $(CONFIG_DEPENDENT_FLAGS) -Wno-c++11-narrowing -msse -mmmx -pipe -w -fpermissive -fPIC $(CFG_INC)
 ifeq "$(STEAM_BRANCH)" "1"
 CFLAGS+= -DSTEAM
 endif
@@ -203,7 +203,7 @@ endif
 ifeq "$(OS)" "Darwin"
 CFLAGS+=-I$(SDKROOT)/usr/include/malloc
 CFLAGS+= -DOSX -D_OSX
-CFLAGS+= -arch i386 -fasm-blocks
+CFLAGS+= -arch x86_64 -fasm-blocks -DPLATFORM_64BITS=1
 endif
 
 ifeq "$(OS)" "Linux"
@@ -227,7 +227,7 @@ LINK+=-liconv -framework Foundation
 endif
 
 ifeq "$(OS)" "Darwin"
-LINK+= -arch i386
+LINK+= -arch x86_64
 endif
 
 
@@ -294,5 +294,4 @@ $(OUTDIR)/utils/binlaunch/%.o : ../binlaunch/%.cpp
 TAGS:
 	@find . -name '*.cpp' -print0 | xargs -0 etags --declarations --ignore-indentation
 	@find . -name '*.h' -print0 | xargs -0 etags --language=c++ --declarations --ignore-indentation --append
-	@find . -name '*.c' -print0 | xargs -0 etags --declarations --ignore-indentation --append
-
+	@find . -name '*.c' -print0 | xargs -0 etags --language=c++ --declarations --ignore-indentation --append

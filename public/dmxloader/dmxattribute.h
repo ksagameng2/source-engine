@@ -86,6 +86,7 @@ public:
 
 	// Returns the size of the variables storing the various attribute types
 	static int AttributeDataSize( DmAttributeType_t type );
+	static DmAttributeType_t ArrayAttributeBasicType( DmAttributeType_t type );
 
 private:
 	CDmxAttribute( const char *pAttributeName );
@@ -94,10 +95,15 @@ private:
 
 	// Allocate, free memory for data
 	void AllocateDataMemory( DmAttributeType_t type );
+	void AllocateDataMemory_AndConstruct( DmAttributeType_t type );
 	void FreeDataMemory( );
 
 	// Untyped method for setting used by unpack
 	void SetValue( DmAttributeType_t type, const void *pSrc, int nLen );
+	void SetArrayValue( DmAttributeType_t type, const void *pSrc, int nDataTypeSize, int nArrayLength, int nSrcStride );
+	void GetArrayValue( DmAttributeType_t type, void *pDest, int nDataTypeSize, int nArrayLength, const char *pDefaultString = NULL ) const;
+	void SetArrayCount( int nArrayCount );
+	const void *GetArrayBase( void ) const;
 
 	DmAttributeType_t m_Type;
 	CUtlSymbol m_Name;

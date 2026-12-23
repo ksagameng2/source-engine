@@ -3329,8 +3329,25 @@ static inline halffloat_t float_f2h(float f)
 
 void convert_texture( GLenum &internalformat, GLsizei width, GLsizei height, GLenum &format, GLenum &type, void *data )
 {
-	if( format == GL_BGRA ) format = GL_RGBA;
-	if( format == GL_BGR ) format = GL_RGB;
+//	if( format == GL_BGRA ) format = GL_RGBA; //TODO: query extension so android can behave correctly	
+	if( format == GL_BGR )
+	{
+		if( data && type == GL_UNSIGNED_BYTE )
+		{
+			uint8_t *pixels = (uint8_t*)data;
+			const int count = width * height * 3;
+
+			for( int i = 0; i < count; i += 3 )
+			{
+				const uint8_t tmp = pixels[i];
+				pixels[i]     = pixels[i + 2]; // R
+				pixels[i + 2] = tmp;           // B
+			}
+		}
+
+		format = GL_RGB;
+		type = GL_UNSIGNED_BYTE;
+	}
 
 	if( format == GL_RGBA )
 	{
@@ -4093,7 +4110,7 @@ void CGLMTex::Unlock( GLMTexLockParams *params )
 	}
 }
 
-#if defined( OSX ) || defined ( ANGLE )
+#if defined( OSX ) || defined( ANGLE ) || defined( IOS )
 
 void CGLMTex::HandleSRGBMismatch( bool srgb, int &srgbFlipCount )
 {

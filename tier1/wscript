@@ -56,7 +56,9 @@ def build(bld):
 		'utlbuffer.cpp',
 		'utlbufferutil.cpp',
 		'utlstring.cpp',
-		'utlsymbol.cpp'
+		'utlsymbol.cpp',
+		'utlsoacontainer.cpp',
+		'exprevaluator.cpp',
 	]
 
 	if bld.env.DEST_OS == 'win32':

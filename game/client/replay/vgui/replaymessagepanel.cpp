@@ -173,7 +173,7 @@ ReplayMessagePanelHandle_t GetReplayMessagePanelHandle( CReplayMessagePanel *pPa
 }
 
 CReplayMessagePanel::CReplayMessagePanel( const char *pLocalizeName, float flDuration, bool bUrgent )
-:	EditablePanel( g_pClientMode->GetViewport(), "ReplayMessagePanel" ),
+:	EditablePanel( GetClientMode()->GetViewport(), "ReplayMessagePanel" ),
 	m_bUrgent( bUrgent )
 {
 	m_flShowStartTime = 0;

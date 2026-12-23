@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//====== Copyright © 1996-2005, Valve Corporation, All rights reserved. =======
 //
 // Purpose: 
 //
@@ -10,20 +10,31 @@
 #pragma once
 #endif
 
-#include "UtlCachedFileData.h"
-#include "SoundEmitterSystem/isoundemittersystembase.h"
+#include "utlcachedfiledata.h"
+#include "soundemittersystem/isoundemittersystembase.h"
 
 #define MODELSOUNDSCACHE_VERSION		5
 
 class CStudioHdr;
 
+
+class CModelSoundsCacheListLess
+{
+public:
+	bool Less( const int &lhs, const int &rhs, void *pCtx )
+	{
+		return lhs < rhs;
+	}
+};
+
+
 #pragma pack(1)
 class CModelSoundsCache : public IBaseCacheInfo
 {
 public:
-	CUtlVector< unsigned short > sounds;
+	CUtlSortVector< int, CModelSoundsCacheListLess > sounds;
 
-	CModelSoundsCache() = default;
+	CModelSoundsCache();
 	CModelSoundsCache( const CModelSoundsCache& src );
 
 	void PrecacheSoundList();
@@ -32,8 +43,8 @@ public:
 	virtual void Restore( CUtlBuffer& buf  );
 	virtual void Rebuild( char const *filename );
 
-	static void FindOrAddScriptSound( CUtlVector< unsigned short >& sounds, char const *soundname );
-	static void BuildAnimationEventSoundList( CStudioHdr *hdr, CUtlVector< unsigned short >& sounds );
+	static void FindOrAddScriptSound( CUtlSortVector< int, CModelSoundsCacheListLess >& sounds, char const *soundname );
+	static void BuildAnimationEventSoundList( CStudioHdr *hdr, CUtlSortVector< int, CModelSoundsCacheListLess >& sounds );
 private:
 	char const *GetSoundName( int index );
 };

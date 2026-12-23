@@ -42,6 +42,7 @@ typedef union
 
 typedef fltx4 i32x4;
 typedef fltx4 u32x4;
+typedef fltx4 bi32x4;
 
 #elif ( defined( _X360 ) )
 
@@ -56,12 +57,14 @@ typedef union
 typedef __vector4 fltx4;
 typedef __vector4 i32x4; // a VMX register; just a way of making it explicit that we're doing integer ops.
 typedef __vector4 u32x4; // a VMX register; just a way of making it explicit that we're doing unsigned integer ops.
+typedef fltx4 bi32x4;
 
 #else
 
 typedef __m128 fltx4;
 typedef __m128 i32x4;
 typedef __m128 u32x4;
+typedef fltx4 bi32x4;
 
 #endif
 
@@ -169,7 +172,8 @@ extern const fltx4 Four_NegativeOnes;							// -1 -1 -1 -1
 #endif
 extern const fltx4 Four_FLT_MAX;								// FLT_MAX, FLT_MAX, FLT_MAX, FLT_MAX
 extern const fltx4 Four_Negative_FLT_MAX;						// -FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX
-extern const fltx4 g_SIMD_0123;									// 0 1 2 3 as float
+extern const fltx4 g_SIMD_0123;
+extern const fltx4 g_SIMD_Identity[4];									// 0 1 2 3 as float
 
 // external aligned integer constants
 extern const ALIGN16 uint32 g_SIMD_clear_signmask[] ALIGN16_POST;			// 0x7fffffff x 4
@@ -179,6 +183,7 @@ extern const ALIGN16 uint32 g_SIMD_clear_wmask[] ALIGN16_POST;			// -1 -1 -1 0
 extern const ALIGN16 uint32 g_SIMD_ComponentMask[4][4] ALIGN16_POST;		// [0xFFFFFFFF 0 0 0], [0 0xFFFFFFFF 0 0], [0 0 0xFFFFFFFF 0], [0 0 0 0xFFFFFFFF]
 extern const ALIGN16 uint32 g_SIMD_AllOnesMask[] ALIGN16_POST;			// ~0,~0,~0,~0
 extern const ALIGN16 uint32 g_SIMD_Low16BitsMask[] ALIGN16_POST;			// 0xffff x 4
+extern const int32 ALIGN16 g_SIMD_EveryOtherMask[] ALIGN16_POST;			// 0, ~0, 0, ~0
 
 // this mask is used for skipping the tail of things. If you have N elements in an array, and wish
 // to mask out the tail, g_SIMD_SkipTailMask[N & 3] what you want to use for the last iteration.
@@ -623,6 +628,12 @@ FORCEINLINE fltx4 ReplicateX4( float flValue )					//  a,a,a,a
 	SubFloat( retVal, 2 ) = flValue;
 	SubFloat( retVal, 3 ) = flValue;
 	return retVal;
+}
+
+FORCEINLINE fltx4 ReplicateX4( const float *pValue )					//  a,a,a,a
+{
+	Assert( pValue );
+	return ReplicateX4( *pValue );
 }
 
 /// replicate a single 32 bit integer value to all 4 components of an m128
@@ -1824,6 +1835,12 @@ FORCEINLINE fltx4 ReplicateX4( float flValue )
 	return _mm_shuffle_ps( value, value, 0 );
 }
 
+FORCEINLINE fltx4 ReplicateX4( const float *pValue )
+{
+	Assert( pValue );
+	return ReplicateX4( *pValue );
+}
+
 
 FORCEINLINE float SubFloat( const fltx4 & a, int idx )
 {
@@ -2174,10 +2191,18 @@ fltx4 fabs( const fltx4 & x );
 // VMX, which has a native floor op.
 FORCEINLINE fltx4 FloorSIMD( const fltx4 &val )
 {
+#if defined( __aarch64__ ) || ( defined( __ARM_NEON ) && __ARM_ARCH >= 8 )
+	return vrndmq_f32( val );
+#elif defined( __SSE4_1__ )
+	return _mm_floor_ps( val );
+#elif defined( __FAST_MATH__ )
+	return LoadUnalignedSIMD( (const float[4]){ floorf( SubFloat( val, 0 ) ), floorf( SubFloat( val, 1 ) ), floorf( SubFloat( val, 2 ) ), floorf( SubFloat( val, 3 ) ) } );
+#else
 	fltx4 fl4Abs = fabs( val );
 	fltx4 ival = SubSIMD( AddSIMD( fl4Abs, Four_2ToThe23s ), Four_2ToThe23s );
 	ival = MaskedAssign( CmpGtSIMD( ival, fl4Abs ), SubSIMD( ival, Four_Ones ), ival );
 	return XorSIMD( ival, XorSIMD( val, fl4Abs ) );			// restore sign bits
+#endif
 }
 
 
@@ -2444,7 +2469,141 @@ FORCEINLINE void ConvertStoreAsIntsSIMD(intx4 * RESTRICT pDest, const fltx4 &vSr
 
 #endif
 
+//---------------------------------------------------------------------
+// Shared SIMD helpers.
+//
+// These were introduced by the Portal 2 mathlib and are used by the
+// particle and portal gameplay code. They are implemented in terms of
+// the per-platform primitives above, so they work on x86, x86-64, ARM
+// (through sse2neon), ARM64 and X360.
+//---------------------------------------------------------------------
+FORCEINLINE bool IsAnyTrue( const fltx4 & a )
+{
+	return ( 0 != TestSignSIMD( a ) );
+}
 
+#if defined( DIFFERENT_NATIVE_VECTOR_TYPES )
+FORCEINLINE bool IsAnyTrue( const bi32x4 & a )
+{
+	return ( 0 != TestSignSIMD( a ) );
+}
+#endif
+
+// e^x for all 4 components. (ExpSIMD above is 2^x.)
+FORCEINLINE fltx4 NatExpSIMD( const fltx4 & val )
+{
+	fltx4 ret;
+	SubFloat( ret, 0 ) = exp( SubFloat( val, 0 ) );
+	SubFloat( ret, 1 ) = exp( SubFloat( val, 1 ) );
+	SubFloat( ret, 2 ) = exp( SubFloat( val, 2 ) );
+	SubFloat( ret, 3 ) = exp( SubFloat( val, 3 ) );
+	return ret;
+}
+
+FORCEINLINE fltx4 DivEstSIMD( const fltx4 & a, const fltx4 & b )	// a/b
+{
+	return DivSIMD( a, b );
+}
+
+FORCEINLINE fltx4 LerpSIMD( const fltx4 & percent, const fltx4 & a, const fltx4 & b )
+{
+	return AddSIMD( a, MulSIMD( SubSIMD( b, a ), percent ) );
+}
+
+// Remap val from the clamped range [a,b] into the range [c,d].
+FORCEINLINE fltx4 RemapValClampedSIMD( const fltx4 & val, const fltx4 & a, const fltx4 & b, const fltx4 & c, const fltx4 & d )
+{
+	fltx4 range = MaskedAssign( CmpEqSIMD( a, b ), Four_Ones, SubSIMD( b, a ) );
+	fltx4 cVal = MaxSIMD( Four_Zeros, MinSIMD( Four_Ones, DivSIMD( SubSIMD( val, a ), range ) ) );
+	return LerpSIMD( cVal, c, d );
+}
+
+FORCEINLINE fltx4 SetWFromXSIMD( const fltx4 & a, const fltx4 & x )
+{
+	return SetWSIMD( a, SplatXSIMD( x ) );
+}
+
+FORCEINLINE fltx4 SetWFromYSIMD( const fltx4 & a, const fltx4 & y )
+{
+	return SetWSIMD( a, SplatYSIMD( y ) );
+}
+
+FORCEINLINE fltx4 SetWFromZSIMD( const fltx4 & a, const fltx4 & z )
+{
+	return SetWSIMD( a, SplatZSIMD( z ) );
+}
+
+// a={ a.x, a.z, b.x, b.z }
+// combine two fltx4s by throwing away every other field.
+FORCEINLINE fltx4 CompressSIMD( const fltx4 & a, const fltx4 & b )
+{
+#if defined( _SSE1 )
+	return _mm_shuffle_ps( a, b, MM_SHUFFLE_REV( 0, 2, 0, 2 ) );
+#else
+	fltx4 ret;
+	SubFloat( ret, 0 ) = SubFloat( a, 0 );
+	SubFloat( ret, 1 ) = SubFloat( a, 2 );
+	SubFloat( ret, 2 ) = SubFloat( b, 0 );
+	SubFloat( ret, 3 ) = SubFloat( b, 2 );
+	return ret;
+#endif
+}
+
+// a={ a.x, b.x, c.x, d.x }
+// combine 4 fltx4s by throwing away 3/4s of the fields
+FORCEINLINE fltx4 Compress4SIMD( const fltx4 & a, const fltx4 & b, const fltx4 & c, const fltx4 & d )
+{
+#if defined( _SSE1 )
+	fltx4 aacc = _mm_shuffle_ps( a, c, MM_SHUFFLE_REV( 0, 0, 0, 0 ) );
+	fltx4 bbdd = _mm_shuffle_ps( b, d, MM_SHUFFLE_REV( 0, 0, 0, 0 ) );
+	return MaskedAssign( LoadAlignedSIMD( g_SIMD_EveryOtherMask ), bbdd, aacc );
+#else
+	fltx4 ret;
+	SubFloat( ret, 0 ) = SubFloat( a, 0 );
+	SubFloat( ret, 1 ) = SubFloat( b, 0 );
+	SubFloat( ret, 2 ) = SubFloat( c, 0 );
+	SubFloat( ret, 3 ) = SubFloat( d, 0 );
+	return ret;
+#endif
+}
+
+FORCEINLINE fltx4 CrossProductSIMD( const fltx4 & A, const fltx4 & B )
+{
+#if defined( _X360 )
+	return XMVector3Cross( A, B );
+#elif defined( _SSE1 )
+	fltx4 A1 = _mm_shuffle_ps( A, A, MM_SHUFFLE_REV( 1, 2, 0, 3 ) );
+	fltx4 B1 = _mm_shuffle_ps( B, B, MM_SHUFFLE_REV( 2, 0, 1, 3 ) );
+	fltx4 Result1 = MulSIMD( A1, B1 );
+	fltx4 A2 = _mm_shuffle_ps( A, A, MM_SHUFFLE_REV( 2, 0, 1, 3 ) );
+	fltx4 B2 = _mm_shuffle_ps( B, B, MM_SHUFFLE_REV( 1, 2, 0, 3 ) );
+	fltx4 Result2 = MulSIMD( A2, B2 );
+	return SubSIMD( Result1, Result2 );
+#else
+	fltx4 CrossVal;
+	SubFloat( CrossVal, 0 ) = SubFloat( A, 1 ) * SubFloat( B, 2 ) - SubFloat( A, 2 ) * SubFloat( B, 1 );
+	SubFloat( CrossVal, 1 ) = SubFloat( A, 2 ) * SubFloat( B, 0 ) - SubFloat( A, 0 ) * SubFloat( B, 2 );
+	SubFloat( CrossVal, 2 ) = SubFloat( A, 0 ) * SubFloat( B, 1 ) - SubFloat( A, 1 ) * SubFloat( B, 0 );
+	SubFloat( CrossVal, 3 ) = 0.0f;
+	return CrossVal;
+#endif
+}
+
+inline const fltx4 Length3SIMD( const fltx4 vec )
+{
+	fltx4 scLengthSqr = Dot3SIMD( vec, vec );
+	bi32x4 isSignificant = CmpGtSIMD( scLengthSqr, Four_Epsilons );
+	fltx4 scLengthInv = ReciprocalSqrtSIMD( scLengthSqr );
+	return AndSIMD( isSignificant, MulSIMD( scLengthInv, scLengthSqr ) );
+}
+
+inline const fltx4 Normalized3SIMD( const fltx4 vec )
+{
+	fltx4 scLengthSqr = Dot3SIMD( vec, vec );
+	bi32x4 isSignificant = CmpGtSIMD( scLengthSqr, Four_Epsilons );
+	fltx4 scLengthInv = ReciprocalSqrtSIMD( scLengthSqr );
+	return AndSIMD( isSignificant, MulSIMD( vec, scLengthInv ) );
+}
 
 /// class FourVectors stores 4 independent vectors for use in SIMD processing. These vectors are
 /// stored in the format x x x x y y y y z z z z so that they can be efficiently SIMD-accelerated.
@@ -2475,6 +2634,15 @@ public:
 		x=AddSIMD(x,b.x);
 		y=AddSIMD(y,b.y);
 		z=AddSIMD(z,b.z);
+	}
+
+	FORCEINLINE FourVectors operator+(FourVectors const &b)			//< add 4 vectors to another 4 vectors
+	{
+		FourVectors result;
+		result.x=AddSIMD(x,b.x);
+		result.y=AddSIMD(y,b.y);
+		result.z=AddSIMD(z,b.z);
+		return result;
 	}
 
 	FORCEINLINE void operator-=(FourVectors const &b)			//< subtract 4 vectors from another 4
@@ -2550,6 +2718,7 @@ public:
 	/// number of vectors to rotate. The third is the matrix.
 	static void RotateManyBy(FourVectors * RESTRICT pVectors, unsigned int numVectors, const matrix3x4_t& rotationMatrix );
 
+	static void RotateManyBy(FourVectors * RESTRICT pVectors, unsigned int numVectors, const matrix3x4_t& rotationMatrix, FourVectors * RESTRICT pOut );
 	/// Assume the vectors are points, and transform them in place by the matrix.
 	inline void TransformBy(const matrix3x4_t& matrix);
 
@@ -2611,6 +2780,12 @@ public:
 		x=src.x;
 		y=src.y;
 		z=src.z;
+	}
+
+	FORCEINLINE FourVectors( float a )
+	{
+		fltx4 aReplicated = ReplicateX4( a );
+		x = y = z = aReplicated;
 	}
 
 	FourVectors( fltx4 x, fltx4 y, fltx4 z )
@@ -2695,6 +2870,36 @@ public:
 		LoadAndSwizzleAligned( &a.x, &b.x, &c.x, &d.x );
 	}
 
+	FORCEINLINE void LoadAndSwizzle(Vector const &a)
+	{
+		LoadAndSwizzle( a, a, a, a );
+	}
+
+	FORCEINLINE void Load( const float &a, const float &b, const float &c, const float &d )
+	{
+#if defined( _X360 ) || defined( _PS3 )
+		fltx4 temp[4];
+		temp[0] = LoadUnalignedFloatSIMD( &a );
+		temp[1] = LoadUnalignedFloatSIMD( &b ); 
+		temp[2] = LoadUnalignedFloatSIMD( &c );
+		temp[3] = LoadUnalignedFloatSIMD( &d );
+		y = VectorMergeHighSIMD( temp[0], temp[2] ); // ac__
+		z = VectorMergeHighSIMD( temp[1], temp[3] ); // bd__
+
+		x = VectorMergeHighSIMD( y, z ); // abcd
+		y = x;
+		z = x;
+#else
+		ALIGN16 float temp[4];
+		temp[0] = a; temp[1] = b; temp[2] = c; temp[3] = d;
+		fltx4 v = LoadAlignedSIMD( temp );
+		x = v;
+		y = v;
+		z = v;
+#endif
+	}
+
+
 	/// return the squared length of all 4 vectors
 	FORCEINLINE fltx4 length2(void) const
 	{
@@ -2742,6 +2947,44 @@ public:
 
 	}
 	
+	/// Unpack a FourVectors back into four horizontal fltx4s.
+	/// Since the FourVectors doesn't store a w row, you can optionally
+	/// specify your own; otherwise it will be 0.
+	/// This function ABSOLUTELY MUST be inlined or the reference parameters will
+	/// induce a severe load-hit-store.
+	FORCEINLINE void TransposeOnto( fltx4 &out0, fltx4 &out1, fltx4 &out2, fltx4 &out3, FLTX4 w = Four_Zeros ) const
+	{
+		// TransposeSIMD has large sub-expressions that the compiler can't eliminate on x360
+		// use an unfolded implementation here
+#if defined( _X360 ) || defined( _PS3 )
+		fltx4 r0 = VectorMergeHighSIMD( x, z );
+		fltx4 r1 = VectorMergeHighSIMD( y, w );
+		fltx4 r2 = VectorMergeLowSIMD( x, z );
+		fltx4 r3 = VectorMergeLowSIMD( y, w );
+
+		out0 = VectorMergeHighSIMD( r0, r1 );
+		out1 = VectorMergeLowSIMD( r0, r1 );
+		out2 = VectorMergeHighSIMD( r2, r3 );
+		out3 = VectorMergeLowSIMD( r2, r3 );
+#else
+		out0 = x;
+		out1 = y;
+		out2 = z;
+		out3 = w;
+
+		TransposeSIMD( out0, out1, out2, out3 );
+#endif
+	}
+
+	/// Store a FourVectors into four NON-CONTIGUOUS Vector*'s.
+	FORCEINLINE void StoreUnalignedVector3SIMD( Vector * RESTRICT out0, Vector * RESTRICT out1, Vector * RESTRICT out2, Vector * RESTRICT out3 ) const;
+
+	/// Find the closest point on the (infinite) line through vLineA and vLineB for
+	/// each of the 4 vectors in P. If outT is supplied it receives the parametric
+	/// position along the line for each vector.
+	static void CalcClosestPointOnLineSIMD( const FourVectors &P, const FourVectors &vLineA, const FourVectors &vLineB, FourVectors &vClosest, fltx4 *outT = 0 );
+	static fltx4 CalcClosestPointToLineTSIMD( const FourVectors &P, const FourVectors &vLineA, const FourVectors &vLineB, FourVectors &vDir );
+
 	FORCEINLINE fltx4 TValueOfClosestPointOnLine( FourVectors const &p0, FourVectors const &p1 ) const
 	{
 		FourVectors lineDelta = p1;
@@ -2770,6 +3013,50 @@ public:
 	}
 
 };
+
+FORCEINLINE void FourVectors::StoreUnalignedVector3SIMD( Vector * RESTRICT out0, Vector * RESTRICT out1, Vector * RESTRICT out2, Vector * RESTRICT out3 ) const
+{
+#if defined( _X360 )
+	fltx4 x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3;
+	x0 = SplatXSIMD( x );
+	x1 = SplatYSIMD( x );
+	x2 = SplatZSIMD( x );
+	x3 = SplatWSIMD( x );
+
+	y0 = SplatXSIMD( y );
+	y1 = SplatYSIMD( y );
+	y2 = SplatZSIMD( y );
+	y3 = SplatWSIMD( y );
+
+	z0 = SplatXSIMD( z );
+	z1 = SplatYSIMD( z );
+	z2 = SplatZSIMD( z );
+	z3 = SplatWSIMD( z );
+
+	__stvewx( x0, out0->Base(), 0 );
+	__stvewx( y0, out0->Base(), 4 );
+	__stvewx( z0, out0->Base(), 8 );
+
+	__stvewx( x1, out1->Base(), 0 );
+	__stvewx( y1, out1->Base(), 4 );
+	__stvewx( z1, out1->Base(), 8 );
+
+	__stvewx( x2, out2->Base(), 0 );
+	__stvewx( y2, out2->Base(), 4 );
+	__stvewx( z2, out2->Base(), 8 );
+
+	__stvewx( x3, out3->Base(), 0 );
+	__stvewx( y3, out3->Base(), 4 );
+	__stvewx( z3, out3->Base(), 8 );
+#else
+	fltx4 a, b, c, d;
+	TransposeOnto( a, b, c, d );
+	StoreUnaligned3SIMD( out0->Base(), a );
+	StoreUnaligned3SIMD( out1->Base(), b );
+	StoreUnaligned3SIMD( out2->Base(), c );
+	StoreUnaligned3SIMD( out3->Base(), d );
+#endif
+}
 
 /// form 4 cross products
 inline FourVectors operator ^(const FourVectors &a, const FourVectors &b)
@@ -2800,6 +3087,82 @@ inline FourVectors minimum(const FourVectors &a, const FourVectors &b)
 	ret.z=MinSIMD(a.z,b.z);
 	return ret;
 }
+
+//
+inline FourVectors Mul( const FourVectors &a, const fltx4 &b )	
+{
+	FourVectors ret;
+	ret.x = MulSIMD( a.x, b );
+	ret.y = MulSIMD( a.y, b );
+	ret.z = MulSIMD( a.z, b );
+	return ret;
+}
+
+inline FourVectors Mul( const FourVectors &a, const FourVectors &b )	
+{
+	FourVectors ret;
+	ret.x = MulSIMD( a.x, b.x );
+	ret.y = MulSIMD( a.y, b.y );
+	ret.z = MulSIMD( a.z, b.z );
+	return ret;
+}
+
+inline FourVectors Madd( const FourVectors &a, const fltx4 &b, const FourVectors &c )	// a*b + c
+{
+	FourVectors ret;
+	ret.x = MaddSIMD( a.x, b, c.x );
+	ret.y = MaddSIMD( a.y, b, c.y );
+	ret.z = MaddSIMD( a.z, b, c.z );
+	return ret;
+}
+
+
+inline FourVectors operator-(const FourVectors &a, const FourVectors &b)
+{
+	FourVectors ret;
+	ret.x=SubSIMD(a.x,b.x);
+	ret.y=SubSIMD(a.y,b.y);
+	ret.z=SubSIMD(a.z,b.z);
+	return ret;
+}
+
+FORCEINLINE FourVectors RotateLeft( const FourVectors &src )
+{
+	FourVectors ret;
+	ret.x = RotateLeft( src.x );
+	ret.y = RotateLeft( src.y );
+	ret.z = RotateLeft( src.z );
+	return ret;
+}
+
+FORCEINLINE FourVectors RotateRight( const FourVectors &src )
+{
+	FourVectors ret;
+	ret.x = RotateRight( src.x );
+	ret.y = RotateRight( src.y );
+	ret.z = RotateRight( src.z );
+	return ret;
+}
+FORCEINLINE FourVectors MaskedAssign( const fltx4 & ReplacementMask, const FourVectors & NewValue, const FourVectors & OldValue )
+{
+	FourVectors ret;
+	ret.x = MaskedAssign( ReplacementMask, NewValue.x, OldValue.x );
+	ret.y = MaskedAssign( ReplacementMask, NewValue.y, OldValue.y );
+	ret.z = MaskedAssign( ReplacementMask, NewValue.z, OldValue.z );
+	return ret;
+}
+
+/// normalize all 4 vectors in place. not mega-accurate (uses reciprocal approximation instruction)
+FORCEINLINE FourVectors VectorNormalizeFast( const FourVectors &src )
+{
+	fltx4 mag_sq = ReciprocalSqrtEstSIMD( src * src );					// *(1.0/sqrt(length^2))
+	FourVectors result;
+	result.x = MulSIMD( src.x, mag_sq );			
+	result.y = MulSIMD( src.y, mag_sq );			
+	result.z = MulSIMD( src.z, mag_sq );			
+	return result;
+}
+
 
 /// calculate reflection vector. incident and normal dir assumed normalized
 FORCEINLINE FourVectors VectorReflect( const FourVectors &incident, const FourVectors &normal )
@@ -2934,6 +3297,12 @@ FourVectors CurlNoiseSIMD( FourVectors const &v );
 inline fltx4 fabs( const fltx4 & x )
 {
 	return AndSIMD( x, LoadAlignedSIMD( g_SIMD_clear_signmask ) );
+}
+
+// Convenience version
+inline fltx4 AbsSIMD( const fltx4 & x )
+{
+	return fabs( x );
 }
 
 /// negate all four components of a SIMD packed single

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -32,7 +32,7 @@
 	#include "portal_util_shared.h"
 #endif
 
-#ifdef HL2_DLL
+#ifdef HL2_EPISODIC
 	extern int g_interactionPlayerLaunchedRPG;
 #endif
 
@@ -141,9 +141,13 @@ CMissile::~CMissile()
 //-----------------------------------------------------------------------------
 void CMissile::Precache( void )
 {
+	BaseClass::Precache();
+
 	PrecacheModel( "models/weapons/w_missile.mdl" );
 	PrecacheModel( "models/weapons/w_missile_launch.mdl" );
 	PrecacheModel( "models/weapons/w_missile_closed.mdl" );
+
+	PrecacheEffect( "RPGShotDown" );
 }
 
 
@@ -985,6 +989,17 @@ CAPCMissile::~CAPCMissile()
 
 
 //-----------------------------------------------------------------------------
+// Purpose: 
+//-----------------------------------------------------------------------------
+void CAPCMissile::Precache( void )
+{
+	BaseClass::Precache();
+
+	PrecacheEffect( "WaterSurfaceExplosion" );
+}
+
+
+//-----------------------------------------------------------------------------
 // Shared initialization code
 //-----------------------------------------------------------------------------
 void CAPCMissile::Init()
@@ -1491,12 +1506,79 @@ void CWeaponRPG::Activate( void )
 
 //-----------------------------------------------------------------------------
 // Purpose: 
+//-----------------------------------------------------------------------------
+void CWeaponRPG::Operator_ForceNPCFire( CBaseCombatCharacter *pOperator, bool bSecondary, CBaseEntity *pTarget )
+{
+	// Ensure we have enough rounds in the clip
+	m_iClip1++;
+
+	Vector vecShootOrigin;
+	QAngle	angShootDir;
+	GetAttachment( LookupAttachment( "muzzle" ), vecShootOrigin, angShootDir );
+
+	if ( pTarget )
+	{
+		Vector vecShootDir;
+		vecShootDir = pTarget->WorldSpaceCenter() - vecShootOrigin;
+		VectorAngles( vecShootDir, angShootDir );
+	}
+
+	m_hMissile = CMissile::Create( vecShootOrigin, angShootDir, pOperator->edict() );
+
+	m_hMissile->m_hOwner = this;
+
+	// If the shot is clear to the player, give the missile a grace period
+	m_hMissile->SetGracePeriod( 0.3 );
+
+	DecrementAmmo( pOperator );
+
+	SendWeaponAnim( ACT_VM_PRIMARYATTACK );
+	WeaponSound( SINGLE );
+
+	m_iPrimaryAttacks++;
+
+	CSoundEnt::InsertSound( SOUND_COMBAT, GetAbsOrigin(), 1000, 0.2, GetOwner(), SOUNDENT_CHANNEL_WEAPON );
+
+	// Check to see if we should trigger any RPG firing triggers
+	int iCount = g_hWeaponFireTriggers.Count();
+	for ( int i = 0; i < iCount; i++ )
+	{
+		if ( g_hWeaponFireTriggers[i]->IsTouching( pOperator ) )
+		{
+			if ( FClassnameIs( g_hWeaponFireTriggers[i], "trigger_rpgfire" ) )
+			{
+				g_hWeaponFireTriggers[i]->ActivateMultiTrigger( pOperator );
+			}
+		}
+	}
+
+#ifdef HL2_EPISODIC
+	if( hl2_episodic.GetBool() )
+	{
+		CAI_BaseNPC **ppAIs = g_AI_Manager.AccessAIs();
+		int nAIs = g_AI_Manager.NumAIs();
+
+		string_t iszStriderClassname = AllocPooledString( "npc_strider" );
+
+		for ( int i = 0; i < nAIs; i++ )
+		{
+			if( ppAIs[ i ]->m_iClassname == iszStriderClassname )
+			{
+				ppAIs[ i ]->DispatchInteraction( g_interactionPlayerLaunchedRPG, NULL, m_hMissile );
+			}
+		}
+	}
+#endif // HL2_EPISODIC
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: 
 // Input  : *pEvent - 
 //			*pOperator - 
 //-----------------------------------------------------------------------------
 void CWeaponRPG::Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatCharacter *pOperator )
 {
-	switch( pEvent->event )
+	switch( pEvent->Event() )
 	{
 		case EVENT_WEAPON_SMG1:
 		{
@@ -1604,7 +1686,19 @@ void CWeaponRPG::PrimaryAttack( void )
 
 	Vector	vForward, vRight, vUp;
 
-	pOwner->EyeVectors( &vForward, &vRight, &vUp );
+	// TrackIR
+	if ( IsHeadTrackingEnabled() )
+	{
+		QAngle angles;
+		Vector vAim = pOwner->GetAutoaimVector(AUTOAIM_5DEGREES);
+		VectorAngles(vAim, angles);
+		AngleVectors( angles, &vForward, &vRight, &vUp );
+	}
+	else
+	{
+		pOwner->EyeVectors( &vForward, &vRight, &vUp );
+	}
+	// TrackIR
 
 	Vector	muzzlePoint = pOwner->Weapon_ShootPosition() + vForward * 12.0f + vRight * 6.0f + vUp * -3.0f;
 
@@ -1634,7 +1728,9 @@ void CWeaponRPG::PrimaryAttack( void )
 	pOwner->RumbleEffect( RUMBLE_SHOTGUN_SINGLE, 0, RUMBLE_FLAG_RESTART );
 
 	m_iPrimaryAttacks++;
+#if !defined( NO_STEAM )
 	gamestats->Event_WeaponFired( pOwner, true, GetClassname() );
+#endif
 
 	CSoundEnt::InsertSound( SOUND_COMBAT, GetAbsOrigin(), 1000, 0.2, GetOwner(), SOUNDENT_CHANNEL_WEAPON );
 
@@ -1651,6 +1747,7 @@ void CWeaponRPG::PrimaryAttack( void )
 		}
 	}
 
+#ifdef HL2_EPISODIC
 	if( hl2_episodic.GetBool() )
 	{
 		CAI_BaseNPC **ppAIs = g_AI_Manager.AccessAIs();
@@ -1666,6 +1763,7 @@ void CWeaponRPG::PrimaryAttack( void )
 			}
 		}
 	}
+#endif // HL2_EPISODIC
 }
 
 //-----------------------------------------------------------------------------
@@ -1929,7 +2027,16 @@ void CWeaponRPG::UpdateLaserPosition( Vector vecMuzzlePos, Vector vecEndPos )
 		}
 		else
 		{
-			pPlayer->EyeVectors( &forward );
+			// TrackIR
+			if ( IsHeadTrackingEnabled() )
+			{
+				forward = pPlayer->GetAutoaimVector(AUTOAIM_5DEGREES);
+			}
+			else
+			{
+				pPlayer->EyeVectors( &forward );
+			}
+			// TrackIR
 		}
 
 		vecEndPos = vecMuzzlePos + ( forward * MAX_TRACE_LENGTH );

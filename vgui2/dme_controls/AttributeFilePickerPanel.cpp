@@ -23,8 +23,7 @@ using namespace vgui;
 //-----------------------------------------------------------------------------
 // Various file picker types
 //-----------------------------------------------------------------------------
-IMPLEMENT_ATTRIBUTE_FILE_PICKER( CAttributeTgaFilePickerPanel, "Choose TGA file", "TGA", "tga" );
-IMPLEMENT_ATTRIBUTE_FILE_PICKER( CAttributeDmeFilePickerPanel, "Choose DmE .xml file", "DmE XML", "xml" );
+IMPLEMENT_ATTRIBUTE_FILE_PICKER( CAttributeDmeFilePickerPanel, "Choose DMX file", "DMX", "dmx" );
 IMPLEMENT_ATTRIBUTE_FILE_PICKER( CAttributeAviFilePickerPanel, "Choose AVI file", "AVI", "avi" );
 IMPLEMENT_ATTRIBUTE_FILE_PICKER( CAttributeShtFilePickerPanel, "Choose Sheet file", "SHT", "sht" );
 IMPLEMENT_ATTRIBUTE_FILE_PICKER( CAttributeRawFilePickerPanel, "Choose RAW file", "RAW", "raw" );
@@ -50,7 +49,6 @@ void CAttributeFilePickerPanel::ShowPickerDialog()
 	FileOpenDialog *pFileOpenDialog = new FileOpenDialog( this, "Choose file", true );
 	SetupFileOpenDialog( pFileOpenDialog );
 	pFileOpenDialog->AddActionSignalTarget( this );
-	pFileOpenDialog->SetDeleteSelfOnClose( true );
 	pFileOpenDialog->DoModal( true );
 	input()->SetAppModalSurface( pFileOpenDialog->GetVPanel() );
 }

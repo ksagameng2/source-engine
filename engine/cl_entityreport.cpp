@@ -510,7 +510,7 @@ void CEntityReportPanel::Paint()
 	if ( !m_hFont )
 		return;
 
-	if ( !cl.IsActive() )
+	if ( !GetBaseLocalClient().IsActive() )
 		return;
 
 	if ( !entitylist )

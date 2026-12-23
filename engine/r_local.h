@@ -59,4 +59,10 @@ inline float LightStyleValue( int style )
 	return ( float )d_lightstylevalue[style] * (1.0f / 264.0f);
 }
 
+// returns true if the LightStyleValue is != 1.0
+inline bool LightStyleIsModified( int nStyle )
+{
+	return d_lightstylevalue[nStyle] != 264 ? true : false;
+}
+
 #endif // R_LOCAL_H

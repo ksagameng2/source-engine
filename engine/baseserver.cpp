@@ -162,9 +162,9 @@ static void SvTagsChangeCallback( IConVar *pConVar, const char *pOldValue, float
 	ServerTagsCleanUp();
 
 	ConVarRef var( pConVar );
-	if ( Steam3Server().SteamGameServer() )
+//	if ( Steam3Server().SteamGameServer() )
 	{
-		Steam3Server().SteamGameServer()->SetGameTags( var.GetString() );
+//		Steam3Server().SteamGameServer()->SetGameTags( var.GetString() );
 	}
 
 	bTagsChangeCallback = false;
@@ -177,7 +177,7 @@ static ConVar	sv_enableoldqueries( "sv_enableoldqueries", "0", 0, "Enable suppor
 static ConVar	sv_password( "sv_password", "", FCVAR_NOTIFY | FCVAR_PROTECTED | FCVAR_DONTRECORD, "Server password for entry into multiplayer games" );
 ConVar			sv_tags( "sv_tags", "", FCVAR_NOTIFY, "Server tags. Used to provide extra information to clients when they're browsing for servers. Separate tags with a comma.", SvTagsChangeCallback );
 ConVar			sv_visiblemaxplayers( "sv_visiblemaxplayers", "-1", 0, "Overrides the max players reported to prospective clients" );
-ConVar			sv_alternateticks( "sv_alternateticks", ( IsX360() ) ? "1" : "0", FCVAR_SPONLY, "If set, server only simulates entities on even numbered ticks.\n" );
+ConVar			sv_alternateticks( "sv_alternateticks", "1", FCVAR_SPONLY | FCVAR_RELEASE, "If set, server only simulates entities on even numbered ticks.\n" );
 ConVar			sv_allow_wait_command( "sv_allow_wait_command", "1", FCVAR_REPLICATED, "Allow or disallow the wait command on clients connected to this server." );
 ConVar			sv_allow_color_correction( "sv_allow_color_correction", "1", FCVAR_REPLICATED, "Allow or disallow clients to use color correction on this server." );
 
@@ -221,9 +221,9 @@ static void SetMasterServerKeyValue( ISteamGameServer *pUpdater, IConVar *pConVa
 		pUpdater->SetKeyValue( var.GetName(), var.GetString() );
 	}
 
-	if ( Steam3Server().BIsActive() )
+//	if ( Steam3Server().BIsActive() )
 	{
-		sv.RecalculateTags();
+//		sv.RecalculateTags();
 	}
 }
 
@@ -233,7 +233,7 @@ static void ServerNotifyVarChangeCallback( IConVar *pConVar, const char *pOldVal
 	if ( !pConVar->IsFlagSet( FCVAR_NOTIFY ) )
 		return;
 	
-	ISteamGameServer *pUpdater = Steam3Server().SteamGameServer();
+	ISteamGameServer *pUpdater = NULL;//Steam3Server().SteamGameServer();
 	if ( !pUpdater )
 	{
 		// This will force it to send all the rules whenever the master server updater is there.
@@ -423,6 +423,33 @@ int CBaseServer::GetNextUserID()
 	return m_nUserid + 1;
 }
 
+bool CBaseServer::IsSinglePlayerGame() const
+{
+#if !defined( DEDICATED )
+	if ( sv.IsDedicated() )
+	{
+		return false;
+	}
+
+	if ( m_nMaxclients <= 1 )
+		return true;
+#endif
+	return false;
+}
+
+bool CBaseServer::IsPlayingSoloAgainstBots() const
+{
+	if ( sv.IsActive() && sv.IsMultiplayer() )
+	{
+		int nNumHumanPlayers = sv.GetNumClients() - sv.GetNumFakeClients();
+		if ( nNumHumanPlayers == 1 )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 
 /*
 ================
@@ -499,7 +526,7 @@ IClient *CBaseServer::ConnectClient ( netadr_t &adr, int protocol, int challenge
 		return NULL;
 	}
 
-	ISteamGameServer *pSteamGameServer = Steam3Server().SteamGameServer();
+	ISteamGameServer *pSteamGameServer = NULL;//Steam3Server().SteamGameServer();
 	if ( !pSteamGameServer && authProtocol == PROTOCOL_STEAM )
 	{
 		Warning("NULL ISteamGameServer in ConnectClient. Steam authentication may fail.\n");
@@ -772,7 +799,7 @@ bool CBaseServer::ProcessConnectionlessPacket(netpacket_t * packet)
 					return false;
 
 				// We don't understand it, let the master server updater at it.
-				if ( Steam3Server().SteamGameServer() && Steam3Server().IsMasterServerUpdaterSharingGameSocket() )
+/*				if ( Steam3Server().SteamGameServer() && Steam3Server().IsMasterServerUpdaterSharingGameSocket() )
 				{
 					Steam3Server().SteamGameServer()->HandleIncomingPacket( 
 						packet->message.GetBasePointer(), 
@@ -784,7 +811,7 @@ bool CBaseServer::ProcessConnectionlessPacket(netpacket_t * packet)
 					// This is where it will usually want to respond to something immediately by sending some
 					// packets, so check for that immediately.
 					ForwardPacketsFromMasterServerUpdater();
-				}
+				}*/
 			}
 
 			break;
@@ -798,7 +825,8 @@ int CBaseServer::GetNumFakeClients() const
 	int count = 0; 
 	for ( int i = 0; i < m_Clients.Count(); i++ )
 	{
-		if ( m_Clients[i]->IsFakeClient() )
+		if ( m_Clients[i]->IsConnected() &&
+			 m_Clients[i]->IsFakeClient() )
 		{
 			count++;
 		}
@@ -1498,20 +1526,6 @@ bool CBaseServer::CheckChallengeType( CBaseClient * client, int nNewUserID, neta
 		// Any rejections below this must call SendUserDisconnect
 		//
 
-		// Now that we have auth'd with steam, client->GetSteamID() is now valid and we can verify against the GC lobby
-		bool bHasGCLobby = g_iServerGameDLLVersion >= 8 && serverGameDLL->GetServerGCLobby();
-		if ( bHasGCLobby )
-		{
-			if ( !serverGameDLL->GetServerGCLobby()->SteamIDAllowedToConnect( client->m_SteamID ) )
-			{
-				ISteamGameServer *pSteamGameServer = Steam3Server().SteamGameServer();
-				if ( pSteamGameServer )
-					pSteamGameServer->SendUserDisconnect( client->m_SteamID);
-
-				RejectConnection( adr, clientChallenge, "#GameUI_ServerRejectMustUseMatchmaking" );
-				return false;
-			}
-		}
 	}
 	else
 	{
@@ -1602,6 +1616,7 @@ void CBaseServer::DisconnectClient(IClient *client, const char *reason )
 
 void CBaseServer::Clear( void )
 {
+	m_flTimescale = 1.0f;
 	if ( m_StringTables )
 	{
 		m_StringTables->RemoveAllTables();
@@ -1666,7 +1681,8 @@ void CBaseServer::RejectConnection( const netadr_t &adr, int clientChallenge, co
 
 void CBaseServer::SetPaused(bool paused)
 {
-	if ( !IsPausable() )
+	// pause request can be rejected, unpause needs to fall through
+	if ( m_State != ss_paused && !IsPausable() )
 	{
 		return;
 	}
@@ -1693,6 +1709,10 @@ void CBaseServer::SetPaused(bool paused)
 void CBaseServer::Init (bool bIsDedicated)
 {
 	m_nMaxclients = 0;
+	m_nReservationCookie = 0;
+	m_flReservationExpiryTime = 0.0f;
+	m_flTimeLastClientLeft = -1.0f;
+	m_numGameSlots = 0;
 	m_nSpawnCount = 0;
 	m_nUserid = 1;
 	m_nNumConnections = 0;
@@ -1988,6 +2008,26 @@ CBaseClient * CBaseServer::GetFreeClient( netadr_t &adr )
 			{
 				ConMsg ( "%s:reconnect\n", adr.ToString() );
 
+				for ( int k = host_state.max_splitscreen_players; k -- > 1; )
+				{
+					// Processing split screen users in reverse order
+
+					CBaseClient *& pSsUser = client->m_SplitScreenUsers[ k ];
+					if ( !pSsUser )
+						continue;
+
+					RemoveClientFromGame( pSsUser );
+
+					// perform a silent netchannel shutdown, don't send disconnect msg
+					pSsUser->m_NetChannel->Shutdown( NULL );
+					pSsUser->m_NetChannel = NULL;
+
+					pSsUser->Clear();
+
+					// Mark the split screen slot as empty
+					pSsUser = NULL;
+				}
+
 				RemoveClientFromGame( client );
 
 				// perform a silent netchannel shutdown, don't send disconnect msg
@@ -2125,6 +2165,12 @@ void CBaseServer::Shutdown( void )
 		CBaseClient * cl = m_Clients[ i ];
 		if ( cl->IsConnected() )
 		{
+			// Hack, but this forces instant cleanup
+			if ( cl->IsSplitScreenUser() )
+			{
+				cl->m_bSplitScreenUser = false;
+			}
+
 			cl->Disconnect( "Server shutting down" );
 		}
 		else
@@ -2555,4 +2601,244 @@ void CBaseServer::SetPausedForced( bool bPaused, float flDuration /*= -1.f*/ )
 
 	SVC_SetPauseTimed setpause( bPaused, m_flPausedTimeEnd );
 	BroadcastMessage( setpause );
+}
+
+CBaseClient *CBaseServer::CreateSplitClient( CUtlVector< cvar_t > &vecUserInfo, CBaseClient *pAttachedTo )
+{
+	// 0.0.0.0:0 signifies a split client. It'll plumb all the way down to winsock calls but it won't make them.
+	netadr_t adr( 0, 0 ); 
+	CBaseClient *pSplitClient = GetFreeClient( adr );
+	if ( !pSplitClient )
+	{
+		// server is full
+		return NULL;		
+	}
+
+	INetChannel *netchan = NULL;
+	netchan = NET_CreateNetChannel( m_Socket, &adr, adr.ToString(), pSplitClient, true );
+
+	m_nUserid = GetNextUserID();
+
+	// Name will be pulled from vecUserInfo!!!
+	pSplitClient->Connect( "split", m_nUserid, netchan, true, netchan->GetChallengeNr() );
+	
+	Assert( pSplitClient->m_bFakePlayer == true );
+	pSplitClient->m_bSplitScreenUser = true;
+	pSplitClient->m_pAttachedTo = pAttachedTo;
+	
+	pSplitClient->m_nSignonTick = m_nTickCount;
+
+	pSplitClient->m_bSplitAllowFastDisconnect = true;
+
+	if ( !pSplitClient->CheckConnect() )
+	{
+		pSplitClient->m_bSplitAllowFastDisconnect = false;
+		return NULL;
+	}
+
+	pSplitClient->m_bSplitAllowFastDisconnect = false;
+
+	return pSplitClient;
+}
+
+CBaseClient *CBaseServer::GetBaseUserForSplitClient( CBaseClient *pSplitUser )
+{
+	if ( pSplitUser->m_pAttachedTo )
+		return pSplitUser->m_pAttachedTo;
+
+	return pSplitUser;
+}
+
+void CBaseServer::QueueSplitScreenDisconnect( CBaseClient *pSplitHost, CBaseClient *pSplitUser )
+{
+	SplitDisconnect_t disc;
+	disc.m_pUser = pSplitHost;
+	disc.m_pSplit = pSplitUser;
+
+	m_QueuedForDisconnect.AddToTail( disc );
+}
+
+void CBaseServer::ProcessSplitScreenDisconnects()
+{
+	// Destroy it
+	for ( int i = 0; i < m_QueuedForDisconnect.Count(); ++i )
+	{
+		SplitDisconnect_t &disc = m_QueuedForDisconnect[ i ];
+		CBaseClient *pClient = disc.m_pUser;
+		for ( int j = 0; j < host_state.max_splitscreen_players; ++j )
+		{
+			if ( pClient->m_SplitScreenUsers[ j ] != disc.m_pSplit )
+				continue;
+
+			pClient->m_SplitScreenUsers[ j ] = NULL;
+			disc.m_pSplit->m_bSplitAllowFastDisconnect = true;
+			disc.m_pSplit->Disconnect( "leaving splitscreen" );
+			disc.m_pSplit->m_bSplitScreenUser = false;
+		}
+	}
+	m_QueuedForDisconnect.Purge();
+}
+
+static ConVar sv_hosting_lobby( "sv_hosting_lobby", "0", FCVAR_DEVELOPMENTONLY | FCVAR_REPLICATED );
+static ConVar sv_steamgroup_exclusive( "sv_steamgroup_exclusive", "0", FCVAR_RELEASE, "If set, only members of Steam group will be able to join the server when it's empty, public people will be able to join the server only if it has players." );
+static ConVar sv_search_key( "sv_search_key", "", FCVAR_RELEASE, "When searching for a dedicated server from lobby, restrict search to only dedicated servers having the same sv_search_key." );
+
+void CBaseServer::SetReservationCookie( uint64 uiCookie, char const *pchReasonFormat, ... )
+{
+	if ( uiCookie != m_nReservationCookie )
+	{
+		char reason[ 256 ] = { 0 };
+		va_list argptr;
+		va_start( argptr, pchReasonFormat );
+		Q_vsnprintf( reason, sizeof( reason ), pchReasonFormat, argptr );
+		va_end( argptr );
+		ConColorMsg( Color( 255, 0, 255, 255 ), "-> Reservation cookie %llx:  reason %s\n", uiCookie, reason );
+	}
+
+	m_nReservationCookie = uiCookie;
+
+	UpdateGameType();
+
+	sv_hosting_lobby.SetValue( IsReserved() );
+}
+
+void CBaseServer::Unreserve()
+{
+	if ( IsReserved() )
+	{
+		Msg( "Server was reserved for %d more seconds.  Reservation cleared.\n", (int) ( m_flReservationExpiryTime - net_time ) );
+		m_flReservationExpiryTime = 0.0f;
+		sv.UpdateHibernationState();
+	}
+	else
+	{
+		Msg( "Server is not currently reserved.\n" );
+	}
+
+	UpdateGameType();
+}
+
+char const *CBaseServer::GetGameType( EGameTypeResultType eResultType ) const
+{
+	return eResultType == EGAMETYPE_RESULTS_INCLUDE_PRIVATE ? m_GameTypePrivate.String() : m_GameTypePublic.String();
+}
+
+void CBaseServer::ClearTagStrings()
+{
+	m_GameTypePublic = "";
+	m_GameTypePrivate = "";
+}
+
+static void BuildTokenList( char const *pchString, char chDelim, CUtlVector< CUtlString > &list )
+{
+	int len = Q_strlen( pchString );
+	char *szCritBuf = (char *)stackalloc( len + 1 );
+	Q_strncpy( szCritBuf, pchString, len + 1 );
+	char *pszTok = strchr( szCritBuf, chDelim );
+	char *pszPrevTok = szCritBuf;
+
+	while ( pszTok && pszPrevTok )
+	{
+		char szTemp = *pszTok;
+		*pszTok = 0;
+		if ( *pszPrevTok )
+		{
+			list.AddToTail( CUtlString( pszPrevTok ) );
+		}
+		*pszTok = szTemp;
+		pszPrevTok = pszTok + 1;
+		pszTok = strchr( pszPrevTok, chDelim );
+	}
+
+	if ( pszPrevTok && *pszPrevTok )
+	{
+		list.AddToTail( CUtlString( pszPrevTok ) );
+	}
+}
+
+void CBaseServer::AddTagString( char const *pchString )
+{
+	if ( !pchString )
+		return;
+
+	const char *chDelim = ",";
+
+	if ( Q_strstr( pchString, chDelim ) )
+	{
+		CUtlVector< CUtlString > list;
+		BuildTokenList( pchString, *chDelim, list );
+		for ( int i = 0; i < list.Count(); ++i )
+		{
+			AddTagString( list[ i ].String() );
+		}
+		return;
+	}
+
+	bool bHadAsterisk = *pchString == '*';
+	if ( bHadAsterisk )
+	{
+		++pchString;
+	}
+
+	m_GameTypePrivate += pchString;
+	m_GameTypePrivate += chDelim;
+
+	if ( !bHadAsterisk )
+	{
+		m_GameTypePublic += pchString;
+		m_GameTypePublic += chDelim;
+	}
+}
+
+void CBaseServer::UpdateGameType()
+{
+	ClearTagStrings();
+
+	if ( serverGameDLL )
+	{
+		char szMatchMakingTags[ 1024 ] = { 0 };
+		serverGameDLL->GetMatchmakingTags( szMatchMakingTags, sizeof( szMatchMakingTags ) );
+		if ( szMatchMakingTags[ 0 ] )
+		{
+			AddTagString( szMatchMakingTags );
+		}
+	}
+
+	bool bHaveAnyClients = GetNumHumanPlayers() > 0;
+	if ( !bHaveAnyClients )
+	{
+		AddTagString( "empty" );
+	}
+
+	static ConVarRef var( "sv_tags" );
+	if ( var.IsValid() && var.GetString()[ 0 ] )
+	{
+		AddTagString( var.GetString() );
+	}
+
+	if ( IsDedicated() && !IsX360() &&
+		 !bHaveAnyClients &&
+		 !IsReserved() && !( GetNumClients() - GetNumFakeClients() ) &&
+		 !sv_steamgroup_exclusive.GetBool() )
+	{
+		AddTagString( va( "*sv_search_key_%s%d", sv_search_key.GetString(), GetHostVersion() ) );
+	}
+
+	if ( Steam3Server().SteamGameServer() )
+	{
+		Steam3Server().SteamGameServer()->SetGameTags( m_GameTypePrivate.String() );
+	}
+}
+
+int CBaseServer::GetNumHumanPlayers( void ) const
+{
+	int count = 0;
+	for ( int i = 0; i < m_Clients.Count(); i++ )
+	{
+		if ( m_Clients[ i ]->IsHumanPlayer() )
+		{
+			count++;
+		}
+	}
+	return count;
 }

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Core of the GlaDOS computer.
 //
@@ -10,14 +10,16 @@
 #include "props.h"				// CPhysicsProp base class
 #include "saverestore_utlvector.h"
 
-#define GLADOS_CORE_MODEL_NAME "models/props_bts/glados_ball_reference.mdl" 
+#include "CegClientWrapper.h"
+
+#define GLADOS_CORE_MODEL_NAME "models/npcs/personality_sphere/personality_sphere.mdl"
 
 static const char *s_pAnimateThinkContext = "Animate";
 
-#define DEFAULT_LOOK_ANINAME			"look_01"
-#define CURIOUS_LOOK_ANINAME			"look_02"
-#define AGGRESSIVE_LOOK_ANINAME			"look_03"
-#define CRAZY_LOOK_ANINAME				"look_04"
+#define DEFAULT_LOOK_ANINAME			"personality_sphere_testanim"
+#define CURIOUS_LOOK_ANINAME			"personality_sphere_testanim"
+#define AGGRESSIVE_LOOK_ANINAME			"personality_sphere_testanim"
+#define CRAZY_LOOK_ANINAME				"personality_sphere_testanim"
 
 #define DEFAULT_SKIN					0
 #define CURIOUS_SKIN					1
@@ -287,6 +289,8 @@ void CPropGladosCore::StartTalking( float flDelay )
 		StopSound( m_speechEvents[m_iSpeechIter].ToCStr() );
 	}
 
+	RANDOM_CEG_TEST_SECRET_PERIOD( 8, 20 );
+
 	m_iSpeechIter = 0;
 	SetThink( &CPropGladosCore::TalkingThink );
 	SetNextThink( gpGlobals->curtime + m_flBetweenVOPadding + flDelay );
@@ -462,11 +466,12 @@ void CPropGladosCore::SetupVOList( void )
 // Input  : pPhysGunUser - player picking up object
 //			reason - type of pickup
 //-----------------------------------------------------------------------------
-void CPropGladosCore::OnPhysGunPickup( CBasePlayer* pPhysGunUser, PhysGunPickup_t reason )
+CEG_NOINLINE void CPropGladosCore::OnPhysGunPickup( CBasePlayer* pPhysGunUser, PhysGunPickup_t reason )
 {
 	if ( m_bFirstPickup )
 	{
 		float flTalkingDelay = (CORETYPE_CURIOUS == m_iCoreType) ? (2.0f) : (0.0f);
+		CEG_PROTECT_MEMBER_FUNCTION( CPropGladosCore_OnPhysGunPickup );
 		StartTalking ( flTalkingDelay );
 	}
 

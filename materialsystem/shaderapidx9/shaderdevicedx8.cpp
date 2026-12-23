@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright (c) 1996-2008, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -7,7 +7,6 @@
 //===========================================================================//
 #define DISABLE_PROTECTED_THINGS
 #include "locald3dtypes.h"
-
 #include "shaderdevicedx8.h"
 #include "shaderapi/ishaderutil.h"
 #include "shaderapidx8_global.h"
@@ -16,13 +15,14 @@
 #include "tier2/tier2.h"
 #include "shadershadowdx8.h"
 #include "colorformatdx8.h"
-#include "materialsystem/IShader.h"
+#include "materialsystem/ishader.h"
 #include "shaderapidx8.h"
 #include "shaderapidx8_global.h"
 #include "imeshdx8.h"
 #include "materialsystem/materialsystem_config.h"
 #include "vertexshaderdx8.h"
 #include "recording.h"
+#include "vstdlib/ikeyvaluessystem.h"
 #include "winutils.h"
 #include "tier0/vprof_telemetry.h"
 
@@ -34,11 +34,11 @@ COpenGLEntryPoints *gGL = NULL;
 #define D3D_BATCH_PERF_ANALYSIS 0
 
 #if D3D_BATCH_PERF_ANALYSIS
-#if defined( DX_TO_GL_ABSTRACTION )
-#error Cannot enable D3D_BATCH_PERF_ANALYSIS when using DX_TO_GL_ABSTRACTION, use GL_BATCH_PERF_ANALYSIS instead.
-#endif
-// Define this if you want all d3d9 interfaces hooked and run through the dx9hook.h shim interfaces. For profiling, etc.
-#define DO_DX9_HOOK
+	#if defined( DX_TO_GL_ABSTRACTION )
+		#error Cannot enable D3D_BATCH_PERF_ANALYSIS when using DX_TO_GL_ABSTRACTION, use GL_BATCH_PERF_ANALYSIS instead.
+	#endif
+	// Define this if you want all d3d9 interfaces hooked and run through the dx9hook.h shim interfaces. For profiling, etc.
+	#define DO_DX9_HOOK
 #endif
 
 #ifdef DO_DX9_HOOK
@@ -62,10 +62,26 @@ static double s_rdtsc_to_ms;
 #if defined( _X360 )
 #include "xbox/xbox_console.h"
 #include "xbox/xbox_win32stubs.h"
+#include "xbox/xbox_launch.h"
 #endif
 
+#ifdef _PS3
+#include <sys/tty.h>
+#include <sysutil/sysutil_sysparam.h>
+#include "ps3\dxabstract_gcm_shared.h"
+#endif
 
-//#define DX8_COMPATABILITY_MODE
+// NOTE: This has to be the last file included!
+#include "tier0/memdbgon.h"
+
+// A logging channel used during engine initialization
+// DEFINE_LOGGING_CHANNEL_NO_TAGS( LOG_EngineInitialization, "EngineInitialization" );
+
+#if defined( _X360 )
+#define JUNE_2009_XDK_ISSUES
+#endif
+
+ConVar r_emulategl( "r_emulategl", "0" );
 
 //-----------------------------------------------------------------------------
 // Globals
@@ -85,21 +101,20 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderDeviceMgrDx8, IShaderDeviceMgr,
 IDirect3D9 *m_pD3D;
 #endif
 
-IDirect3DDevice *g_pD3DDevice = NULL;
-
-#if defined(IS_WINDOWS_PC) && defined(SHADERAPIDX9)
-// HACK: need to pass knowledge of D3D9Ex usage into callers of D3D Create* methods
-// so they do not try to specify D3DPOOL_MANAGED, which is unsupported in D3D9Ex
-bool g_ShaderDeviceUsingD3D9Ex = false;
-static ConVar mat_supports_d3d9ex( "mat_supports_d3d9ex", "0", FCVAR_HIDDEN );
-#endif
+IDirect3DDevice *g_pD3DDevice;
 
 // hook into mat_forcedynamic from the engine.
 static ConVar mat_forcedynamic( "mat_forcedynamic", "0", FCVAR_CHEAT );
 
+// Turn this on to record frames that are longer than what CERT requires on the 360.
+ConVar mat_spew_long_frames( "mat_spew_long_frames", "0", 0, "warn about frames that go over 66ms for CERT purposes." );
+
+#ifndef _PS3
 // this is hooked into the engines convar
 ConVar mat_debugalttab( "mat_debugalttab", "0", FCVAR_CHEAT );
-
+#else
+extern ConVar mat_debugalttab;
+#endif
 
 //-----------------------------------------------------------------------------
 //
@@ -114,7 +129,6 @@ ConVar mat_debugalttab( "mat_debugalttab", "0", FCVAR_CHEAT );
 CShaderDeviceMgrDx8::CShaderDeviceMgrDx8()
 {
 	m_pD3D = NULL;
-	m_bObeyDxCommandlineOverride = true;
 	m_bAdapterInfoIntialized = false;
 
 #if defined( PIX_INSTRUMENTATION ) && defined ( DX_TO_GL_ABSTRACTION ) && defined( _WIN32 )
@@ -133,6 +147,7 @@ CShaderDeviceMgrDx8::~CShaderDeviceMgrDx8()
 #ifdef OSX
 #include <Carbon/Carbon.h>
 #endif
+
 //-----------------------------------------------------------------------------
 // Connect, disconnect
 //-----------------------------------------------------------------------------
@@ -147,53 +162,10 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 	gGL = ToGLConnectLibraries( factory );
 #endif
 
-#if defined(IS_WINDOWS_PC) && defined(SHADERAPIDX9) && !defined(RECORDING) && !defined( DX_TO_GL_ABSTRACTION )
-	m_pD3D = NULL;
-
-	// Attempt to create a D3D9Ex device (Windows Vista and later) if possible
-	bool bD3D9ExForceDisable = ( CommandLine()->FindParm( "-nod3d9ex" ) != 0 ) ||
-								( CommandLine()->ParmValue( "-dxlevel", 95 ) < 90 );
-
-	bool bD3D9ExAvailable = false;
-	if ( HMODULE hMod = ::LoadLibraryA( "d3d9.dll" ) )
-	{
-		typedef HRESULT ( WINAPI *CreateD3D9ExFunc_t )( UINT, IUnknown** );
-		if ( CreateD3D9ExFunc_t pfnCreateD3D9Ex = (CreateD3D9ExFunc_t) ::GetProcAddress( hMod, "Direct3DCreate9Ex" ) )
-		{
-			IUnknown *pD3D9Ex = NULL;
-			if ( (*pfnCreateD3D9Ex)( D3D_SDK_VERSION, &pD3D9Ex ) == S_OK && pD3D9Ex )
-			{
-				bD3D9ExAvailable = true;
-				if ( bD3D9ExForceDisable )
-				{
-					pD3D9Ex->Release();
-				}
-				else
-				{
-					g_ShaderDeviceUsingD3D9Ex = true;
-					// The following is more "correct" but incompatible with the Steam overlay:
-					//pD3D9Ex->QueryInterface( IID_IDirect3D9, (void**) &m_pD3D );
-					//pD3D9Ex->Release();
-					m_pD3D = static_cast< IDirect3D9* >( pD3D9Ex );
-				}
-			}
-		}
-		::FreeLibrary( hMod );
-	}
-
-	if ( !m_pD3D )
-	{
-		g_ShaderDeviceUsingD3D9Ex = false;
-		m_pD3D = Direct3DCreate9(D3D_SDK_VERSION);
-	}
-	
-	mat_supports_d3d9ex.SetValue( bD3D9ExAvailable ? 1 : 0 );
+#if defined( DO_DX9_HOOK )
+	m_pD3D = Direct3DCreate9Hook(D3D_SDK_VERSION);
 #else
-	#if defined( DO_DX9_HOOK )
-		m_pD3D = Direct3DCreate9Hook(D3D_SDK_VERSION);
-	#else
-		m_pD3D = Direct3DCreate9(D3D_SDK_VERSION);
-	#endif
+	m_pD3D = Direct3DCreate9(D3D_SDK_VERSION);
 #endif
 
 	if ( !m_pD3D )
@@ -318,7 +290,6 @@ void CShaderDeviceMgrDx8::InitAdapterInfo()
 	m_bAdapterInfoIntialized = true;
 	m_Adapters.RemoveAll();
 
-	Assert(m_pD3D);
 	int nCount = m_pD3D->GetAdapterCount( );
 	for( int i = 0; i < nCount; ++i )
 	{
@@ -355,7 +326,7 @@ void CShaderDeviceMgrDx8::InitAdapterInfo()
 void CShaderDeviceMgrDx8::CheckBorderColorSupport( HardwareCaps_t *pCaps, int nAdapter )
 {
 #ifdef DX_TO_GL_ABSTRACTION
-	if( !IsIOS() )
+	if( true )
 #else
 	if( IsX360() )
 #endif
@@ -381,21 +352,36 @@ void CShaderDeviceMgrDx8::CheckVendorDependentShadowMappingSupport( HardwareCaps
 	}
 
 #if defined( _X360 )
-	pCaps->m_ShadowDepthTextureFormat = ReverseDepthOnX360() ? IMAGE_FORMAT_X360_DST24F : IMAGE_FORMAT_X360_DST24;
+	//pCaps->m_ShadowDepthTextureFormat = ReverseDepthOnX360() ? IMAGE_FORMAT_X360_DST24F : IMAGE_FORMAT_X360_DST24;
+	pCaps->m_ShadowDepthTextureFormat = ReverseDepthOnX360() ? IMAGE_FORMAT_D24FS8 : IMAGE_FORMAT_D24S8;
+	pCaps->m_bSupportsShadowDepthTextures = true;
+	pCaps->m_bSupportsFetch4 = false;
+	return;
+#elif defined ( _PS3 )
+	pCaps->m_NullTextureFormat = IMAGE_FORMAT_ARGB8888; 
+	if ( CommandLine()->CheckParm( "-d24shadowbuffer" ) )
+	{
+		pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_D24S8;
+	}
+	else
+	{
+		pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_D16;
+	}
 	pCaps->m_bSupportsShadowDepthTextures = true;
 	pCaps->m_bSupportsFetch4 = false;
 	return;
 #elif defined ( DX_TO_GL_ABSTRACTION )
 	// We may want to only do this on the higher-end Mac SKUs, since it's not free...
-	pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_NV_DST16; // This format shunts us down the right shader combo path
+// LINUXTODO - TODO - resolve image formats between csgo/l4d2
+//	pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_NV_DST16; // This format shunts us down the right shader combo path
+	pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_D16_SHADOW; // This format shunts us down the right shader combo path
 
 	pCaps->m_bSupportsShadowDepthTextures = true;
-
 	pCaps->m_bSupportsFetch4 = false;
 	return;
 #endif
 
-	if ( IsPC() || !IsX360() )
+	if ( IsPC() )
 	{
 		bool bToolsMode = IsWindows() && ( CommandLine()->CheckParm( "-tools" ) != NULL );
 		bool bFound16Bit = false;
@@ -405,7 +391,7 @@ void CShaderDeviceMgrDx8::CheckVendorDependentShadowMappingSupport( HardwareCaps
 			// First, test for null texture support
 			if ( m_pD3D->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_RENDERTARGET, D3DRTYPE_TEXTURE, NVFMT_NULL ) == S_OK )
 			{
-				pCaps->m_NullTextureFormat = IMAGE_FORMAT_NV_NULL;
+				pCaps->m_NullTextureFormat = IMAGE_FORMAT_NULL;
 			}
 
 			//
@@ -422,9 +408,10 @@ void CShaderDeviceMgrDx8::CheckVendorDependentShadowMappingSupport( HardwareCaps
 				return;
 			}
 */
+
 			if ( m_pD3D->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, D3DFMT_D16 ) == S_OK )
 			{
-				pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_NV_DST16;
+				pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_D16_SHADOW;
 				pCaps->m_bSupportsFetch4 = false;
 				pCaps->m_bSupportsShadowDepthTextures = true;
 				bFound16Bit = true;
@@ -432,10 +419,10 @@ void CShaderDeviceMgrDx8::CheckVendorDependentShadowMappingSupport( HardwareCaps
 				if ( !bToolsMode )	// Tools will continue on and try for 24 bit...
 					return;
 			}
-			
+
 			if ( m_pD3D->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, D3DFMT_D24S8 ) == S_OK )
 			{
-				pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_NV_DST24;
+				pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_D24X8_SHADOW;
 				pCaps->m_bSupportsFetch4 = false;
 				pCaps->m_bSupportsShadowDepthTextures = true;
 				return;
@@ -453,25 +440,44 @@ void CShaderDeviceMgrDx8::CheckVendorDependentShadowMappingSupport( HardwareCaps
 				pCaps->m_bSupportsFetch4 = true;
 			}
 
+			// ATI prefers the NVIDIA PCF path on their DX10 parts:
+			// http://developer.amd.com/gpu_assets/Advanced%20DX9%20Capabilities%20for%20ATI%20Radeon%20Cards_v2.pdf
+#if !FORCE_ATI_FETCH4
+			if ( pCaps->m_bDX10Card )
+			{
+				pCaps->m_bSupportsFetch4 = false;
+			}
+#endif
+			
 			if ( m_pD3D->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, ATIFMT_D16 ) == S_OK )	// Prefer 16-bit
 			{
-				pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_ATI_DST16;
+				pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_D16_SHADOW;
 				pCaps->m_bSupportsShadowDepthTextures = true;
 				bFound16Bit = true;
 
 				if ( !bToolsMode )	// Tools will continue on and try for 24 bit...
 					return;
 			}
-			
+
 			if ( m_pD3D->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, ATIFMT_D24S8 ) == S_OK )
 			{
-				pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_ATI_DST24;
+				pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_D24X8_SHADOW;
 				pCaps->m_bSupportsShadowDepthTextures = true;
 				return;
 			}
-
+			
 			if ( bFound16Bit )		// Found 16 bit but not 24
 				return;
+		}
+		else if ( ( pCaps->m_VendorID == VENDORID_INTEL ) && pCaps->m_SupportsPixelShaders_2_b )		// ps_2_b parts from INTEL
+		{
+			if ( m_pD3D->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, D3DFMT_D24S8 ) == S_OK )
+			{
+				pCaps->m_ShadowDepthTextureFormat = IMAGE_FORMAT_D24X8_SHADOW;
+				pCaps->m_bSupportsFetch4 = false;
+				pCaps->m_bSupportsShadowDepthTextures = true;
+				return;
+			}
 		}
 	}
 
@@ -497,9 +503,6 @@ void CShaderDeviceMgrDx8::CheckVendorDependentAlphaToCoverage( HardwareCaps_t *p
 	pCaps->m_AlphaToCoverageState		 = D3DRS_ADAPTIVETESS_Y; // Just match the NVIDIA state hackery
 	return;
 #endif
-
-	if ( pCaps->m_nDXSupportLevel < 90 )
-		return;
 
 #ifdef _X360
 	{
@@ -559,13 +562,26 @@ void CShaderDeviceMgrDx8::CheckVendorDependentAlphaToCoverage( HardwareCaps_t *p
 	}
 }
 
-ConVar mat_hdr_level( "mat_hdr_level", "2", FCVAR_ARCHIVE );
-ConVar mat_slopescaledepthbias_shadowmap( "mat_slopescaledepthbias_shadowmap", "16", FCVAR_CHEAT );
-#ifdef DX_TO_GL_ABSTRACTION
-ConVar mat_depthbias_shadowmap(	"mat_depthbias_shadowmap", "40", FCVAR_CHEAT );
+ConVar mat_hdr_level( "mat_hdr_level", "2" );
+
+#if defined( _PS3 )
+#define SHADOWMAP_SLOPESCALEDEPTHBIAS_D24	"5"
+#define SHADOWMAP_DEPTHBIAS_D24				"2500"
+#define SHADOWMAP_SLOPESCALEDEPTHBIAS	"2"
+#define SHADOWMAP_DEPTHBIAS				".25"
+#elif defined( DX_TO_GL_ABSTRACTION )
+#define SHADOWMAP_SLOPESCALEDEPTHBIAS	"8"
+#define SHADOWMAP_DEPTHBIAS				"20"
+#elif defined ( _X360 )
+#define SHADOWMAP_SLOPESCALEDEPTHBIAS	"2.15"
+#define SHADOWMAP_DEPTHBIAS				".000032"
 #else
-ConVar mat_depthbias_shadowmap(	"mat_depthbias_shadowmap", "0.0005", FCVAR_CHEAT  );
+#define SHADOWMAP_SLOPESCALEDEPTHBIAS	"3"
+#define SHADOWMAP_DEPTHBIAS				".000025"
 #endif
+
+ConVar mat_slopescaledepthbias_shadowmap( "mat_slopescaledepthbias_shadowmap", SHADOWMAP_SLOPESCALEDEPTHBIAS, FCVAR_NONE );
+ConVar mat_depthbias_shadowmap( "mat_depthbias_shadowmap", SHADOWMAP_DEPTHBIAS, FCVAR_NONE );
 
 // For testing Fast Clip
 ConVar mat_fastclip( "mat_fastclip", "0", FCVAR_CHEAT  );
@@ -593,7 +609,7 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 	{
 		if ( !ident.DeviceId && !ident.VendorId )
 		{
-			ident.DeviceId = 1; // fake default device/vendor ID for OpenGL
+			ident.DeviceId = 1;
 			ident.VendorId = 1;
 		}
 	}
@@ -619,8 +635,10 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 		if ( pVendorID )
 		{
 			int nVendorID = V_atoi( pVendorID );	// use V_atoi for hex support
-			if ( pVendorID )
+			if ( nVendorID > 0 )
+			{
 				ident.VendorId = nVendorID;
+			}
 		}
 	}
 
@@ -638,26 +656,20 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 
 	pCaps->m_PreferDynamicTextures = ( caps.Caps2 & D3DCAPS2_DYNAMICTEXTURES ) ? 1 : 0;
 
-	pCaps->m_HasProjectedBumpEnv = ( caps.TextureCaps & D3DPTEXTURECAPS_NOPROJECTEDBUMPENV ) == 0;
-
 	pCaps->m_HasSetDeviceGammaRamp = (caps.Caps2 & D3DCAPS2_CANCALIBRATEGAMMA) != 0;
-	pCaps->m_SupportsVertexShaders = ((caps.VertexShaderVersion >> 8) & 0xFF) >= 1;
-	pCaps->m_SupportsPixelShaders = ((caps.PixelShaderVersion >> 8) & 0xFF) >= 1;
+	Assert( ((caps.VertexShaderVersion >> 8) & 0xFF) >= 1 );
+	Assert( ((caps.PixelShaderVersion >> 8) & 0xFF) >= 1 );
 
 	pCaps->m_bScissorSupported = ( caps.RasterCaps & D3DPRASTERCAPS_SCISSORTEST ) !=  0;
 
 #if defined( DX8_COMPATABILITY_MODE )
-	pCaps->m_SupportsPixelShaders_1_4  = false;
-	pCaps->m_SupportsPixelShaders_2_0  = false;
 	pCaps->m_SupportsPixelShaders_2_b  = false;
-	pCaps->m_SupportsVertexShaders_2_0 = false;
 	pCaps->m_SupportsShaderModel_3_0  = false;
 	pCaps->m_SupportsMipmappedCubemaps = false;
 #else
-	pCaps->m_SupportsPixelShaders_1_4 = ( caps.PixelShaderVersion & 0xffff ) >= 0x0104;
-	pCaps->m_SupportsPixelShaders_2_0 = ( caps.PixelShaderVersion & 0xffff ) >= 0x0200;
+	Assert( ( caps.PixelShaderVersion & 0xffff ) >= 0x0200 );
 	pCaps->m_SupportsPixelShaders_2_b = ( ( caps.PixelShaderVersion & 0xffff ) >= 0x0200) && (caps.PS20Caps.NumInstructionSlots >= 512); // More caps to this, but this will do
-	pCaps->m_SupportsVertexShaders_2_0 = ( caps.VertexShaderVersion & 0xffff ) >= 0x0200;
+	Assert( ( caps.VertexShaderVersion & 0xffff ) >= 0x0200 );
 	pCaps->m_SupportsShaderModel_3_0 = ( caps.PixelShaderVersion & 0xffff ) >= 0x0300;
 	pCaps->m_SupportsMipmappedCubemaps = ( caps.TextureCaps & D3DPTEXTURECAPS_MIPCUBEMAP ) ? true : false;
 #endif
@@ -665,7 +677,7 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 	// Slam this off for OpenGL
 	if ( IsOpenGL() )
 	{
-		pCaps->m_SupportsShaderModel_3_0 = false;
+		pCaps->m_SupportsShaderModel_3_0 = ( IsOSX() || IsMobile() ) ? false : true;
 	}
 
 	// Slam 3.0 shaders off for Intel
@@ -681,11 +693,6 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 	{
 		pCaps->m_MaxVertexShader30InstructionSlots = caps.MaxVertexShader30InstructionSlots;
 		pCaps->m_MaxPixelShader30InstructionSlots  = caps.MaxPixelShader30InstructionSlots;
-	}
-
-	if( CommandLine()->CheckParm( "-nops2b" ) )
-	{
-		pCaps->m_SupportsPixelShaders_2_b = false;
 	}
 
 	pCaps->m_bSoftwareVertexProcessing = false;
@@ -707,17 +714,20 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 		mat_forcedynamic.SetValue( 1 );
 	}
 
-	if ( pCaps->m_bSoftwareVertexProcessing )
-	{
-		pCaps->m_SupportsVertexShaders = true;
-		pCaps->m_SupportsVertexShaders_2_0 = true;
-	}
 
-#ifdef OSX
-	// Static control flow is disabled by default on OSX (the Mac version of togl has known bugs preventing this path from working properly that we've fixed in togl linux/win)
-	pCaps->m_bSupportsStaticControlFlow = CommandLine()->CheckParm( "-glslcontrolflow" ) != NULL;
+	// On OpenGL, we can force ourselves down a static control flow path, but this only works with GLSL
+	bool bGLSLControlFlow = ( CommandLine()->CheckParm( "-glslcontrolflow" ) != NULL );
+	
+#ifdef _PS3
+	pCaps->m_bSupportsStaticControlFlow = true;
+#elif defined DX_TO_GL_ABSTRACTION
+	pCaps->m_bSupportsStaticControlFlow = false;
+	if( bGLSLControlFlow )
+	{
+		pCaps->m_bSupportsStaticControlFlow = true;
+	}
 #else
-	pCaps->m_bSupportsStaticControlFlow = !CommandLine()->CheckParm( "-noglslcontrolflow" );
+	pCaps->m_bSupportsStaticControlFlow = !IsEmulatingGL();
 #endif
 
 	// NOTE: Texture stages is a fixed-function concept
@@ -727,45 +737,18 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 	// pipeline through the extra stages. The only thing we use stages for
 	// in the hardware is for configuring the color + alpha args + ops.
 	pCaps->m_NumSamplers = caps.MaxSimultaneousTextures;
-	pCaps->m_NumTextureStages = caps.MaxTextureBlendStages;
-	if ( pCaps->m_SupportsPixelShaders_2_0 )
-	{
-		pCaps->m_NumSamplers = 16;
-	}
-	else
-	{
-		Assert( pCaps->m_NumSamplers <= pCaps->m_NumTextureStages );
-	}
+	pCaps->m_NumSamplers = 16;
 
 	// Clamp
-	pCaps->m_NumSamplers = min( pCaps->m_NumSamplers, (int)MAX_SAMPLERS );
-	pCaps->m_NumTextureStages = min( pCaps->m_NumTextureStages, (int)MAX_TEXTURE_STAGES );
-
-	if ( D3DSupportsCompressedTextures() )
-	{
-		pCaps->m_SupportsCompressedTextures = COMPRESSED_TEXTURES_ON;
-	}
-	else
-	{
-		pCaps->m_SupportsCompressedTextures = COMPRESSED_TEXTURES_OFF;
-	}
+	pCaps->m_NumSamplers = MIN( pCaps->m_NumSamplers, MAX_SAMPLERS );
+	pCaps->m_SupportsCompressedTextures = COMPRESSED_TEXTURES_ON;
 
 	pCaps->m_bSupportsAnisotropicFiltering = (caps.TextureFilterCaps & D3DPTFILTERCAPS_MINFANISOTROPIC) != 0;
 	pCaps->m_bSupportsMagAnisotropicFiltering = (caps.TextureFilterCaps & D3DPTFILTERCAPS_MAGFANISOTROPIC) != 0;
-
-	// OpenGL does not support this--at least not on OSX which is the primary GL target, so just don't use that path on GL at all.
-#if !defined( DX_TO_GL_ABSTRACTION )
-	pCaps->m_bCanStretchRectFromTextures = ( ( caps.DevCaps2 & D3DDEVCAPS2_CAN_STRETCHRECT_FROM_TEXTURES ) != 0 ) && ( pCaps->m_VendorID != VENDORID_INTEL );
-#else
-	pCaps->m_bCanStretchRectFromTextures = false;
-#endif
-
 	pCaps->m_nMaxAnisotropy = pCaps->m_bSupportsAnisotropicFiltering ? caps.MaxAnisotropy : 1; 
 
-	pCaps->m_SupportsCubeMaps = ( caps.TextureCaps & D3DPTEXTURECAPS_CUBEMAP ) ? true : false;
-	pCaps->m_SupportsNonPow2Textures = 
-		( !( caps.TextureCaps & D3DPTEXTURECAPS_POW2 ) || 
-		( caps.TextureCaps & D3DPTEXTURECAPS_NONPOW2CONDITIONAL ) );
+	Assert( caps.TextureCaps & D3DPTEXTURECAPS_CUBEMAP );
+	Assert( !( caps.TextureCaps & D3DPTEXTURECAPS_POW2 ) || ( caps.TextureCaps & D3DPTEXTURECAPS_NONPOW2CONDITIONAL ) );
 
 	Assert( caps.TextureCaps & D3DPTEXTURECAPS_PROJECTED );
 
@@ -773,43 +756,61 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 	{
 		// This should be pushed down based on pixel shaders.
 		pCaps->m_NumVertexShaderConstants = 256;
-		pCaps->m_NumBooleanVertexShaderConstants = pCaps->m_SupportsPixelShaders_2_0 ? 16 : 0;	// 2.0 parts have 16 bool vs registers
-		pCaps->m_NumBooleanPixelShaderConstants = pCaps->m_SupportsPixelShaders_2_0 ? 16 : 0;	// 2.0 parts have 16 bool ps registers
-		pCaps->m_NumIntegerVertexShaderConstants = pCaps->m_SupportsPixelShaders_2_0 ? 16 : 0;	// 2.0 parts have 16 bool vs registers
-		pCaps->m_NumIntegerPixelShaderConstants = pCaps->m_SupportsPixelShaders_2_0 ? 16 : 0;	// 2.0 parts have 16 bool ps registers
+		pCaps->m_NumBooleanVertexShaderConstants = 16;	// 2.0 parts have 16 bool vs registers
+		pCaps->m_NumBooleanPixelShaderConstants = 16;	// 2.0 parts have 16 bool ps registers
+		pCaps->m_NumIntegerVertexShaderConstants = 16;	// 2.0 parts have 16 bool vs registers
+		pCaps->m_NumIntegerPixelShaderConstants = 16;	// 2.0 parts have 16 bool ps registers
 	}
 	else
 	{
 		pCaps->m_NumVertexShaderConstants = caps.MaxVertexShaderConst;
 		if ( CommandLine()->FindParm( "-limitvsconst" ) )
 		{
-			pCaps->m_NumVertexShaderConstants = min( 256, pCaps->m_NumVertexShaderConstants );
+			pCaps->m_NumVertexShaderConstants = MIN( 256, pCaps->m_NumVertexShaderConstants );
 		}
-		pCaps->m_NumBooleanVertexShaderConstants = pCaps->m_SupportsPixelShaders_2_0 ? 16 : 0;	// 2.0 parts have 16 bool vs registers
-		pCaps->m_NumBooleanPixelShaderConstants = pCaps->m_SupportsPixelShaders_2_0 ? 16 : 0;	// 2.0 parts have 16 bool ps registers
+		pCaps->m_NumBooleanVertexShaderConstants = 16;	// 2.0 parts have 16 bool vs registers
+		pCaps->m_NumBooleanPixelShaderConstants = 16;	// 2.0 parts have 16 bool ps registers
 
 		// This is a little misleading...this is really 16 int4 registers
-		pCaps->m_NumIntegerVertexShaderConstants = pCaps->m_SupportsPixelShaders_2_0 ? 16 : 0;	// 2.0 parts have 16 bool vs registers
-		pCaps->m_NumIntegerPixelShaderConstants = pCaps->m_SupportsPixelShaders_2_0 ? 16 : 0;	// 2.0 parts have 16 bool ps registers
+		pCaps->m_NumIntegerVertexShaderConstants = 16;	// 2.0 parts have 16 bool vs registers
+		pCaps->m_NumIntegerPixelShaderConstants = 16;	// 2.0 parts have 16 bool ps registers
 	}
 
-	if ( pCaps->m_SupportsPixelShaders )
+	if ( IsX360() )
 	{
-		if ( pCaps->m_SupportsPixelShaders_2_0 )
+		// NOTE!  This is really 224, but we do an optimization that only blasts the first 32 always.
+		if ( IsGPUOwnSupported() )
 		{
 			pCaps->m_NumPixelShaderConstants = 32;
 		}
 		else
 		{
-			pCaps->m_NumPixelShaderConstants = 8;
+			pCaps->m_NumPixelShaderConstants = 224;
 		}
+	}
+	else if ( IsPS3() )
+	{
+		pCaps->m_NumVertexShaderConstants = 256;
+		#if defined( _PS3 )
+		pCaps->m_NumPixelShaderConstants = MAX_FRAGMENT_PROGRAM_CONSTS; // this is somewhat of a lie... fragment shader constants are special on PS3 and we actually have a larger number of these
+		#endif
+
+		pCaps->m_NumIntegerVertexShaderConstants = pCaps->m_NumIntegerPixelShaderConstants = 0;
+
+		pCaps->m_NumBooleanVertexShaderConstants = 32;
+		pCaps->m_NumBooleanPixelShaderConstants = 0;		
 	}
 	else
 	{
-		pCaps->m_NumPixelShaderConstants = 0;
+		if ( pCaps->m_SupportsShaderModel_3_0 )
+		{
+			pCaps->m_NumPixelShaderConstants = 224;
+		}
+		else
+		{
+			pCaps->m_NumPixelShaderConstants = 32;
+		}
 	}
-
-	pCaps->m_SupportsHardwareLighting = (caps.DevCaps & D3DDEVCAPS_HWTRANSFORMANDLIGHT) != 0;
 
 	pCaps->m_MaxNumLights = caps.MaxActiveLights;
 	if ( pCaps->m_MaxNumLights > MAX_NUM_LIGHTS )
@@ -817,15 +818,14 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 		pCaps->m_MaxNumLights = MAX_NUM_LIGHTS;
 	}
 
+	// Set according to control flow bit on OpenGL
 	if ( IsOpenGL() )
 	{
-		// Set according to control flow bit on OpenGL
-		pCaps->m_MaxNumLights = MIN( pCaps->m_MaxNumLights, ( pCaps->m_bSupportsStaticControlFlow && pCaps->m_SupportsPixelShaders_2_b ) ? MAX_NUM_LIGHTS : ( MAX_NUM_LIGHTS - 2 ) );
+		pCaps->m_MaxNumLights = bGLSLControlFlow ? 4 : 2;
 	}
 
 	if ( pCaps->m_bSoftwareVertexProcessing )
 	{
-		pCaps->m_SupportsHardwareLighting = true;
 		pCaps->m_MaxNumLights = 2;
 	}
 	pCaps->m_MaxTextureWidth = caps.MaxTextureWidth;
@@ -834,28 +834,17 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 	pCaps->m_MaxTextureAspectRatio = caps.MaxTextureAspectRatio;
 	if ( pCaps->m_MaxTextureAspectRatio == 0 )
 	{
-		pCaps->m_MaxTextureAspectRatio = max( pCaps->m_MaxTextureWidth, pCaps->m_MaxTextureHeight);
+		pCaps->m_MaxTextureAspectRatio = MAX( pCaps->m_MaxTextureWidth, pCaps->m_MaxTextureHeight);
 	}
 	pCaps->m_MaxPrimitiveCount = caps.MaxPrimitiveCount;
-	pCaps->m_MaxBlendMatrices = caps.MaxVertexBlendMatrices;
-	pCaps->m_MaxBlendMatrixIndices = caps.MaxVertexBlendMatrixIndex;
-
-	bool addSupported = (caps.TextureOpCaps & D3DTEXOPCAPS_ADD) != 0;
-	bool modSupported = (caps.TextureOpCaps & D3DTEXOPCAPS_MODULATE2X) != 0;
 
 	pCaps->m_bNeedsATICentroidHack = false;
 	pCaps->m_bDisableShaderOptimizations = false;
-
-	pCaps->m_SupportsMipmapping = true;
-	pCaps->m_SupportsOverbright = true;
-
-	// Thank you to all you driver writers who actually correctly return caps
-	if ( !modSupported || !addSupported )
-	{
-		Assert( 0 );
-		pCaps->m_SupportsOverbright = false;
-	}
-
+	pCaps->m_bPreferZPrepass = IsPS3(); // turn on ZPass on PS/3 by default
+	pCaps->m_bSuppressPixelShaderCentroidHackFixup = false;
+	pCaps->m_bPreferTexturesInHWMemory = true;
+	pCaps->m_bPreferHardwareSync = IsPC();
+	pCaps->m_bUnsupported = false;
 	// Check if ZBias and SlopeScaleDepthBias are supported. .if not, tweak the projection matrix instead
 	// for polyoffset.
 	pCaps->m_ZBiasAndSlopeScaledDepthBiasSupported =
@@ -867,12 +856,9 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 		pCaps->m_ZBiasAndSlopeScaledDepthBiasSupported = true;
 	}
 
-	// Spheremapping supported?
-	pCaps->m_bSupportsSpheremapping = (caps.VertexProcessingCaps & D3DVTXPCAPS_TEXGEN_SPHEREMAP) != 0;
-
 	// How many user clip planes?
 	pCaps->m_MaxUserClipPlanes = caps.MaxUserClipPlanes;
-	if ( CommandLine()->CheckParm( "-nouserclip" ) /* || (IsOpenGL() && (!CommandLine()->FindParm("-glslmode"))) || r_emulategl.GetBool() */ )
+	if ( CommandLine()->CheckParm( "-nouserclip" ) /* || (IsOSXOpenGL() && (!CommandLine()->FindParm("-glslmode"))) || r_emulategl.GetBool() */ )
 	{
 		// rbarris 03Feb10: this now ignores POSIX / -glslmode / r_emulategl because we're defaulting GLSL mode "on".
 		// so this will mean that the engine will always ask for user clip planes.
@@ -923,12 +909,16 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 
 	if ( IsOpenGL() )
 	{
-		pCaps->m_bSupportsVertexTextures = false;
+		// HACK HACK: A lot of code in various branches assumes vertex texture support == SM3, so we're going to set that to true in GL mode and just set m_nVertexTextureCount to 0.
+		pCaps->m_bSupportsVertexTextures = !( IsOSX() || IsMobile() );
+		pCaps->m_NumVertexSamplers = 0;
 	}
-
-	// FIXME: vs30 has a fixed setting here at 4.
-	// Future hardware will need some other way of computing this.
-	pCaps->m_nVertexTextureCount = pCaps->m_bSupportsVertexTextures ? 4 : 0;
+	else
+	{
+		// FIXME: vs30 has a fixed setting here at 4.
+		// Future hardware will need some other way of computing this.
+		pCaps->m_NumVertexSamplers = pCaps->m_bSupportsVertexTextures ? 4 : 0;
+	}
 
 	// FIXME: How do I actually compute this?
 	pCaps->m_nMaxVertexTextureDimension = pCaps->m_bSupportsVertexTextures ? 4096 : 0;
@@ -962,20 +952,23 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 	// Assume not DX10.  Check below.
 	pCaps->m_bDX10Card = false;
 	pCaps->m_bDX10Blending = false;
-
-	if ( IsOpenGL() && ( pCaps->m_VendorID == 1 ) )
+		
+	if ( IsOpenGL() )
 	{
-		// Linux/Win OpenGL - always assume the device supports DX10 style blending
-		pCaps->m_bFogColorAlwaysLinearSpace = true;
-		pCaps->m_bDX10Card = true;
-		pCaps->m_bDX10Blending = true;
+		if ( ( pCaps->m_VendorID <= 1 ) && ( pCaps->m_DeviceID <= 1 ) )
+		{
+			// HACK HACK - need to fix this once we get proper vendor/device ID's
+			pCaps->m_bFogColorAlwaysLinearSpace = true;
+			pCaps->m_bDX10Card = true;
+			pCaps->m_bDX10Blending = true;
+		}
 	}
 
-	// NVidia wants fog color to be specified in linear space
 	if ( IsPC() && pCaps->m_SupportsSRGB )
 	{
 		if ( pCaps->m_VendorID == VENDORID_NVIDIA )
 		{
+			// NVidia wants fog color to be specified in linear space
 			pCaps->m_bFogColorSpecifiedInLinearSpace = true;
 
 			if ( IsOpenGL() )
@@ -1047,19 +1040,13 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 		}
 	}
 
-
-#ifdef TOGLES
-	bSupportsInteger16Textures = caps.SupportInt16Format;
-#endif
-
 	// Do we have everything necessary to run with integer HDR?  Note that
 	// even if we don't support integer 16-bit/component textures, we
 	// can still run in this mode if fp16 textures are supported.
-	bool bSupportsIntegerHDR = pCaps->m_SupportsPixelShaders_2_0 &&
-		pCaps->m_SupportsVertexShaders_2_0 &&
+	bool bSupportsIntegerHDR = 
 		//		(caps.Caps3 & D3DCAPS3_ALPHA_FULLSCREEN_FLIP_OR_DISCARD) &&
 		//		(caps.PrimitiveMiscCaps & D3DPMISCCAPS_SEPARATEALPHABLEND) &&
-		bSupportsInteger16Textures &&
+		( bSupportsInteger16Textures || bSupportsFloat16Textures ) &&
 		pCaps->m_SupportsSRGB;
 
 	// Do we have everything necessary to run with float HDR?
@@ -1077,7 +1064,7 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 	else
 		if ( bSupportsIntegerHDR )
 			pCaps->m_MaxHDRType = HDR_TYPE_INTEGER;
-
+		
 	if ( bSupportsFloatHDR  && ( mat_hdr_level.GetInt() == 3 ) )
 	{
 		pCaps->m_HDRType = HDR_TYPE_FLOAT;
@@ -1091,10 +1078,13 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 		pCaps->m_HDRType = HDR_TYPE_NONE;
 	}
 
-	pCaps->m_bColorOnSecondStream = caps.MaxStreams > 1;
-
-	pCaps->m_bSupportsStreamOffset = ( ( caps.DevCaps2 & D3DDEVCAPS2_STREAMOFFSET ) &&	// Tie these caps together since we want to filter out
-										pCaps->m_SupportsPixelShaders_2_0 );			// any DX8 parts which export D3DDEVCAPS2_STREAMOFFSET
+	Assert( caps.MaxStreams > 1 );
+	pCaps->m_bSupportsStreamOffset = ( caps.DevCaps2 & D3DDEVCAPS2_STREAMOFFSET );
+// LINUXTODO
+// 	if ( IsOSXOpenGL() || r_emulategl.GetBool() || IsGameConsole() )
+// 	{
+// 		pCaps->m_bSupportsStreamOffset = true;
+// 	}
 
 	pCaps->m_flMinGammaControlPoint = 0.0f;
 	pCaps->m_flMaxGammaControlPoint = 65535.0f;
@@ -1102,19 +1092,9 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 
 	// Compute the effective DX support level based on all the other caps
 	ComputeDXSupportLevel( *pCaps );
-	int nCmdlineMaxDXLevel = CommandLine()->ParmValue( "-maxdxlevel", 0 );
-	if ( IsOpenGL() && ( nCmdlineMaxDXLevel > 0 ) )
-	{
-		// Prevent customers from slamming us below DX level 90 in OpenGL mode.
-		nCmdlineMaxDXLevel = MAX( nCmdlineMaxDXLevel, 90 );
-	}
-	if( nCmdlineMaxDXLevel > 0 )
-	{
-		pCaps->m_nMaxDXSupportLevel = min( pCaps->m_nMaxDXSupportLevel, nCmdlineMaxDXLevel );
-	}
 	pCaps->m_nDXSupportLevel = pCaps->m_nMaxDXSupportLevel;
 
-	int nModelIndex = pCaps->m_nDXSupportLevel < 90 ? VERTEX_SHADER_MODEL - 10 : VERTEX_SHADER_MODEL;
+	int nModelIndex = VERTEX_SHADER_MODEL;
 	pCaps->m_MaxVertexShaderBlendMatrices = (pCaps->m_NumVertexShaderConstants - nModelIndex) / 3;
 
 	if ( pCaps->m_MaxVertexShaderBlendMatrices > NUM_MODEL_TRANSFORMS )
@@ -1125,8 +1105,10 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 	CheckBorderColorSupport( pCaps, nAdapter );
 
 	// This may get more complex if we start using multiple flavors of compressed vertex - for now it's "on or off"
-	pCaps->m_SupportsCompressedVertices = ( pCaps->m_nDXSupportLevel >= 90 ) && ( pCaps->m_CanDoSRGBReadFromRTs ) ? VERTEX_COMPRESSION_ON : VERTEX_COMPRESSION_NONE;
-	if ( CommandLine()->CheckParm( "-no_compressed_verts" ) )						  // m_CanDoSRGBReadFromRTs limits us to Snow Leopard or later on OSX
+	pCaps->m_SupportsCompressedVertices = VERTEX_COMPRESSION_ON;
+#if !defined( _GAMECONSOLE ) // Disabling vertex compression for Portal 2 to help PS3 perf
+	if ( CommandLine()->CheckParm( "-no_compressed_verts" ) )
+#endif
 	{
 		pCaps->m_SupportsCompressedVertices = VERTEX_COMPRESSION_NONE;
 	}
@@ -1135,15 +1117,27 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 	CheckVendorDependentAlphaToCoverage( pCaps, nAdapter );
 	CheckVendorDependentShadowMappingSupport( pCaps, nAdapter );
 
+#if 0
 	// If we're not on a 3.0 part, these values are more appropriate (X800 & X850 parts from ATI do shadow mapping but not 3.0 )
 	if ( !IsOpenGL() )
 	{
 		if ( !pCaps->m_SupportsShaderModel_3_0 )
 		{
+			// These depth bias values are way too high for Portal2.
 			mat_slopescaledepthbias_shadowmap.SetValue( 5.9f );
 			mat_depthbias_shadowmap.SetValue( 0.003f );
 		}
 	}
+#endif
+
+#if defined( _PS3 )
+	if ( CommandLine()->CheckParm( "-d24shadowbuffer" ) )
+	{
+		// Slam in larger depth bias settings if we're using D24 shadow buffering (only used for comparison/profiling purposes).
+		mat_slopescaledepthbias_shadowmap.SetValue( SHADOWMAP_SLOPESCALEDEPTHBIAS_D24 );
+		mat_depthbias_shadowmap.SetValue( SHADOWMAP_DEPTHBIAS_D24 );
+	}
+#endif
 
 	if( pCaps->m_MaxUserClipPlanes == 0 )
 	{
@@ -1163,8 +1157,10 @@ void CShaderDeviceMgrDx8::ComputeDXSupportLevel( HardwareCaps_t &caps )
 	// NOTE: Support level is actually DX level * 10 + subversion
 	// So, 70 = DX7, 80 = DX8, 81 = DX8 w/ 1.4 pixel shaders
 	// 90 = DX9 w/ 2.0 pixel shaders
+	// 92 = DX9 w/ 2.0b pixel shaders
 	// 95 = DX9 w/ 3.0 pixel shaders and vertex textures
 	// 98 = DX9 XBox360
+	// 100 = DX10 (but running on XP, using the DX9 API)
 	// NOTE: 82 = NVidia nv3x cards, which can't run dx9 fast
 
 	// FIXME: Improve this!! There should be a whole list of features
@@ -1172,52 +1168,47 @@ void CShaderDeviceMgrDx8::ComputeDXSupportLevel( HardwareCaps_t &caps )
 
 	if ( IsX360() )
 	{
+		caps.m_nMinDXSupportLevel = 98;
 		caps.m_nMaxDXSupportLevel = 98;
 		return;
 	}
 
 	bool bIsOpenGL = IsOpenGL();
 
-	if ( caps.m_SupportsShaderModel_3_0 && !bIsOpenGL ) // Note that we don't tie vertex textures to 30 shaders anymore
+	if ( caps.m_bDX10Card && !bIsOpenGL ) // Note that we don't tie vertex textures to 30 shaders anymore
 	{
+		caps.m_nMinDXSupportLevel = 92;
+		caps.m_nMaxDXSupportLevel = 100;
+		return;
+	}
+
+	if ( caps.m_SupportsShaderModel_3_0 ) // Note that we don't tie vertex textures to 30 shaders anymore
+	{
+		caps.m_nMinDXSupportLevel = 90;
 		caps.m_nMaxDXSupportLevel = 95;
 		return;
 	}
 
-	// NOTE: sRGB is currently required for DX90 because it isn't doing 
+	if ( caps.m_SupportsPixelShaders_2_b )
+	{
+		caps.m_nMinDXSupportLevel = 90;
+		caps.m_nMaxDXSupportLevel = 92;
+		return;
+	}
+
+	// NOTE: sRGB is currently required for dx90 because it isn't doing 
 	// gamma correctly if that feature doesn't exist
-	if ( caps.m_SupportsVertexShaders_2_0 && caps.m_SupportsPixelShaders_2_0 && caps.m_SupportsSRGB )
+	if ( caps.m_SupportsSRGB )
 	{
+		caps.m_nMinDXSupportLevel = 90;
 		caps.m_nMaxDXSupportLevel = 90;
-		return;
-	}
-
-	if ( caps.m_SupportsPixelShaders && caps.m_SupportsVertexShaders )// && caps.m_bColorOnSecondStream)
-	{
-		if (caps.m_SupportsPixelShaders_1_4)
-		{
-			caps.m_nMaxDXSupportLevel = 81;
-			return;
-		}
-		caps.m_nMaxDXSupportLevel = 80;
-		return;
-	}
-
-	if( caps.m_SupportsCubeMaps && ( caps.m_MaxBlendMatrices >= 2 ) )
-	{
-		caps.m_nMaxDXSupportLevel = 70;
-		return;
-	}
-
-	if ( ( caps.m_NumSamplers >= 2) && caps.m_SupportsMipmapping )
-	{
-		caps.m_nMaxDXSupportLevel = 60;
 		return;
 	}
 
 	Assert( 0 ); 
 	// we don't support this!
-	caps.m_nMaxDXSupportLevel = 50;
+	caps.m_nMinDXSupportLevel = 90;
+	caps.m_nMaxDXSupportLevel = 90;
 }
 
 
@@ -1291,6 +1282,34 @@ bool CShaderDeviceMgrDx8::SetAdapter( int nAdapter, int nAdapterFlags )
 
 
 //-----------------------------------------------------------------------------
+// Returns the screen resolution
+//-----------------------------------------------------------------------------
+void CShaderDeviceMgrDx8::GetDesktopResolution( int *pWidth, int *pHeight, int nAdapter ) const
+{
+#if defined ( _X360 )
+#elif defined ( DX_TO_GL_ABSTRACTION )
+	D3DDISPLAYMODE d3dDisplayMode;
+	m_pD3D->GetAdapterDisplayMode( nAdapter, &d3dDisplayMode );
+	*pWidth = d3dDisplayMode.Width;
+	*pHeight = d3dDisplayMode.Height;
+#elif defined( _X360 ) || defined( _PS3 ) || defined( POSIX )
+// Empty
+#else
+	HMONITOR hMonitor = m_pD3D->GetAdapterMonitor( nAdapter );
+//	*pWidth = ::GetDeviceCaps( hMonitor, HORZSIZE );
+//	*pHeight = ::GetDeviceCaps( hMonitor, VERTSIZE );
+
+	MONITORINFO monitorInfo;
+	memset( &monitorInfo, 0, sizeof(monitorInfo) );
+	monitorInfo.cbSize = sizeof(monitorInfo); 
+	GetMonitorInfo( hMonitor, &monitorInfo );
+	*pWidth = monitorInfo.rcMonitor.right - monitorInfo.rcMonitor.left;
+	*pHeight = monitorInfo.rcMonitor.bottom - monitorInfo.rcMonitor.top;
+#endif
+}
+
+
+//-----------------------------------------------------------------------------
 // Returns the number of modes
 //-----------------------------------------------------------------------------
 int CShaderDeviceMgrDx8::GetModeCount( int nAdapter ) const
@@ -1306,6 +1325,81 @@ int CShaderDeviceMgrDx8::GetModeCount( int nAdapter ) const
 #endif
 }
 
+#ifdef _PS3
+static void PS3_GetVideoOutResolution( int *pWidth, int *pHeight, float *pAspectRatio )
+{
+	*pWidth = 640;
+	*pHeight = 480;
+
+	CellVideoOutState videoOutState;
+	int ret = cellVideoOutGetState( CELL_VIDEO_OUT_PRIMARY, 0, &videoOutState);
+	if ( ret < CELL_OK )
+		return;
+
+	CellVideoOutResolution resolution;
+	ret = cellVideoOutGetResolution( videoOutState.displayMode.resolutionId, &resolution );
+	if ( ret < CELL_OK )
+		return;
+
+	*pWidth = resolution.width;
+	*pHeight = resolution.height;
+
+#ifndef _CERT
+	static bool s_bPrintOnce = false;
+	if ( !s_bPrintOnce )
+	{
+		s_bPrintOnce = true;
+		char chDbg[512];
+		Q_snprintf( chDbg, sizeof( chDbg ),
+			"----- VIDEO MODE -----\n"
+			"STATE:  %s\n"
+			"COLOR:  %s\n"
+			"RES:    %u x %u  [#%d]\n"
+			"ASPECT: %s\n"
+			"RRATE: %s%s%s%s\n"
+			"SCAN:   %s\n"
+			"----------------------\n",
+			(videoOutState.state == CELL_VIDEO_OUT_OUTPUT_STATE_ENABLED) ? "ENABLED" : "NOT READY",
+			(videoOutState.colorSpace == CELL_VIDEO_OUT_COLOR_SPACE_RGB) ? "RGB" : ( (videoOutState.colorSpace == CELL_VIDEO_OUT_COLOR_SPACE_YUV) ? "YUV" : "UNDEFINED" ),
+			resolution.width, resolution.height, videoOutState.displayMode.resolutionId,
+			(videoOutState.displayMode.aspect == CELL_VIDEO_OUT_ASPECT_4_3) ? "4x3" : ( (videoOutState.displayMode.aspect == CELL_VIDEO_OUT_ASPECT_16_9) ? "16x9" : "AUTO" ),
+			(videoOutState.displayMode.refreshRates & CELL_VIDEO_OUT_REFRESH_RATE_30HZ) ? " 30Hz" : "",
+			(videoOutState.displayMode.refreshRates & CELL_VIDEO_OUT_REFRESH_RATE_50HZ) ? " 50Hz" : "",
+			(videoOutState.displayMode.refreshRates & CELL_VIDEO_OUT_REFRESH_RATE_60HZ) ? " 60Hz" : "",
+			(videoOutState.displayMode.refreshRates & CELL_VIDEO_OUT_REFRESH_RATE_59_94HZ) ? " 59.94Hz" : "",
+			videoOutState.displayMode.scanMode ? "PROGRESSIVE" : "INTERLACED"
+			);
+		unsigned int dummy;
+		sys_tty_write( SYS_TTYP15, chDbg, Q_strlen( chDbg ), &dummy );
+	}
+#endif
+
+	// Clamp 1080p resolution down to 720p
+	if ( resolution.height >= 720 && CommandLine()->FindParm( "-480p" ) )
+	{
+		*pWidth = 640;
+		*pHeight = 480;
+	}
+	else if ( resolution.height >= 1080 && !CommandLine()->FindParm( "-1080p" ) )
+	{
+		*pWidth = 1280;
+		*pHeight = 720;
+	}
+
+	switch ( videoOutState.displayMode.aspect )
+	{
+	case CELL_VIDEO_OUT_ASPECT_4_3:
+		*pAspectRatio = 4.0f/3.0f;
+		break;
+	case CELL_VIDEO_OUT_ASPECT_16_9:
+		*pAspectRatio = 16.0f/9.0f;
+		break;
+	default:
+		*pAspectRatio = float( *pWidth ) / float( *pHeight );
+		break;
+	}
+}
+#endif // _PS3
 
 //-----------------------------------------------------------------------------
 // Returns mode information..
@@ -1318,7 +1412,19 @@ void CShaderDeviceMgrDx8::GetModeInfo( ShaderDisplayMode_t* pInfo, int nAdapter,
 	Assert( m_pD3D && (nAdapter < GetAdapterCount() ) );
 	Assert( nMode < GetModeCount( nAdapter ) );
 
-#if !defined( _X360 )
+#if defined( _PS3 )
+	PS3_GetVideoOutResolution( &pInfo->m_nWidth, &pInfo->m_nHeight, &pInfo->m_flAspectRatio );
+	pInfo->m_Format = ImageLoader::D3DFormatToImageFormat( D3DFMT_X8R8G8B8 );
+	pInfo->m_nRefreshRateNumerator = 60;
+	pInfo->m_nRefreshRateDenominator = 1;
+#elif defined( _X360 )
+	pInfo->m_Format = ImageLoader::D3DFormatToImageFormat( D3DFMT_X8R8G8B8 );
+	pInfo->m_nRefreshRateNumerator = 60;
+	pInfo->m_nRefreshRateDenominator = 1;
+
+	pInfo->m_nWidth = GetSystemMetrics( SM_CXSCREEN );
+	pInfo->m_nHeight = GetSystemMetrics( SM_CYSCREEN );
+#else
 	HRESULT hr;
 	D3DDISPLAYMODE d3dInfo;
 
@@ -1331,13 +1437,7 @@ void CShaderDeviceMgrDx8::GetModeInfo( ShaderDisplayMode_t* pInfo, int nAdapter,
 	pInfo->m_Format      = ImageLoader::D3DFormatToImageFormat( d3dInfo.Format );
 	pInfo->m_nRefreshRateNumerator = d3dInfo.RefreshRate;
 	pInfo->m_nRefreshRateDenominator = 1;
-#else
-	pInfo->m_Format = ImageLoader::D3DFormatToImageFormat( D3DFMT_X8R8G8B8 );
-	pInfo->m_nRefreshRateNumerator = 60;
-	pInfo->m_nRefreshRateDenominator = 1;
 
-	pInfo->m_nWidth = GetSystemMetrics( SM_CXSCREEN );
-	pInfo->m_nHeight = GetSystemMetrics( SM_CYSCREEN );
 #endif
 }
 
@@ -1353,11 +1453,12 @@ void CShaderDeviceMgrDx8::GetCurrentModeInfo( ShaderDisplayMode_t* pInfo, int nA
 	Assert( D3D() );
 
 	HRESULT hr;
-	D3DDISPLAYMODE mode = { 0 };
-#if !defined( _X360 )
-	hr = D3D()->GetAdapterDisplayMode( nAdapter, &mode );
-	Assert( !FAILED(hr) );
-#else
+	D3DDISPLAYMODE mode;
+#if defined( _PS3 )
+	PS3_GetVideoOutResolution( ( int *)&mode.Width, ( int *)&mode.Height, &pInfo->m_flAspectRatio );
+ 	mode.Format = D3DFMT_X8R8G8B8;
+ 	mode.RefreshRate = 60;	
+#elif defined( _X360 )
 	if ( !g_pD3DDevice )
 	{
 		// the console has no prior display or mode until its created
@@ -1371,6 +1472,9 @@ void CShaderDeviceMgrDx8::GetCurrentModeInfo( ShaderDisplayMode_t* pInfo, int nA
 		hr = g_pD3DDevice->GetDisplayMode( 0, &mode );
 		Assert( !FAILED(hr) );
 	}
+#else
+	hr = D3D()->GetAdapterDisplayMode( nAdapter, &mode );
+	Assert( !FAILED(hr) );	
 #endif
 
 	pInfo->m_nWidth = mode.Width;
@@ -1390,18 +1494,13 @@ CreateInterfaceFn CShaderDeviceMgrDx8::SetMode( void *hWnd, int nAdapter, const 
 
 	Assert( nAdapter < GetAdapterCount() );
 	int nDXLevel = mode.m_nDXLevel != 0 ? mode.m_nDXLevel : m_Adapters[nAdapter].m_ActualCaps.m_nDXSupportLevel;
-	if ( m_bObeyDxCommandlineOverride )
-	{
-		nDXLevel = CommandLine()->ParmValue( "-dxlevel", nDXLevel );
-		m_bObeyDxCommandlineOverride = false;
-	}
 	if ( nDXLevel > m_Adapters[nAdapter].m_ActualCaps.m_nMaxDXSupportLevel )
 	{
 		nDXLevel = m_Adapters[nAdapter].m_ActualCaps.m_nMaxDXSupportLevel;
 	}
 	nDXLevel = GetClosestActualDXLevel( nDXLevel );
 
-	if ( nDXLevel >= 100 )
+	if ( nDXLevel > 100 )
 		return NULL;
 
 	bool bReacquireResourcesNeeded = false;
@@ -1455,21 +1554,14 @@ bool CShaderDeviceMgrDx8::ValidateMode( int nAdapter, const ShaderDeviceInfo_t &
 		return false;
 
 	ShaderDisplayMode_t displayMode;
+	GetCurrentModeInfo( &displayMode, nAdapter );
 
 	if ( info.m_bWindowed )
 	{
-		// windowed mode always appears on the primary display, so we should use that adapter's
-		// settings
-		GetCurrentModeInfo( &displayMode, 0 );
-
 		// make sure the window fits within the current video mode
 		if ( ( info.m_DisplayMode.m_nWidth > displayMode.m_nWidth ) ||
 			 ( info.m_DisplayMode.m_nHeight > displayMode.m_nHeight ) )
 			return false;
-	}
-	else
-	{
-		GetCurrentModeInfo( &displayMode, nAdapter );
 	}
 
 	// Make sure the image format requested is valid
@@ -1492,10 +1584,7 @@ int CShaderDeviceMgrDx8::GetVidMemBytes( int nAdapter ) const
 	return devIndentifier.VideoMemory;
 #else
 	// FIXME: This currently ignores the adapter
-	uint64 nBytes = ::GetVidMemBytes();
-	if ( nBytes > INT_MAX )
-		return INT_MAX;
-	return nBytes;
+	return ::GetVidMemBytes();
 #endif
 }
 
@@ -1616,16 +1705,138 @@ D3DMULTISAMPLE_TYPE CShaderDeviceDx8::ComputeMultisampleType( int nSampleCount )
 }
 
 
+void CShaderDeviceDx8::CalcBackBufferDimensions( const ShaderDisplayMode_t &mode, const ShaderDeviceInfo_t &info, int *pBackBufferWidth, int *pBackBufferHeight )
+{
+	if ( IsX360() || !info.m_bWindowed )
+	{
+		// fullscreen
+		bool useDefault = ( info.m_DisplayMode.m_nWidth == 0 ) || ( info.m_DisplayMode.m_nHeight == 0 );
+		*pBackBufferWidth = useDefault ? mode.m_nWidth : info.m_DisplayMode.m_nWidth;
+		*pBackBufferHeight = useDefault ? mode.m_nHeight : info.m_DisplayMode.m_nHeight;
+	}
+	else
+	{
+		// windowed
+		if ( info.m_bResizing )
+		{
+			if ( info.m_bLimitWindowedSize &&
+				( info.m_nWindowedSizeLimitWidth < mode.m_nWidth || info.m_nWindowedSizeLimitHeight < mode.m_nHeight ) )
+			{
+				// When using material system in windowed resizing apps, it's
+				// sometimes not a good idea to allocate stuff as big as the screen
+				// video cards can soo run out of resources
+				*pBackBufferWidth = info.m_nWindowedSizeLimitWidth;
+				*pBackBufferHeight = info.m_nWindowedSizeLimitHeight;
+			}
+			else
+			{
+				// When in resizing windowed mode, 
+				// we want to allocate enough memory to deal with any resizing...
+				*pBackBufferWidth = mode.m_nWidth;
+				*pBackBufferHeight = mode.m_nHeight;
+			}
+		}
+		else
+		{
+			*pBackBufferWidth = info.m_DisplayMode.m_nWidth;
+			*pBackBufferHeight = info.m_DisplayMode.m_nHeight;
+		}
+	}
+}
+
 //-----------------------------------------------------------------------------
 // Sets the present parameters
 //-----------------------------------------------------------------------------
-void CShaderDeviceDx8::SetPresentParameters( void* hWnd, int nAdapter, const ShaderDeviceInfo_t &info )
+void CShaderDeviceDx8::SetPresentParameters( void* hWnd, int nAdapter, const ShaderDeviceInfo_t &info, bool bSetSymbolsOnly )
 {
 	ShaderDisplayMode_t mode;
 	g_pShaderDeviceMgr->GetCurrentModeInfo( &mode, nAdapter );
 
+	int backBufferWidth  = 0;
+	int backBufferHeight = 0;
+	CalcBackBufferDimensions( mode, info, &backBufferWidth, &backBufferHeight );
+
+	m_AspectRatioInfo.m_flFrameBufferAspectRatio = ( float )backBufferWidth / ( float )backBufferHeight;
+	m_AspectRatioInfo.m_flPhysicalAspectRatio = m_AspectRatioInfo.m_flFrameBufferAspectRatio;
+	m_AspectRatioInfo.m_flFrameBuffertoPhysicalScalar = 1.0f;
+#ifdef _PS3
+	// Device physical aspect ratio / framebuffer pixel aspect ratio.
+	m_AspectRatioInfo.m_flPhysicalAspectRatio = mode.m_flAspectRatio;
+	m_AspectRatioInfo.m_flFrameBuffertoPhysicalScalar = m_AspectRatioInfo.m_flPhysicalAspectRatio / m_AspectRatioInfo.m_flFrameBufferAspectRatio;
+#endif
+
+	m_AspectRatioInfo.m_flPhysicalToFrameBufferScalar = 1.0f / m_AspectRatioInfo.m_flFrameBuffertoPhysicalScalar;
+
+	m_AspectRatioInfo.m_bIsWidescreen = ( m_AspectRatioInfo.m_flPhysicalAspectRatio >= 1.5999f );
+	if ( IsGameConsole () )
+	{
+		m_AspectRatioInfo.m_bIsHidef = backBufferHeight > 480;
+	}
+	else
+	{
+		m_AspectRatioInfo.m_bIsHidef = backBufferHeight >= 720;
+	}
+#ifdef DX_TO_GL_ABSTRACTION
+	{
+		m_AspectRatioInfo.m_bIsHidef = backBufferHeight  >= 640;
+	}
+#endif
+	m_AspectRatioInfo.m_bInitialized = true;
+
+
+	// Set kv conditional
+	KeyValuesSystem()->SetKeyValuesExpressionSymbol( "WIN32WIDE", IsGameConsole() ? false : m_AspectRatioInfo.m_bIsWidescreen );
+	KeyValuesSystem()->SetKeyValuesExpressionSymbol( "WIN32HIDEF", IsGameConsole() ? false : m_AspectRatioInfo.m_bIsHidef );
+	KeyValuesSystem()->SetKeyValuesExpressionSymbol( "WIN32LODEF", IsGameConsole() ? false : !m_AspectRatioInfo.m_bIsHidef );
+
+#if defined( _X360 )
+	XVIDEO_MODE videoMode;
+	XGetVideoMode( &videoMode );
+	m_AspectRatioInfo.m_bIsWidescreen = videoMode.fIsWideScreen != 0;
+#endif
+
+	// Set kv conditional
+	KeyValuesSystem()->SetKeyValuesExpressionSymbol( "GAMECONSOLEWIDE", IsGameConsole() ? m_AspectRatioInfo.m_bIsWidescreen : false );
+	KeyValuesSystem()->SetKeyValuesExpressionSymbol( "GAMECONSOLEHIDEF", IsGameConsole() ? m_AspectRatioInfo.m_bIsHidef : false );
+	KeyValuesSystem()->SetKeyValuesExpressionSymbol( "GAMECONSOLELODEF", IsGameConsole() ? !m_AspectRatioInfo.m_bIsHidef : false );
+
+	// UI needs to layout differently for lowdef anamorphic widescreen on PS3 since we don't have square pixels there, ie:
+	// 720x480 widescreen
+	// 720x576 widescreen
+	KeyValuesSystem()->SetKeyValuesExpressionSymbol( "ANAMORPHIC", IsPlatformPS3() && m_AspectRatioInfo.m_bIsWidescreen && ( backBufferWidth == 720 ) );
+
+
+#if defined( _X360 )
+	// want 30 for 60Hz, and 25 for 50Hz (PAL)
+	int nNewFpsMax = ( ( int )( videoMode.RefreshRate + 0.5f ) ) >> 1;
+	// slam to either 30 or 25 so that we don't end up with any other cases.
+	if( nNewFpsMax < 26 )
+	{
+		nNewFpsMax = 25;
+	}
+	else
+	{
+		nNewFpsMax = 30;
+	}
+	DevMsg( "*******Monitor refresh is %f, setting fps_max to %d*********\n", videoMode.RefreshRate, nNewFpsMax );
+	ConVarRef fps_max( "fps_max" );
+	fps_max.SetValue( nNewFpsMax );
+#endif
+
+#ifdef _GAMECONSOLE
+	// This could probably be removed, but since we are changing fps_max above, I don't want to change the behavior.
+	// force these to resolve now, other systems at startup will peek at them
+	g_pCVar->ProcessQueuedMaterialThreadConVarSets();
+#endif
+
+	if ( bSetSymbolsOnly )
+	{
+		// affect no state, just update KV symbols
+		return;
+	}
+
 	HRESULT hr;
-	ZeroMemory( &m_PresentParameters, sizeof(m_PresentParameters) );
+	ZeroMemory( &m_PresentParameters, sizeof( m_PresentParameters ) );
 
 	m_PresentParameters.Windowed = info.m_bWindowed;
 	m_PresentParameters.SwapEffect = info.m_bUsingMultipleWindows ? D3DSWAPEFFECT_COPY : D3DSWAPEFFECT_DISCARD;
@@ -1676,10 +1887,9 @@ void CShaderDeviceDx8::SetPresentParameters( void* hWnd, int nAdapter, const Sha
 		m_bUsingStencil = false; //couldn't acquire a stencil buffer
 	};
 
-	if ( IsX360() || !info.m_bWindowed )
+	if ( IsX360() || !info.m_bWindowed ) // if fullscreen
 	{
 		bool useDefault = ( info.m_DisplayMode.m_nWidth == 0 ) || ( info.m_DisplayMode.m_nHeight == 0 );
-		m_PresentParameters.BackBufferCount = 1;
 		m_PresentParameters.BackBufferWidth = useDefault ? mode.m_nWidth : info.m_DisplayMode.m_nWidth;
 		m_PresentParameters.BackBufferHeight = useDefault ? mode.m_nHeight : info.m_DisplayMode.m_nHeight;
 		m_PresentParameters.BackBufferFormat = ImageLoader::ImageFormatToD3DFormat( backBufferFormat );
@@ -1688,10 +1898,15 @@ void CShaderDeviceDx8::SetPresentParameters( void* hWnd, int nAdapter, const Sha
 #endif
 		if ( !info.m_bWaitForVSync || CommandLine()->FindParm( "-forcenovsync" ) )
 		{
+			// Not vsync'd so only double buffer
+			m_PresentParameters.BackBufferCount = 1;
 			m_PresentParameters.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
 		}
 		else
 		{
+			// We are vsync'd and fullscreen, so allow triple buffering
+			static ConVarRef mat_triplebuffered( "mat_triplebuffered" );
+			m_PresentParameters.BackBufferCount = mat_triplebuffered.GetInt() ? 2 : 1;
 			m_PresentParameters.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
 		}
 
@@ -1699,24 +1914,6 @@ void CShaderDeviceDx8::SetPresentParameters( void* hWnd, int nAdapter, const Sha
 			info.m_DisplayMode.m_nRefreshRateNumerator / info.m_DisplayMode.m_nRefreshRateDenominator : D3DPRESENT_RATE_DEFAULT;
 
 #if defined( _X360 )
-		XVIDEO_MODE videoMode;
-		XGetVideoMode( &videoMode );
-
-		// want 30 for 60Hz, and 25 for 50Hz (PAL)
-		int nNewFpsMax = ( ( int )( videoMode.RefreshRate + 0.5f ) ) >> 1;
-		// slam to either 30 or 25 so that we don't end up with any other cases.
-		if( nNewFpsMax < 26 )
-		{
-			nNewFpsMax = 25;
-		}
-		else
-		{
-			nNewFpsMax = 30;
-		}
-		DevMsg( "*******Monitor refresh is %f, setting fps_max to %d*********\n", videoMode.RefreshRate, nNewFpsMax );
-		ConVarRef fps_max( "fps_max" );
-		fps_max.SetValue( nNewFpsMax );
-
 		// setup hardware scaling - should be native 720p upsampling to 1080i
 		if ( info.m_bScaleToOutputResolution )
 		{
@@ -1733,7 +1930,7 @@ void CShaderDeviceDx8::SetPresentParameters( void* hWnd, int nAdapter, const Sha
 		}
 #endif
 	}
-	else
+	else // if windowed
 	{
 		// NJS: We are seeing a lot of time spent in present in some cases when this isn't set.
 		m_PresentParameters.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
@@ -1762,7 +1959,7 @@ void CShaderDeviceDx8::SetPresentParameters( void* hWnd, int nAdapter, const Sha
 			m_PresentParameters.BackBufferHeight = info.m_DisplayMode.m_nHeight;
 		}
 		m_PresentParameters.BackBufferFormat = ImageLoader::ImageFormatToD3DFormat( backBufferFormat );
-		m_PresentParameters.BackBufferCount = 1;
+		m_PresentParameters.BackBufferCount = 1; // Windowed, so only double buffer
 	}
 
 	if ( info.m_nAASamples > 0 && ( m_PresentParameters.SwapEffect == D3DSWAPEFFECT_DISCARD ) )
@@ -1839,7 +2036,7 @@ bool CShaderDeviceDx8::InitDevice( void* hwnd, int nAdapter, const ShaderDeviceI
 
 void CShaderDeviceDx8::ShutdownDevice()
 {
-	if ( IsPC() && IsActive() )
+	if ( ( IsPC() || IsPS3() ) && IsActive() )
 	{
 		Dx9Device()->Release();
 
@@ -1876,29 +2073,6 @@ int CShaderDeviceDx8::GetCurrentAdapter() const
 
 
 //-----------------------------------------------------------------------------
-// Returns the current adapter in use
-//-----------------------------------------------------------------------------
-char *CShaderDeviceDx8::GetDisplayDeviceName() 
-{
-	if( m_sDisplayDeviceName.IsEmpty() )
-	{
-		D3DADAPTER_IDENTIFIER9 ident;
-		// On Win10, this function is getting called with m_nAdapter still initialized to -1.
-		// It's failing, and m_sDisplayDeviceName has garbage, and tf2 fails to launch.
-		// To repro this, run "hl2.exe -dev -fullscreen -game tf" on Win10.
-		HRESULT hr = D3D()->GetAdapterIdentifier( Max( m_nAdapter, 0 ), 0, &ident );
-		if ( FAILED(hr) )
-		{
-			Assert( false );
-			ident.DeviceName[0] = 0;
-		}
-		m_sDisplayDeviceName = ident.DeviceName;
-	}
-	return m_sDisplayDeviceName.GetForModify();
-}
-
-
-//-----------------------------------------------------------------------------
 // Use this to spew information about the 3D layer 
 //-----------------------------------------------------------------------------
 void CShaderDeviceDx8::SpewDriverInfo() const
@@ -1925,8 +2099,8 @@ void CShaderDeviceDx8::SpewDriverInfo() const
 
 	ShaderDisplayMode_t mode;
 	g_pShaderDeviceMgr->GetCurrentModeInfo( &mode, m_nAdapter );
-	Warning("Display mode : %d x %d (%s)\n", 
-		mode.m_nWidth, mode.m_nHeight, ImageLoader::GetName( mode.m_Format ) );
+	Warning("Display mode : %d x %d @%dHz (%s)\n", 
+		mode.m_nWidth, mode.m_nHeight, mode.m_nRefreshRateNumerator, ImageLoader::GetName( mode.m_Format ) );
 	Warning("Vertex Shader Version : %d.%d Pixel Shader Version : %d.%d\n",
 		(caps.VertexShaderVersion >> 8) & 0xFF, caps.VertexShaderVersion & 0xFF,
 		(caps.PixelShaderVersion >> 8) & 0xFF, caps.PixelShaderVersion & 0xFF);
@@ -1976,8 +2150,8 @@ void CShaderDeviceDx8::SpewDriverInfo() const
 		caps.MaxTextureWidth, caps.MaxTextureHeight );
 	if (caps.MaxTextureAspectRatio != 0)
 		Warning("Max Texture Aspect Ratio : *%d*\n", caps.MaxTextureAspectRatio );
-	Warning("Max Textures : %d Max Stages : %d\n", 
-		caps.MaxSimultaneousTextures, caps.MaxTextureBlendStages );
+	Warning("Max Textures : %d\n", 
+		caps.MaxSimultaneousTextures );
 
 	Warning("\nTexture Caps :\n");
 	Warning("ALPHA %s CUBEMAP %s MIPCUBEMAP %s SQUAREONLY %s\n",
@@ -1991,31 +2165,10 @@ void CShaderDeviceDx8::SpewDriverInfo() const
 
 	Warning( "SHADERAPI CAPS:\n" );
 	Warning( "m_NumSamplers: %d\n", g_pHardwareConfig->Caps().m_NumSamplers );
-	Warning( "m_NumTextureStages: %d\n", g_pHardwareConfig->Caps().m_NumTextureStages );
+	Warning( "m_NumVertexSamplers: %d\n", g_pHardwareConfig->Caps().m_NumVertexSamplers );
 	Warning( "m_HasSetDeviceGammaRamp: %s\n", g_pHardwareConfig->Caps().m_HasSetDeviceGammaRamp ? "yes" : "no" );
-	Warning( "m_SupportsVertexShaders (1.1): %s\n", g_pHardwareConfig->Caps().m_SupportsVertexShaders ? "yes" : "no" );
-	Warning( "m_SupportsVertexShaders_2_0: %s\n", g_pHardwareConfig->Caps().m_SupportsVertexShaders_2_0 ? "yes" : "no" );
-	Warning( "m_SupportsPixelShaders (1.1): %s\n", g_pHardwareConfig->Caps().m_SupportsPixelShaders ? "yes" : "no" );
-	Warning( "m_SupportsPixelShaders_1_4: %s\n", g_pHardwareConfig->Caps().m_SupportsPixelShaders_1_4 ? "yes" : "no" );
-	Warning( "m_SupportsPixelShaders_2_0: %s\n", g_pHardwareConfig->Caps().m_SupportsPixelShaders_2_0 ? "yes" : "no" );
 	Warning( "m_SupportsPixelShaders_2_b: %s\n", g_pHardwareConfig->Caps().m_SupportsPixelShaders_2_b ? "yes" : "no" );
 	Warning( "m_SupportsShaderModel_3_0: %s\n", g_pHardwareConfig->Caps().m_SupportsShaderModel_3_0 ? "yes" : "no" );
-	
-	switch( g_pHardwareConfig->Caps().m_SupportsCompressedTextures )
-	{
-	case COMPRESSED_TEXTURES_ON:
-		Warning( "m_SupportsCompressedTextures: COMPRESSED_TEXTURES_ON\n" );
-		break;
-	case COMPRESSED_TEXTURES_OFF:
-		Warning( "m_SupportsCompressedTextures: COMPRESSED_TEXTURES_ON\n" );
-		break;
-	case COMPRESSED_TEXTURES_NOT_INITIALIZED:
-		Warning( "m_SupportsCompressedTextures: COMPRESSED_TEXTURES_NOT_INITIALIZED\n" );
-		break;
-	default:
-		Assert( 0 );
-		break;
-	}
 	Warning( "m_SupportsCompressedVertices: %d\n", g_pHardwareConfig->Caps().m_SupportsCompressedVertices );
 	Warning( "m_bSupportsAnisotropicFiltering: %s\n", g_pHardwareConfig->Caps().m_bSupportsAnisotropicFiltering ? "yes" : "no" );
 	Warning( "m_nMaxAnisotropy: %d\n", g_pHardwareConfig->Caps().m_nMaxAnisotropy );
@@ -2024,24 +2177,16 @@ void CShaderDeviceDx8::SpewDriverInfo() const
 	Warning( "m_MaxTextureAspectRatio: %d\n", g_pHardwareConfig->Caps().m_MaxTextureAspectRatio );
 	Warning( "m_MaxPrimitiveCount: %d\n", g_pHardwareConfig->Caps().m_MaxPrimitiveCount );
 	Warning( "m_ZBiasAndSlopeScaledDepthBiasSupported: %s\n", g_pHardwareConfig->Caps().m_ZBiasAndSlopeScaledDepthBiasSupported ? "yes" : "no" );
-	Warning( "m_SupportsMipmapping: %s\n", g_pHardwareConfig->Caps().m_SupportsMipmapping ? "yes" : "no" );
-	Warning( "m_SupportsOverbright: %s\n", g_pHardwareConfig->Caps().m_SupportsOverbright ? "yes" : "no" );
-	Warning( "m_SupportsCubeMaps: %s\n", g_pHardwareConfig->Caps().m_SupportsCubeMaps ? "yes" : "no" );
 	Warning( "m_NumPixelShaderConstants: %d\n", g_pHardwareConfig->Caps().m_NumPixelShaderConstants );
 	Warning( "m_NumVertexShaderConstants: %d\n", g_pHardwareConfig->Caps().m_NumVertexShaderConstants );
 	Warning( "m_NumBooleanVertexShaderConstants: %d\n", g_pHardwareConfig->Caps().m_NumBooleanVertexShaderConstants );
 	Warning( "m_NumIntegerVertexShaderConstants: %d\n", g_pHardwareConfig->Caps().m_NumIntegerVertexShaderConstants );
 	Warning( "m_TextureMemorySize: %d\n", g_pHardwareConfig->Caps().m_TextureMemorySize );
 	Warning( "m_MaxNumLights: %d\n", g_pHardwareConfig->Caps().m_MaxNumLights );
-	Warning( "m_SupportsHardwareLighting: %s\n", g_pHardwareConfig->Caps().m_SupportsHardwareLighting ? "yes" : "no" );
-	Warning( "m_MaxBlendMatrices: %d\n", g_pHardwareConfig->Caps().m_MaxBlendMatrices );
-	Warning( "m_MaxBlendMatrixIndices: %d\n", g_pHardwareConfig->Caps().m_MaxBlendMatrixIndices );
 	Warning( "m_MaxVertexShaderBlendMatrices: %d\n", g_pHardwareConfig->Caps().m_MaxVertexShaderBlendMatrices );
 	Warning( "m_SupportsMipmappedCubemaps: %s\n", g_pHardwareConfig->Caps().m_SupportsMipmappedCubemaps ? "yes" : "no" );
-	Warning( "m_SupportsNonPow2Textures: %s\n", g_pHardwareConfig->Caps().m_SupportsNonPow2Textures ? "yes" : "no" );
 	Warning( "m_nDXSupportLevel: %d\n", g_pHardwareConfig->Caps().m_nDXSupportLevel );
 	Warning( "m_PreferDynamicTextures: %s\n", g_pHardwareConfig->Caps().m_PreferDynamicTextures ? "yes" : "no" );
-	Warning( "m_HasProjectedBumpEnv: %s\n", g_pHardwareConfig->Caps().m_HasProjectedBumpEnv ? "yes" : "no" );
 	Warning( "m_MaxUserClipPlanes: %d\n", g_pHardwareConfig->Caps().m_MaxUserClipPlanes );
 	Warning( "m_SupportsSRGB: %s\n", g_pHardwareConfig->Caps().m_SupportsSRGB ? "yes" : "no" );
 	switch( g_pHardwareConfig->Caps().m_HDRType )
@@ -2059,13 +2204,16 @@ void CShaderDeviceDx8::SpewDriverInfo() const
 		Assert( 0 );
 		break;
 	}
-	Warning( "m_bSupportsSpheremapping: %s\n", g_pHardwareConfig->Caps().m_bSupportsSpheremapping ? "yes" : "no" );
 	Warning( "m_UseFastClipping: %s\n", g_pHardwareConfig->Caps().m_UseFastClipping ? "yes" : "no" );
 	Warning( "m_pShaderDLL: %s\n", g_pHardwareConfig->Caps().m_pShaderDLL );
 	Warning( "m_bNeedsATICentroidHack: %s\n", g_pHardwareConfig->Caps().m_bNeedsATICentroidHack ? "yes" : "no" );
 	Warning( "m_bDisableShaderOptimizations: %s\n", g_pHardwareConfig->Caps().m_bDisableShaderOptimizations ? "yes" : "no" );
-	Warning( "m_bColorOnSecondStream: %s\n", g_pHardwareConfig->Caps().m_bColorOnSecondStream ? "yes" : "no" );
 	Warning( "m_MaxSimultaneousRenderTargets: %d\n", g_pHardwareConfig->Caps().m_MaxSimultaneousRenderTargets );
+	Warning( "m_bPreferZPrepass: %s\n", g_pHardwareConfig->Caps().m_bPreferZPrepass ? "yes" : "no" );
+	Warning( "m_bSuppressPixelShaderCentroidHackFixup: %s\n", g_pHardwareConfig->Caps().m_bSuppressPixelShaderCentroidHackFixup ? "yes" : "no" );
+	Warning( "m_bPreferTexturesInHWMemory: %s\n", g_pHardwareConfig->Caps().m_bPreferTexturesInHWMemory ? "yes" : "no" );
+	Warning( "m_bPreferHardwareSync: %s\n", g_pHardwareConfig->Caps().m_bPreferHardwareSync ? "yes" : "no" );
+	Warning( "m_bUnsupported: %s\n", g_pHardwareConfig->Caps().m_bUnsupported ? "yes" : "no" );
 }
 
 
@@ -2083,6 +2231,16 @@ void CShaderDeviceDx8::GetBackBufferDimensions( int& width, int& height ) const
 	height = m_PresentParameters.BackBufferHeight;
 }
 
+const AspectRatioInfo_t	&CShaderDeviceDx8::GetAspectRatioInfo() const
+{
+	Assert( m_AspectRatioInfo.m_bInitialized );
+	if ( !m_AspectRatioInfo.m_bInitialized )
+	{
+		Error( "GetAspectRatioInfo called before aspect ratio is initialized!\n" );
+	}
+	
+	return m_AspectRatioInfo;
+}
 
 //-----------------------------------------------------------------------------
 // Detects support for CreateQuery
@@ -2109,82 +2267,26 @@ void CShaderDeviceDx8::DetectQuerySupport( IDirect3DDevice9 *pD3DDevice )
 }
 
 
-const char *GetD3DErrorText( HRESULT hr )
+#ifdef _X360
+void GPUHangCallback( const char *pDescription )
 {
-	const char *pszMoreInfo = NULL;
-
-#if defined( _WIN32 ) && !defined(DX_TO_GL_ABSTRACTION)
-	switch ( hr )
+	if ( !pDescription )
 	{
-	case D3DERR_WRONGTEXTUREFORMAT:
-		pszMoreInfo = "D3DERR_WRONGTEXTUREFORMAT: The pixel format of the texture surface is not valid.";
-		break;
-	case D3DERR_UNSUPPORTEDCOLOROPERATION:
-		pszMoreInfo = "D3DERR_UNSUPPORTEDCOLOROPERATION: The device does not support a specified texture-blending operation for color values.";
-		break;
-	case D3DERR_UNSUPPORTEDCOLORARG:
-		pszMoreInfo = "D3DERR_UNSUPPORTEDCOLORARG: The device does not support a specified texture-blending argument for color values.";
-		break;
-	case D3DERR_UNSUPPORTEDALPHAOPERATION:
-		pszMoreInfo = "D3DERR_UNSUPPORTEDALPHAOPERATION: The device does not support a specified texture-blending operation for the alpha channel.";
-		break;
-	case D3DERR_UNSUPPORTEDALPHAARG:
-		pszMoreInfo = "D3DERR_UNSUPPORTEDALPHAARG: The device does not support a specified texture-blending argument for the alpha channel.";
-		break;
-	case D3DERR_TOOMANYOPERATIONS:
-		pszMoreInfo = "D3DERR_TOOMANYOPERATIONS: The application is requesting more texture-filtering operations than the device supports.";
-		break;
-	case D3DERR_CONFLICTINGTEXTUREFILTER:
-		pszMoreInfo = "D3DERR_CONFLICTINGTEXTUREFILTER: The current texture filters cannot be used together.";
-		break;
-	case D3DERR_UNSUPPORTEDFACTORVALUE:
-		pszMoreInfo = "D3DERR_UNSUPPORTEDFACTORVALUE: The device does not support the specified texture factor value.";
-		break;
-	case D3DERR_CONFLICTINGRENDERSTATE:
-		pszMoreInfo = "D3DERR_CONFLICTINGRENDERSTATE: The currently set render states cannot be used together.";
-		break;
-	case D3DERR_UNSUPPORTEDTEXTUREFILTER:
-		pszMoreInfo = "D3DERR_UNSUPPORTEDTEXTUREFILTER: The device does not support the specified texture filter.";
-		break;
-	case D3DERR_CONFLICTINGTEXTUREPALETTE:
-		pszMoreInfo = "D3DERR_CONFLICTINGTEXTUREPALETTE: The current textures cannot be used simultaneously.";
-		break;
-	case D3DERR_DRIVERINTERNALERROR:
-		pszMoreInfo = "D3DERR_DRIVERINTERNALERROR: Internal driver error.";
-		break;
-	case D3DERR_NOTFOUND:
-		pszMoreInfo = "D3DERR_NOTFOUND: The requested item was not found.";
-		break;
-	case D3DERR_DEVICELOST:
-		pszMoreInfo = "D3DERR_DEVICELOST: The device has been lost but cannot be reset at this time. Therefore, rendering is not possible.";
-		break;
-	case D3DERR_DEVICENOTRESET:
-		pszMoreInfo = "D3DERR_DEVICENOTRESET: The device has been lost.";
-		break;
-	case D3DERR_NOTAVAILABLE:
-		pszMoreInfo = "D3DERR_NOTAVAILABLE: This device does not support the queried technique.";
-		break;
-	case D3DERR_OUTOFVIDEOMEMORY:
-		pszMoreInfo = "D3DERR_OUTOFVIDEOMEMORY: Direct3D does not have enough display memory to perform the operation. The device is using more resources in a single scene than can fit simultaneously into video memory.";
-		break;
-	case D3DERR_INVALIDDEVICE:
-		pszMoreInfo = "D3DERR_INVALIDDEVICE: The requested device type is not valid.";
-		break;
-	case D3DERR_INVALIDCALL:
-		pszMoreInfo = "D3DERR_INVALIDCALL: The method call is invalid.";
-		break;
-	case D3DERR_DRIVERINVALIDCALL:
-		pszMoreInfo = "D3DERR_DRIVERINVALIDCALL";
-		break;
-	case D3DERR_WASSTILLDRAWING:
-		pszMoreInfo = "D3DERR_WASSTILLDRAWING: The previous blit operation that is transferring information to or from this surface is incomplete.";
-		break;
+#ifdef _CERT
+		XboxLaunch()->Launch();
+#endif
+		return;
 	}
-#endif // _WIN32
 
-	return pszMoreInfo;
+#ifndef _CERT
+	Warning( pDescription );
+#endif
 }
+#endif
 
+#if(DIRECT3D_VERSION < 0x0900)
+#define D3DDEVTYPE_NULLREF 	( D3DDEVTYPE )4
+#endif
 
 //-----------------------------------------------------------------------------
 // Actually creates the D3D Device once the present parameters are set up
@@ -2200,19 +2302,20 @@ IDirect3DDevice9* CShaderDeviceDx8::InvokeCreateDevice( void* hWnd, int nAdapter
 	deviceCreationFlags = D3DCREATE_FPU_PRESERVE | D3DCREATE_HARDWARE_VERTEXPROCESSING;
 #endif
 
-#if 1	// with the changes for opengl to enable threading, we no longer need the d3d device to have threading guards
-#ifndef _X360
-	// Create the device with multi-threaded safeguards if we're using mat_queue_mode 2.
-	// The logic to enable multithreaded rendering happens well after the device has been created, 
-	// so we replicate some of that logic here.
-	ConVarRef mat_queue_mode( "mat_queue_mode" );
-	if ( mat_queue_mode.GetInt() == 2 ||
-		 ( mat_queue_mode.GetInt() == -2 && GetCPUInformation()->m_nPhysicalProcessors >= 2 ) ||
-	     ( mat_queue_mode.GetInt() == -1 && GetCPUInformation()->m_nPhysicalProcessors >= 2 ) )
+#if 0	// with the changes for opengl to enable threading, we no longer need the d3d device to have threading guards
+	if ( !IsX360() )
 	{
-		deviceCreationFlags |= D3DCREATE_MULTITHREADED;
+		// Create the device with multi-threaded safeguards if we're using mat_queue_mode 2.
+		// The logic to enable multithreaded rendering happens well after the device has been created, 
+		// so we replicate some of that logic here.
+		ConVarRef mat_queue_mode( "mat_queue_mode" );
+		if ( mat_queue_mode.GetInt() == 2 ||
+		 ( mat_queue_mode.GetInt() == -2 && GetCPUInformation()->m_nPhysicalProcessors >= 2 ) ||
+			 ( mat_queue_mode.GetInt() == -1 && GetCPUInformation()->m_nPhysicalProcessors >= 2 ) )
+		{
+			deviceCreationFlags |= D3DCREATE_MULTITHREADED;
+		}
 	}
-#endif
 #endif
 
 #ifdef ENABLE_NULLREF_DEVICE_SUPPORT
@@ -2223,7 +2326,12 @@ IDirect3DDevice9* CShaderDeviceDx8::InvokeCreateDevice( void* hWnd, int nAdapter
 		(VD3DHWND)hWnd, deviceCreationFlags, &m_PresentParameters, &pD3DDevice );
 
 	if ( !FAILED( hr ) && pD3DDevice )
+	{
+#ifdef _X360
+		pD3DDevice->SetHangCallback( GPUHangCallback );
+#endif
 		return pD3DDevice;
+	}
 
 	if ( !IsPC() )
 		return NULL;
@@ -2247,31 +2355,9 @@ IDirect3DDevice9* CShaderDeviceDx8::InvokeCreateDevice( void* hWnd, int nAdapter
 	if ( !FAILED( hr ) && pD3DDevice )
 		return pD3DDevice;
 
-	const char *pszMoreInfo = NULL;
-	switch ( hr )
-	{
-#ifdef _WIN32
-	case D3DERR_INVALIDCALL:
-		// Override the error text for this error since it has a known meaning for CreateDevice failures.
-		pszMoreInfo = "D3DERR_INVALIDCALL: The device or the device driver may not support Direct3D or may not support the resolution or color depth specified.";
-		break;
-#endif // _WIN32
-	default:
-		pszMoreInfo = GetD3DErrorText( hr );
-		break;
-	}
-
 	// Otherwise we failed, show a message and shutdown
-	if ( pszMoreInfo )
-	{
-		DWarning( "init", 0, "Failed to create %s device!\nError 0x%lX: %s\n\nPlease see the following for more info.\n"
-			"http://support.steampowered.com/cgi-bin/steampowered.cfg/php/enduser/std_adp.php?p_faqid=772\n", IsOpenGL() ? "OpenGL" : "D3D", hr, pszMoreInfo );
-	}
-	else
-	{
-		DWarning( "init", 0, "Failed to create %s device!\nError 0x%lX.\n\nPlease see the following for more info.\n"
-			"http://support.steampowered.com/cgi-bin/steampowered.cfg/php/enduser/std_adp.php?p_faqid=772\n", IsOpenGL() ? "OpenGL" : "D3D", hr );
-	}
+	Warning( "Failed to create %s device! Please see the following for more info.\n"
+		"http://support.steampowered.com/cgi-bin/steampowered.cfg/php/enduser/std_adp.php?p_faqid=772\n", IsOpenGL() ? "OpenGL" : "D3D"  );
 
 	return NULL;
 }
@@ -2307,6 +2393,8 @@ bool CShaderDeviceDx8::CreateD3DDevice( void* pHWnd, int nAdapter, const ShaderD
 	// Make it part of HardwareCaps_t
 	InitializeColorInformation( nAdapter, DX8_DEVTYPE, m_AdapterFormat );
 
+	Assert( D3DSupportsCompressedTextures() );
+
 	const HardwareCaps_t &adapterCaps = g_ShaderDeviceMgrDx8.GetHardwareCaps( nAdapter );
 	DWORD deviceCreationFlags = ComputeDeviceCreationFlags( caps, adapterCaps.m_bSoftwareVertexProcessing );
 	SetPresentParameters( hWnd, nAdapter, info );
@@ -2314,14 +2402,27 @@ bool CShaderDeviceDx8::CreateD3DDevice( void* pHWnd, int nAdapter, const ShaderD
 	// Tell all other instances of the material system to let go of memory
 	SendIPCMessage( RELEASE_MESSAGE );
 
+	// Create a stereo texture updater so the nvidia dll's can init. Must be BEFORE device creation!
+	#if !defined( _GAMECONSOLE ) && ( IS_WINDOWS_PC )
+	// LINUXTODO	nv::stereo::HL2StereoD3D9 *pStereoD3D9 = new nv::stereo::HL2StereoD3D9;
+	#endif
+
 	// Creates the device
 	IDirect3DDevice9 *pD3DDevice = InvokeCreateDevice( pHWnd, nAdapter, deviceCreationFlags );
-
 	if ( !pD3DDevice )
+	{
+		#if !defined( _GAMECONSOLE ) && ( IS_WINDOWS_PC )
+		// LINUXTODO	delete pStereoD3D9;
+		#endif
 		return false;
+	}
 
-	// Check to see if query is supported
-	DetectQuerySupport( pD3DDevice );
+	DetectQuerySupport( pD3DDevice );			// Check to see if query is supported
+
+	// This must happen AFTER device creation
+	#if !defined( _GAMECONSOLE ) && ( IS_WINDOWS_PC )
+	// LINUXTODO	pStereoD3D9->Init( pD3DDevice );
+	#endif
 
 #ifdef STUBD3D
 	Dx9Device() = new CStubD3DDevice( pD3DDevice, g_pFullFileSystem );
@@ -2333,6 +2434,7 @@ bool CShaderDeviceDx8::CreateD3DDevice( void* pHWnd, int nAdapter, const ShaderD
 	// Create the depth buffer, created manually to enable hierarchical z
 	{
 		D3DSURFACE_PARAMETERS DepthStencilParams;
+		V_memset( &DepthStencilParams, 0, sizeof( DepthStencilParams ) );
 
 		// Depth is immediately after the back buffer in EDRAM
 		// allocate the hierarchical z tiles at the end of the area so all other allocations can trivially allocate at 0
@@ -2343,6 +2445,7 @@ bool CShaderDeviceDx8::CreateD3DDevice( void* pHWnd, int nAdapter, const ShaderD
 			m_PresentParameters.MultiSampleType );
 		DepthStencilParams.ColorExpBias = 0;
 		DepthStencilParams.HierarchicalZBase = GPU_HIERARCHICAL_Z_TILES - XGHierarchicalZSize( m_PresentParameters.BackBufferWidth, m_PresentParameters.BackBufferHeight, m_PresentParameters.MultiSampleType );
+		DepthStencilParams.HiZFunc = D3DHIZFUNC_DEFAULT;
 
 		IDirect3DSurface *pDepthStencilSurface = NULL;
 		hr = Dx9Device()->CreateDepthStencilSurface( 
@@ -2404,18 +2507,7 @@ bool CShaderDeviceDx8::CreateD3DDevice( void* pHWnd, int nAdapter, const ShaderD
 
 	g_pHardwareConfig->SetupHardwareCaps( info, g_ShaderDeviceMgrDx8.GetHardwareCaps( nAdapter ) );
 
-	// FIXME: Bake this into hardware config
-	// What texture formats do we support?
-	if ( D3DSupportsCompressedTextures() )
-	{
-		g_pHardwareConfig->ActualCapsForEdit().m_SupportsCompressedTextures = COMPRESSED_TEXTURES_ON;
-		g_pHardwareConfig->CapsForEdit().m_SupportsCompressedTextures = COMPRESSED_TEXTURES_ON;
-	}
-	else
-	{
-		g_pHardwareConfig->ActualCapsForEdit().m_SupportsCompressedTextures = COMPRESSED_TEXTURES_OFF;
-		g_pHardwareConfig->CapsForEdit().m_SupportsCompressedTextures = COMPRESSED_TEXTURES_OFF;
-	}
+	g_pHardwareConfig->CapsForEdit().m_SupportsCompressedTextures = COMPRESSED_TEXTURES_ON;
 
 	return ( !FAILED( hr ) );
 }
@@ -2426,7 +2518,7 @@ bool CShaderDeviceDx8::CreateD3DDevice( void* pHWnd, int nAdapter, const ShaderD
 //-----------------------------------------------------------------------------
 void CShaderDeviceDx8::AllocFrameSyncTextureObject()
 {
-	if ( IsX360() )
+	if ( IsGameConsole() || IsOSX() )
 		return;
 
 	FreeFrameSyncTextureObject();
@@ -2448,7 +2540,7 @@ void CShaderDeviceDx8::AllocFrameSyncTextureObject()
 
 void CShaderDeviceDx8::FreeFrameSyncTextureObject()
 {
-	if ( IsX360() )
+	if ( IsGameConsole() || IsOSX() )
 		return;
 
 	if ( m_pFrameSyncTexture )
@@ -2457,10 +2549,9 @@ void CShaderDeviceDx8::FreeFrameSyncTextureObject()
 		m_pFrameSyncTexture = NULL;
 	}
 }
-
 void CShaderDeviceDx8::AllocFrameSyncObjects( void )
 {
-	if ( IsX360() )
+	if ( IsGameConsole() || IsOSX() )
 		return;
 
 	if ( mat_debugalttab.GetBool() )
@@ -2502,7 +2593,7 @@ void CShaderDeviceDx8::AllocFrameSyncObjects( void )
 
 void CShaderDeviceDx8::FreeFrameSyncObjects( void )
 {
-	if ( IsX360() )
+	if ( IsX360() || IsOSX() )
 		return;
 
 	if ( mat_debugalttab.GetBool() )
@@ -2520,7 +2611,7 @@ void CShaderDeviceDx8::FreeFrameSyncObjects( void )
 			if ( m_bQueryIssued[i] )
 			{
 				tmZone( TELEMETRY_LEVEL1, TMZF_NONE, "D3DQueryGetData %t", tmSendCallStack( TELEMETRY_LEVEL0, 0 ) );
-
+			
 				double flStartTime = Plat_FloatTime();
 				BOOL dummyData = 0;
 				HRESULT hr = S_OK;
@@ -2628,32 +2719,21 @@ bool CShaderDeviceDx8::TryDeviceReset()
 	// FIXME: Make this rebuild the Dx9Device from scratch!
 	// Helps with compatibility
 	HRESULT hr = Dx9Device()->Reset( &m_PresentParameters );
-	bool bResetSuccess = !FAILED(hr);
-
-#if defined(IS_WINDOWS_PC) && defined(SHADERAPIDX9)
-	if ( bResetSuccess && g_ShaderDeviceUsingD3D9Ex )
-	{
-		bResetSuccess = SUCCEEDED( Dx9Device()->TestCooperativeLevel() );
-		if ( bResetSuccess )
-		{
-			Warning("video driver has crashed and been reset, re-uploading resources now");
-		}
-	}
-#endif
-
-	if ( bResetSuccess )
-		m_bResourcesReleased = false;
-	return bResetSuccess;
+	return !FAILED(hr);
 }
 
 
 //-----------------------------------------------------------------------------
 // Release, reacquire resources
 //-----------------------------------------------------------------------------
-void CShaderDeviceDx8::ReleaseResources()
+void CShaderDeviceDx8::ReleaseResources( bool bReleaseManagedResources /*= true*/ )
 {
 	if ( !ThreadOwnsDevice() || !ThreadInMainThread() )
 	{
+		// We shouldn't be asked to release resources but keep mananged resources around unless 
+		// this thread owns the device.
+		Assert( bReleaseManagedResources == true );
+
 		// Set our resources as not being released yet.  
 		// We reset this in two places since release resources can be called without a call to TryDeviceReset.
 		m_bResourcesReleased = false;
@@ -2675,9 +2755,10 @@ void CShaderDeviceDx8::ReleaseResources()
 
 	FreeFrameSyncObjects();
 	FreeNonInteractiveRefreshObjects();
-	ShaderUtil()->ReleaseShaderObjects();
+	int nRestoreFlags = bReleaseManagedResources ? MATERIAL_RESTORE_RELEASE_MANAGED_RESOURCES : 0;
+	ShaderUtil()->ReleaseShaderObjects( nRestoreFlags );
 	MeshMgr()->ReleaseBuffers();
-	g_pShaderAPI->ReleaseShaderObjects();
+	g_pShaderAPI->ReleaseShaderObjects( bReleaseManagedResources );
 
 #ifdef _DEBUG
 	if ( MeshMgr()->BufferCount() != 0 )
@@ -2748,11 +2829,18 @@ void CShaderDeviceDx8::ReacquireResourcesInternal( bool bResetState, bool bForce
 	LOCK_SHADERAPI();
 	CPixEvent event( PIX_VALVE_ORANGE, "ReacquireResources" );
 
+#ifdef VPROF_ENABLED
+	VPROF_INCREMENT_GROUP_COUNTER( "reacquire_resources", COUNTER_GROUP_NO_RESET, 1 );
+#endif
+
 	g_pShaderAPI->RestoreShaderObjects();
 	AllocFrameSyncObjects();
 	AllocNonInteractiveRefreshObjects();
 	MeshMgr()->RestoreBuffers();
 	ShaderUtil()->RestoreShaderObjects( CShaderDeviceMgrBase::ShaderInterfaceFactory );
+
+	// We're now safe to mark our resources as having been restored
+	m_bResourcesReleased = false;
 }
 
 
@@ -2761,7 +2849,7 @@ void CShaderDeviceDx8::ReacquireResourcesInternal( bool bResetState, bool bForce
 //-----------------------------------------------------------------------------
 bool CShaderDeviceDx8::ResizeWindow( const ShaderDeviceInfo_t &info ) 
 {
-	if ( IsX360() )
+	if ( IsGameConsole() )
 		return false;
 
 	m_bPendingVideoModeChange = false;
@@ -2771,15 +2859,18 @@ bool CShaderDeviceDx8::ResizeWindow( const ShaderDeviceInfo_t &info )
 	if ( info.m_bResizing )
 		return false;
 
-	g_pShaderDeviceMgr->InvokeModeChangeCallbacks();
+	// needs to run prior to mode change cllbacks that has dependencies on this info
+	// this is not the "real" set, but an earlier call to just update the dependencies
+	SetPresentParameters( (HWND)m_hWnd, m_DisplayAdapter, info, true );
 
+	g_pShaderDeviceMgr->InvokeModeChangeCallbacks();
 	ReleaseResources();
 
 	SetPresentParameters( (VD3DHWND)m_hWnd, m_DisplayAdapter, info );
 	HRESULT hr = Dx9Device()->Reset( &m_PresentParameters );
 	if ( FAILED( hr ) )
 	{
-		Warning( "ResizeWindow: Reset failed, hr = 0x%08lX.\n", hr );
+		Warning( "ResizeWindow: Reset failed, hr = 0x%08X.\n", (unsigned int) hr );
 		return false;
 	}
 	else
@@ -2824,6 +2915,9 @@ void CShaderDeviceDx8::CheckDeviceLost( bool bOtherAppInitializing )
 #endif
 	m_bOtherAppInitializing = bOtherAppInitializing;
 
+	RECORD_COMMAND( DX8_TEST_COOPERATIVE_LEVEL, 0 );
+	HRESULT hr = Dx9Device()->TestCooperativeLevel();
+
 #ifdef _DEBUG
 	if ( mat_forcelostdevice.GetBool() )
 	{
@@ -2831,21 +2925,6 @@ void CShaderDeviceDx8::CheckDeviceLost( bool bOtherAppInitializing )
 		MarkDeviceLost();
 	}
 #endif
-	
-	HRESULT hr = D3D_OK;
-#if defined(IS_WINDOWS_PC) && defined(SHADERAPIDX9)
-	if ( g_ShaderDeviceUsingD3D9Ex && m_DeviceState == DEVICE_STATE_OK )
-	{
-		// Steady state - PresentEx return value will mark us lost if necessary.
-		// We do not care if we are minimized in this state.
-		m_bIsMinimized = false; 
-	}
-	else
-#endif
-	{
-		RECORD_COMMAND( DX8_TEST_COOPERATIVE_LEVEL, 0 );
-		hr = Dx9Device()->TestCooperativeLevel();
-	}
 
 	// If some other call returned device lost previously in the frame, spoof the return value from TCL
 	if ( m_bQueuedDeviceLost )
@@ -2856,6 +2935,14 @@ void CShaderDeviceDx8::CheckDeviceLost( bool bOtherAppInitializing )
 
 	if ( m_DeviceState == DEVICE_STATE_OK )
 	{
+		// Release managed resources if we're anything but in MATERIAL_QUEUED_THREADED.  MATERIAL_QUEUED_THREADED is a proxy for whether 
+		// we're actually running the game or in the middle of some loading or concommand that might load gpu resources.  This isn't the best
+		// approach.  What we really want is whether we're done loading managed resources or not.  However, it's not entirely clear that
+		// we can bracket that.  The upside of using the threadmode is that we are pretty much guaranteed that we don't be in the middle of 
+		// loading.  The downside is that on single core PCs, we'll always use the old and slow bReleaseManagedResources == true path that we 
+		// had in l4d1 and previous titles.
+		bool bReleaseManagedResources = ( g_pShaderUtil->GetThreadMode() != MATERIAL_QUEUED_THREADED );
+
 		// We can transition out of ok if bOtherAppInitializing is set
 		// or if we become minimized, or if TCL returns anything other than D3D_OK.
 		if ( ( hr != D3D_OK ) || m_bIsMinimized )
@@ -2864,7 +2951,7 @@ void CShaderDeviceDx8::CheckDeviceLost( bool bOtherAppInitializing )
 			g_pShaderUtil->UncacheUnusedMaterials( true );
 
 			// We were ok, now we're not. Release resources
-			ReleaseResources();
+			ReleaseResources( bReleaseManagedResources );
 			m_DeviceState = DEVICE_STATE_LOST_DEVICE; 
 		}
 		else if ( bOtherAppInitializing )
@@ -2873,7 +2960,7 @@ void CShaderDeviceDx8::CheckDeviceLost( bool bOtherAppInitializing )
 			g_pShaderUtil->UncacheUnusedMaterials( true );
 
 			// We were ok, now we're not. Release resources
-			ReleaseResources();
+			ReleaseResources( bReleaseManagedResources );
 			m_DeviceState = DEVICE_STATE_OTHER_APP_INIT; 
 		}
 	}
@@ -2905,6 +2992,9 @@ void CShaderDeviceDx8::CheckDeviceLost( bool bOtherAppInitializing )
 				{
 					m_DeviceState = DEVICE_STATE_OK;
 
+					// purge unreferenced materials
+					g_pShaderUtil->UncacheUnusedMaterials( true );
+
 					// We were bad, now we're ok. Restore resources and reset render state.
 					ReacquireResourcesInternal( true, true, "NeedsReset" );
 				}
@@ -2926,6 +3016,9 @@ void CShaderDeviceDx8::CheckDeviceLost( bool bOtherAppInitializing )
 		{
 			m_DeviceState = DEVICE_STATE_OK; 
 
+			// purge unreferenced materials
+			g_pShaderUtil->UncacheUnusedMaterials( true );
+
 			// We were bad, now we're ok. Restore resources and reset render state.
 			ReacquireResourcesInternal( true, true, "OtherAppInit" );
 		}
@@ -2945,14 +3038,101 @@ void CShaderDeviceDx8::CheckDeviceLost( bool bOtherAppInitializing )
 #endif
 }
 
+bool CShaderDeviceDx8::BuildStaticShader(	bool bVertexShader, void **ppShader, const char *pShaderName,
+											const char *strShaderProgram, const DWORD *shaderData, unsigned int shaderSize )
+{
+#if defined( X360_LINK_WITH_SHADER_COMPILE )
+	// Compile our shader from HLSL-in-a-string
+	ID3DXBuffer *pErrorMsg = NULL;
+	ID3DXBuffer *pShaderCode = NULL;
+
+	const char *shaderModel = bVertexShader ? "vs_2_0" : "ps_2_0";
+	HRESULT hr = D3DXCompileShader( strShaderProgram, (UINT)strlen( strShaderProgram ), NULL, NULL, "main", shaderModel, 0, &pShaderCode, &pErrorMsg, NULL );
+	if ( FAILED( hr ) )
+		return false;
+
+	// Check that our static shader data is valid
+	if ( ( shaderSize != pShaderCode->GetBufferSize() ) || memcmp( shaderData, pShaderCode->GetBufferPointer(), shaderSize ) )
+	{
+		// Use the fallback compiled-from-string data
+		shaderData = (DWORD*)pShaderCode->GetBufferPointer();
+		shaderSize = pShaderCode->GetBufferSize();
+
+#if defined( _CERT )
+#error "X360_LINK_WITH_SHADER_COMPILE should not be defined when _CERT is defined!! Only use it when revving XDK."
+#endif
+		// Force a crash, so the user will attach a debugger and thus see the below spew
+		char *p = 0;
+		*p = 0;
+
+		// Shader data needs updating - allow me to spew it out for your cut'n'paste convenience
+		Plat_DebugString( "\n\nERROR: static shader data in RestorePersistedDisplay needs updating for new XDK/compiler version! (" );
+		Plat_DebugString( pShaderName );
+		Plat_DebugString( ")\nconst DWORD shaderData[] = {\n    " );
+		int numLines = ( shaderSize + 31 ) / 32;
+		for ( int i = 0; i < numLines; i++ )
+		{
+			int numWords = MIN( 8, ( ( shaderSize / 4 ) - i*8 ) );
+			for ( int j = 0; j < numWords; j++ )
+			{
+				char wordBuffer[ 32 ];
+				V_snprintf( wordBuffer, sizeof( wordBuffer ), "0x%08x, ", shaderData[ i*8 + j ] );
+				Plat_DebugString( wordBuffer );
+			}
+			Plat_DebugString( "\n    " );
+		}
+		Plat_DebugString( "};\n\n" );
+	}
+#endif // defined( X360_LINK_WITH_SHADER_COMPILE )
+
+	if ( bVertexShader )
+	{
+#if defined(_X360) || !defined(DX_TO_GL_ABSTRACTION)
+		Dx9Device()->CreateVertexShader( shaderData, (IDirect3DVertexShader9 **)ppShader );
+#else
+#if defined( TOMT )
+		Dx9Device()->CreateVertexShader( shaderData, shaderSize, (IDirect3DVertexShader9 **)ppShader, pShaderName );
+#else
+		Dx9Device()->CreateVertexShader( shaderData, (IDirect3DVertexShader9 **)ppShader, pShaderName );
+#endif
+#endif
+	}
+	else
+	{
+#if defined(_X360) || !defined(DX_TO_GL_ABSTRACTION)
+		Dx9Device()->CreatePixelShader( shaderData, (IDirect3DPixelShader9 **)ppShader );
+#else	
+#if defined( TOMT )
+		Dx9Device()->CreatePixelShader( shaderData, shaderSize, (IDirect3DPixelShader9 **)ppShader, pShaderName );
+#else
+		Dx9Device()->CreatePixelShader( shaderData, (IDirect3DPixelShader9 **)ppShader, pShaderName );
+#endif
+#endif
+	}
+
+#if defined( X360_LINK_WITH_SHADER_COMPILE )
+	pShaderCode->Release();
+	pShaderCode = NULL;
+	if ( pErrorMsg )
+	{
+		pErrorMsg->Release();
+		pErrorMsg = NULL;
+	}
+#endif // defined( X360_LINK_WITH_SHADER_COMPILE )
+
+	return true;
+}
 
 //-----------------------------------------------------------------------------
 // Special method to refresh the screen on the XBox360
 //-----------------------------------------------------------------------------
 bool CShaderDeviceDx8::AllocNonInteractiveRefreshObjects()
 {
+#if defined( _GAMECONSOLE )
+
 #if defined( _X360 )
 
+	// HLSL source for the refresh shaders:
 	const char *strVertexShaderProgram = 
 		" float4x4 matWVP : register(c0);"  
 		" struct VS_IN"  
@@ -3002,53 +3182,142 @@ bool CShaderDeviceDx8::AllocNonInteractiveRefreshObjects()
 		" };"
 		" float SrgbGammaToLinear( float flSrgbGammaValue )"
 		" {"
-		"	float x = saturate( flSrgbGammaValue );"
-		"	return ( x <= 0.04045f ) ? ( x / 12.92f ) : ( pow( ( x + 0.055f ) / 1.055f, 2.4f ) );"
+		" float x = saturate( flSrgbGammaValue );"
+		" return ( x <= 0.04045f ) ? ( x / 12.92f ) : ( pow( ( x + 0.055f ) / 1.055f, 2.4f ) );"
 		" }"
-		"float X360LinearToGamma( float flLinearValue )"
-		"{"
-		"		float fl360GammaValue;"
-		""
-		"	flLinearValue = saturate( flLinearValue );"
-		"	if ( flLinearValue < ( 128.0f / 1023.0f ) )"
-		"	{"
-		"		if ( flLinearValue < ( 64.0f / 1023.0f ) )"
-		"		{"
-		"			fl360GammaValue = flLinearValue * ( 1023.0f * ( 1.0f / 255.0f ) );"
-		"		}"
-		"		else"
-		"		{"
-		"			fl360GammaValue = flLinearValue * ( ( 1023.0f / 2.0f ) * ( 1.0f / 255.0f ) ) + ( 32.0f / 255.0f );"
-		"		}"
-		"	}"
-		"	else"
-		"	{"
-		"		if ( flLinearValue < ( 512.0f / 1023.0f ) )"
-		"		{"
-		"			fl360GammaValue = flLinearValue * ( ( 1023.0f / 4.0f ) * ( 1.0f / 255.0f ) ) + ( 64.0f / 255.0f );"
-		"		}"
-		"		else"
-		"		{"
-		"			fl360GammaValue = flLinearValue * ( ( 1023.0f /8.0f ) * ( 1.0f / 255.0f ) ) + ( 128.0f /255.0f );"
-		"			if ( fl360GammaValue > 1.0f )"
-		"			{"
-		"				fl360GammaValue = 1.0f;"
-		"			}"
-		"		}"
-		"	}"
-		""
-		"	fl360GammaValue = saturate( fl360GammaValue );"
-		"	return fl360GammaValue;"
-		"}"
+		" float X360LinearToGamma( float flLinearValue )"
+		" {"
+		" float fl360GammaValue;"
+		" flLinearValue = saturate( flLinearValue );"
+		" if ( flLinearValue < ( 128.0f / 1023.0f ) )"
+		" {"
+		" if ( flLinearValue < ( 64.0f / 1023.0f ) )"
+		" {"
+		" fl360GammaValue = flLinearValue * ( 1023.0f * ( 1.0f / 255.0f ) );"
+		" }"
+		" else"
+		" {"
+		" fl360GammaValue = flLinearValue * ( ( 1023.0f / 2.0f ) * ( 1.0f / 255.0f ) ) + ( 32.0f / 255.0f );"
+		" }"
+		" }"
+		" else"
+		" {"
+		" if ( flLinearValue < ( 512.0f / 1023.0f ) )"
+		" {"
+		" fl360GammaValue = flLinearValue * ( ( 1023.0f / 4.0f ) * ( 1.0f / 255.0f ) ) + ( 64.0f / 255.0f );"
+		" }"
+		" else"
+		" {"
+		" fl360GammaValue = flLinearValue * ( ( 1023.0f /8.0f ) * ( 1.0f / 255.0f ) ) + ( 128.0f /255.0f );"
+		" if ( fl360GammaValue > 1.0f )"
+		" {"
+		" fl360GammaValue = 1.0f;"
+		" }"
+		" }"
+		" }"
+		" fl360GammaValue = saturate( fl360GammaValue );"
+		" return fl360GammaValue;"
+		" }"
 		" sampler detail : register( s0 );"
 		" float4 main( PS_IN In ) : COLOR"  
 		" {"  
-		"	float4 vTextureColor = tex2D( detail, In.TexCoord );"
-		"	vTextureColor.r = X360LinearToGamma( SrgbGammaToLinear( vTextureColor.r ) );" 
-		"	vTextureColor.g = X360LinearToGamma( SrgbGammaToLinear( vTextureColor.g ) );"
-		"	vTextureColor.b = X360LinearToGamma( SrgbGammaToLinear( vTextureColor.b ) );"
-		"	return vTextureColor;"
+		" float4 vTextureColor = tex2D( detail, In.TexCoord );"
+//		Only needed in TOB, not needed for L4D which had a corrected offline PWL processing
+//		" vTextureColor.r = X360LinearToGamma( SrgbGammaToLinear( vTextureColor.r ) );" 
+//		" vTextureColor.g = X360LinearToGamma( SrgbGammaToLinear( vTextureColor.g ) );"
+//		" vTextureColor.b = X360LinearToGamma( SrgbGammaToLinear( vTextureColor.b ) );"
+		" return vTextureColor;"
 		" }"; 
+
+
+	// Hard-coded compiled shader data, so we don't have to bloat our DLLs
+	// with all the shader compilation stuff from the D3D libs (over 2 MB!)
+#if defined( _X360 ) && ( _XDK_VER != 7776 )
+	// Make sure this hard-coded shader data gets updated with each XDK rev
+#if !defined( JUNE_2009_XDK_ISSUES )
+#error "Define X360_LINK_WITH_SHADER_COMPILE temporarily (to verify compiled static shader data, and spew out new data if necessary)"
+#endif
+#endif
+	
+	DWORD vertexShaderData[] = {
+		0x102a1101, 0x000000bc, 0x00000084, 0x00000000, 0x00000024, 0x00000000, 0x00000084, 0x00000000, 
+		0x00000000, 0x0000005c, 0x0000001c, 0x0000004f, 0xfffe0300, 0x00000001, 0x0000001c, 0x00000000, 
+		0x00000048, 0x00000030, 0x00020000, 0x00040000, 0x00000038, 0x00000000, 0x6d617457, 0x565000ab, 
+		0x00030003, 0x00040004, 0x00010000, 0x00000000, 0x76735f33, 0x5f300032, 0x2e302e32, 0x30333533, 
+		0x2e3000ab, 0x00000000, 0x00000084, 0x00010002, 0x00000000, 0x00000000, 0x00000821, 0x00000001, 
+		0x00000002, 0x00000001, 0x00000290, 0x00100003, 0x00305004, 0x00003050, 0x00001009, 0x30052003, 
+		0x00001200, 0xc2000000, 0x00004005, 0x00001200, 0xc4000000, 0x00001009, 0x00002200, 0x00000000, 
+		0x05f82000, 0x00000688, 0x00000000, 0x05f80000, 0x00000fc8, 0x00000000, 0xc80f0001, 0x001b8800, 
+		0xa1020300, 0xc80f0001, 0x00c68800, 0xab020201, 0xc80f0001, 0x00b13494, 0xab020101, 0xc80f803e, 
+		0x006c0034, 0xab020001, 0xc8038000, 0x00b0b000, 0xe2000000, 0x00000000, 0x00000000, 0x00000000, 
+    };
+		
+	DWORD pixelShaderData1[] = {
+		0x102a1100, 0x000000a8, 0x0000003c, 0x00000000, 0x00000024, 0x00000000, 0x00000084, 0x00000000, 
+		0x00000000, 0x0000005c, 0x0000001c, 0x0000004f, 0xffff0300, 0x00000001, 0x0000001c, 0x00000000, 
+		0x00000048, 0x00000030, 0x00030000, 0x00010000, 0x00000038, 0x00000000, 0x64657461, 0x696c00ab, 
+		0x0004000c, 0x00010001, 0x00010000, 0x00000000, 0x70735f33, 0x5f300032, 0x2e302e32, 0x30333533, 
+		0x2e3000ab, 0x00000000, 0x0000003c, 0x10000000, 0x00000004, 0x00000000, 0x00000821, 0x00010001, 
+		0x00000001, 0x00003050, 0x00011002, 0x00001200, 0xc4000000, 0x00001003, 0x00002200, 0x00000000, 
+		0x10080001, 0x1f1ff688, 0x00004000, 0xc80f8000, 0x00000000, 0xe2000000, 0x00000000, 0x00000000, 
+		0x00000000, 
+    };
+		
+	DWORD pixelShaderData2[] = {
+		0x102a1100, 0x000000a8, 0x0000003c, 0x00000000, 0x00000024, 0x00000000, 0x00000084, 0x00000000, 
+		0x00000000, 0x0000005c, 0x0000001c, 0x0000004f, 0xffff0300, 0x00000001, 0x0000001c, 0x00000000, 
+		0x00000048, 0x00000030, 0x00030000, 0x00010000, 0x00000038, 0x00000000, 0x64657461, 0x696c00ab, 
+		0x0004000c, 0x00010001, 0x00010000, 0x00000000, 0x70735f33, 0x5f300032, 0x2e302e32, 0x30333533, 
+		0x2e3000ab, 0x00000000, 0x0000003c, 0x10000000, 0x00000004, 0x00000000, 0x00000821, 0x00010001, 
+		0x00000001, 0x00003050, 0x00011002, 0x00001200, 0xc4000000, 0x00001003, 0x00002200, 0x00000000, 
+		0x10080001, 0x1f1ff688, 0x00004000, 0xc80f8000, 0x00000000, 0xe2000000, 0x00000000, 0x00000000, 
+		0x00000000, 
+    };
+
+	DWORD pixelShaderData3[] = {
+		0x102a1100, 0x000000a8, 0x0000003c, 0x00000000, 0x00000024, 0x00000000, 0x00000084, 0x00000000, 
+		0x00000000, 0x0000005c, 0x0000001c, 0x0000004f, 0xffff0300, 0x00000001, 0x0000001c, 0x00000000, 
+		0x00000048, 0x00000030, 0x00030000, 0x00010000, 0x00000038, 0x00000000, 0x64657461, 0x696c00ab, 
+		0x0004000c, 0x00010001, 0x00010000, 0x00000000, 0x70735f33, 0x5f300032, 0x2e302e32, 0x30333533, 
+		0x2e3000ab, 0x00000000, 0x0000003c, 0x10000000, 0x00000004, 0x00000000, 0x00000821, 0x00010001, 
+		0x00000001, 0x00003050, 0x00011002, 0x00001200, 0xc4000000, 0x00001003, 0x00002200, 0x00000000, 
+		0x10080001, 0x1f1ff688, 0x00004000, 0xc80f8000, 0x00000000, 0xe2000000, 0x00000000, 0x00000000, 
+		0x00000000, 
+    };
+
+	// Build the requisite shaders:
+	if ( !BuildStaticShader( true, (void **)&m_NonInteractiveRefresh.m_pVertexShader, "m_pVertexShader",
+							 strVertexShaderProgram, vertexShaderData, sizeof( vertexShaderData ) ) )
+		return false;
+
+	if ( !BuildStaticShader( false, (void **)&m_NonInteractiveRefresh.m_pPixelShader, "m_pPixelShader",
+							 strPixelShaderProgram, pixelShaderData1, sizeof( pixelShaderData1 ) ) )
+		return false;
+
+	if ( !BuildStaticShader( false, (void **)&m_NonInteractiveRefresh.m_pPixelShaderStartup, "m_pPixelShaderStartup",
+							 strPixelShaderProgram2, pixelShaderData2, sizeof( pixelShaderData2 ) ) )
+		return false;
+
+	if ( !BuildStaticShader( false, (void **)&m_NonInteractiveRefresh.m_pPixelShaderStartupPass2, "m_pPixelShaderStartupPass2",
+							 strPixelShaderProgram3, pixelShaderData3, sizeof( pixelShaderData3 ) ) )
+		return false;
+
+#elif defined( _PS3 )
+		
+	extern uint32_t _binary_noninteractiveshader_vpo_start;
+	extern uint32_t _binary_noninteractiveshader_vpo_end;
+	extern uint32_t _binary_noninteractiveshader_fpo_start;
+	extern uint32_t _binary_noninteractiveshader_fpo_end;
+	extern uint32_t _binary_noninteractiveshaderstartup_fpo_start;
+	extern uint32_t _binary_noninteractiveshaderstartup_fpo_end;
+	extern uint32_t _binary_noninteractiveshaderstartuppass2_fpo_start;
+	extern uint32_t _binary_noninteractiveshaderstartuppass2_fpo_end;
+
+	Dx9Device()->CreateVertexShader( ( const DWORD* )&_binary_noninteractiveshader_vpo_start, &m_NonInteractiveRefresh.m_pVertexShader, "m_pVertexShader" );
+	Dx9Device()->CreatePixelShader( ( const DWORD* )&_binary_noninteractiveshader_fpo_start, &m_NonInteractiveRefresh.m_pPixelShader, "m_pPixelShader" );
+	Dx9Device()->CreatePixelShader( ( const DWORD* )&_binary_noninteractiveshaderstartup_fpo_start, &m_NonInteractiveRefresh.m_pPixelShaderStartup, "m_pPixelShaderStartup" );
+	Dx9Device()->CreatePixelShader( ( const DWORD* )&_binary_noninteractiveshaderstartuppass2_fpo_start, &m_NonInteractiveRefresh.m_pPixelShaderStartupPass2, "m_pPixelShaderStartupPass2" );
+#endif		
 
 	D3DVERTEXELEMENT9 VertexElements[4] =
 	{
@@ -3056,64 +3325,10 @@ bool CShaderDeviceDx8::AllocNonInteractiveRefreshObjects()
 		{ 0, 12, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 },
 		D3DDECL_END()
 	};
-
-	ID3DXBuffer *pErrorMsg = NULL;
-	ID3DXBuffer *pShaderCode = NULL;
-
-	HRESULT hr = D3DXCompileShader( strVertexShaderProgram, (UINT)strlen( strVertexShaderProgram ), NULL, NULL, "main", "vs_2_0", 0, &pShaderCode, &pErrorMsg, NULL );
-	if ( FAILED( hr ) )
-		return false;
-
-	Dx9Device()->CreateVertexShader( (DWORD*)pShaderCode->GetBufferPointer(), &m_NonInteractiveRefresh.m_pVertexShader );
-	pShaderCode->Release();
-	pShaderCode = NULL;
-	if ( pErrorMsg )
-	{
-		pErrorMsg->Release();
-		pErrorMsg = NULL;
-	}
-
-	hr = D3DXCompileShader( strPixelShaderProgram, (UINT)strlen( strPixelShaderProgram ), NULL, NULL, "main", "ps_2_0", 0, &pShaderCode, &pErrorMsg, NULL );
-	if ( FAILED(hr) )
-		return false;
-
-	Dx9Device()->CreatePixelShader( (DWORD*)pShaderCode->GetBufferPointer(), &m_NonInteractiveRefresh.m_pPixelShader );
-	pShaderCode->Release();
-	if ( pErrorMsg )
-	{
-		pErrorMsg->Release();
-		pErrorMsg = NULL;
-	}
-
-	hr = D3DXCompileShader( strPixelShaderProgram3, (UINT)strlen( strPixelShaderProgram3 ), NULL, NULL, "main", "ps_2_0", 0, &pShaderCode, &pErrorMsg, NULL );
-	if ( FAILED(hr) )
-		return false;
-
-	Dx9Device()->CreatePixelShader( (DWORD*)pShaderCode->GetBufferPointer(), &m_NonInteractiveRefresh.m_pPixelShaderStartup );
-	pShaderCode->Release();
-	if ( pErrorMsg )
-	{
-		pErrorMsg->Release();
-		pErrorMsg = NULL;
-	}
-
-	hr = D3DXCompileShader( strPixelShaderProgram2, (UINT)strlen( strPixelShaderProgram2 ), NULL, NULL, "main", "ps_2_0", 0, &pShaderCode, &pErrorMsg, NULL );
-	if ( FAILED(hr) )
-		return false;
-
-	Dx9Device()->CreatePixelShader( (DWORD*)pShaderCode->GetBufferPointer(), &m_NonInteractiveRefresh.m_pPixelShaderStartupPass2 );
-	pShaderCode->Release();
-	if ( pErrorMsg )
-	{
-		pErrorMsg->Release();
-		pErrorMsg = NULL;
-	}
-
 	// Create a vertex declaration from the element descriptions.
 	Dx9Device()->CreateVertexDeclaration( VertexElements, &m_NonInteractiveRefresh.m_pVertexDecl );
-	
-#endif	
-	
+
+#endif
 	return true;
 }
 
@@ -3157,12 +3372,18 @@ bool CShaderDeviceDx8::InNonInteractiveMode() const
 
 void CShaderDeviceDx8::EnableNonInteractiveMode( MaterialNonInteractiveMode_t mode, ShaderNonInteractiveInfo_t *pInfo )
 {
-	if ( !IsX360() )
+	if ( !IsGameConsole() )
 		return;
 	if ( pInfo && ( pInfo->m_hTempFullscreenTexture == INVALID_SHADERAPI_TEXTURE_HANDLE ) )
 	{
 		mode = MATERIAL_NON_INTERACTIVE_MODE_NONE;
 	}
+
+	if ( ( mode == MATERIAL_NON_INTERACTIVE_MODE_STARTUP ) && ( !pInfo || ( pInfo->m_nPacifierCount <= 0 ) ) )
+	{
+		Warning( "Badness! Non interactive startup mode wasn't given a pacifier texture!\n" );
+	}
+
 	m_NonInteractiveRefresh.m_Mode = mode;
 	if ( pInfo )
 	{
@@ -3216,6 +3437,10 @@ void CShaderDeviceDx8::UpdatePresentStats()
 	if ( flActualDt > 0.066 )
 	{
 		++m_NonInteractiveRefresh.m_nCountAbove66;
+		if ( mat_spew_long_frames.GetBool() )
+		{
+			Warning( "****LONG FRAME: %04d>66ms\n", ( int )( flActualDt * 1000 ) );
+		}
 	}
 
 	m_NonInteractiveRefresh.m_flTotalDt += flActualDt;
@@ -3225,21 +3450,110 @@ void CShaderDeviceDx8::UpdatePresentStats()
 	m_NonInteractiveRefresh.m_flLastPresentTime = t;
 }
 
+// at least on PS/3, framerate is capped at 30 fps (33ms) and trying to Present every 
+// 15 ms will cause a backlog of frames to render, which will effectively stall every Present after the first 2 for 33ms
+#define LOADING_PRESENT_UPDATE_INTERVAL 0.05f
+float g_flLastUpdateTime = 0.0f;
+bool g_bInSwap = false;
+
+#ifdef _PS3
+
+struct Vector4
+{
+	Vector4(){}
+	Vector4( float fx, float fy, float fz, float fw) { x=fx;y=fy;z=fz;w=fw; }
+	float x,y,z,w;
+};
+
+struct Matrix4x4
+{
+	Vector4 r[4];
+};
+
+Matrix4x4 Matrix4x4OrthographicOffCenterLH( float ViewLeft, float ViewRight, float ViewBottom, float ViewTop, float NearZ, float FarZ )
+{
+	Matrix4x4 M;
+
+	float ReciprocalWidth = 1.0f / (ViewRight - ViewLeft);
+	float ReciprocalHeight = 1.0f / (ViewTop - ViewBottom);
+
+	M.r[0] = Vector4(2 * ReciprocalWidth, 0.0f, 0.0f, 0.0f);
+	M.r[1] = Vector4(0.0f, -2 * ReciprocalHeight, 0.0f, 0.0f);
+	M.r[2] = Vector4(0.0f, 0.0f, 1.0f / (FarZ - NearZ), 0.0f);
+	M.r[3] = Vector4(-(ViewLeft + ViewRight) * ReciprocalWidth, 
+		(ViewTop + ViewBottom) * ReciprocalHeight,
+		-M.r[2].z * NearZ,
+		1.0f);
+
+	return M;
+}
+#elif defined( _X360 )
+#define Matrix4x4OrthographicOffCenterLH XMMatrixOrthographicOffCenterLH
+#define Matrix4x4 XMMATRIX
+#endif
+
+// LINUXTODO
+#if 0
+double g_time_PresentProfilerReset = 0;
+CMicroProfiler g_mp_Present;
+#endif
+
+void CShaderDeviceDx8::OnDebugEvent( const char * pEvent )
+{
+#if ENABLE_MICRO_PROFILER
+	if( !IsCert() )
+	{
+		double timeNow = Plat_FloatTime(), timeDelta = timeNow - g_time_PresentProfilerReset;
+		double flSleepMilliseconds = g_mp_Present.GetTotalMilliseconds();
+		if( g_mp_Present.m_numCalls )
+		{
+			COM_TimestampedLog( "Present() Stats: %d flips / %.1f sec = ave %.1f fps. Sleep %.2f seconds = %.3fms/flip. %s\n", g_mp_Present.m_numCalls, timeDelta, timeDelta > 0.001 ? float( g_mp_Present.m_numCalls ) / timeDelta : 0.0f, flSleepMilliseconds * 1e-3f, g_mp_Present.m_numCalls ? flSleepMilliseconds / double( g_mp_Present.m_numCalls ) : 0.0f, pEvent );
+		}
+		else
+		{
+			COM_TimestampedLog( "Present() Stats: no flips / %.1f sec. %s\n", timeDelta, pEvent );
+		}
+		g_mp_Present.Reset();
+		g_time_PresentProfilerReset = timeNow;
+	}
+#endif
+}
+
+
+
 void CShaderDeviceDx8::RefreshFrontBufferNonInteractive()
 {
-	if ( !IsX360() || !InNonInteractiveMode() )
+	if ( !IsGameConsole() || !InNonInteractiveMode() )
+		return;
+		
+	float flTimeBegin = Plat_FloatTime();
+	float dt = flTimeBegin - g_flLastUpdateTime;
+		
+	#ifdef _PS3
+	extern bool IsRsxReadyForNoninteractiveRefresh( );
+	if( !IsRsxReadyForNoninteractiveRefresh( ) )
+	{
+		// why bother rendering anything if there are front buffers in the queue for flipping, or something was flipped 1 or less vblanks ago?
+		// if we do bother to render in this case, we may enter a self-perpetuating bad state where we fill up the queue of front buffers to flip
+		// and have to wait for up to 33 ms in every Present, effectively making this function stall for 33 ms for no good reason.
+		return;
+	}
+	#endif
+    if( dt < LOADING_PRESENT_UPDATE_INTERVAL || g_bInSwap || g_pMaterialSystem->IsInFrame() )
 		return;
 
-	// Other code should not be talking to D3D at the same time as this
-	AUTO_LOCK( m_nonInteractiveModeMutex );
+    g_bInSwap = true;
 
-#ifdef _X360
+	// Other code should not be talking to D3D at the same time as this
+	AUTO_LOCK_FM( m_nonInteractiveModeMutex );
+
+#ifdef _GAMECONSOLE
 	g_pShaderAPI->OwnGPUResources( false );
 	IDirect3DBaseTexture *pTexture = g_pShaderAPI->GetD3DTexture( m_NonInteractiveRefresh.m_Info.m_hTempFullscreenTexture );
 
 	int w, h;
 	g_pShaderAPI->GetBackBufferDimensions( w, h );
-	XMMATRIX matWVP = XMMatrixOrthographicOffCenterLH( 0, (FLOAT)w, (FLOAT)h, 0, 0, 1 );
+	Matrix4x4 matWVP = Matrix4x4OrthographicOffCenterLH( 0, (float)w, (float)h, 0, 0, 1 );
 
 	// Structure to hold vertex data.
 	struct TEXVERTEX
@@ -3249,26 +3563,28 @@ void CShaderDeviceDx8::RefreshFrontBufferNonInteractive()
 	};
 	TEXVERTEX Vertices[4];
 
-	Vertices[0].Position[0] = -0.5f;
-	Vertices[0].Position[1] = -0.5f;
+	float flPixelCenter = IsPS3() ? 0 : 0.5f;
+
+	Vertices[0].Position[0] = -flPixelCenter;
+	Vertices[0].Position[1] = -flPixelCenter;
 	Vertices[0].Position[2] = 0;
 	Vertices[0].TexCoord[0] = 0;
 	Vertices[0].TexCoord[1] = 0;
 
-	Vertices[1].Position[0] = w-0.5f;
-	Vertices[1].Position[1] = -0.5f;
+	Vertices[1].Position[0] = w - flPixelCenter;
+	Vertices[1].Position[1] = -flPixelCenter;
 	Vertices[1].Position[2] = 0;
 	Vertices[1].TexCoord[0] = 1;
 	Vertices[1].TexCoord[1] = 0;
 
-	Vertices[2].Position[0] = w-0.5f;
-	Vertices[2].Position[1] = h-0.5f;
+	Vertices[2].Position[0] = w - flPixelCenter;
+	Vertices[2].Position[1] = h - flPixelCenter;
 	Vertices[2].Position[2] = 0;
 	Vertices[2].TexCoord[0] = 1;
 	Vertices[2].TexCoord[1] = 1;
 
-	Vertices[3].Position[0] = -0.5f;
-	Vertices[3].Position[1] = h-0.5f;
+	Vertices[3].Position[0] = -flPixelCenter;
+	Vertices[3].Position[1] = h - flPixelCenter;
 	Vertices[3].Position[2] = 0;
 	Vertices[3].TexCoord[0] = 0;
 	Vertices[3].TexCoord[1] = 1;
@@ -3282,7 +3598,10 @@ void CShaderDeviceDx8::RefreshFrontBufferNonInteractive()
 	bool bInStartupMode = ( m_NonInteractiveRefresh.m_Mode == MATERIAL_NON_INTERACTIVE_MODE_STARTUP );
 
 	float flDepth = (ShaderUtil()->GetConfig().bReverseDepth ^ ReverseDepthOnX360()) ? 0.0f : 1.0f;
-	Dx9Device()->Clear( 0, NULL, D3DCLEAR_ZBUFFER, 0, flDepth, 0L );
+	#ifdef _PS3
+	Dx9Device()->AntiAliasingHint( AA_HINT_MENU );
+	#endif
+	Dx9Device()->Clear( 0, NULL, D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL | D3DCLEAR_TARGET0, 0, flDepth, 0L );
 
 	Dx9Device()->SetViewport( &viewport );
 	Dx9Device()->SetTexture( 0, pTexture );
@@ -3297,36 +3616,68 @@ void CShaderDeviceDx8::RefreshFrontBufferNonInteractive()
 
 	tmZone( TELEMETRY_LEVEL1, TMZF_NONE, "%s", __FUNCTION__ );
 
+	Dx9Device()->SetRenderState( D3DRS_ZENABLE, FALSE );
 	Dx9Device()->DrawPrimitiveUP( D3DPT_QUADLIST, 1, Vertices, sizeof( TEXVERTEX ) );
 
-	if ( bInStartupMode )
+	if ( bInStartupMode && m_NonInteractiveRefresh.m_Info.m_flLogoNormalizedW && m_NonInteractiveRefresh.m_Info.m_flLogoNormalizedH )
+	{
+		float flXPos = m_NonInteractiveRefresh.m_Info.m_flLogoNormalizedX;
+		float flYPos = m_NonInteractiveRefresh.m_Info.m_flLogoNormalizedY;
+		float flWidth = m_NonInteractiveRefresh.m_Info.m_flLogoNormalizedW;
+		float flHeight = m_NonInteractiveRefresh.m_Info.m_flLogoNormalizedH;
+
+		int x = w * flXPos;
+		int y = h * flYPos;
+		int logoW = w * flWidth;
+		int logoH = h * flHeight;
+
+		Vertices[0].Position[0] = x - flPixelCenter;
+		Vertices[0].Position[1] = y - flPixelCenter;
+		Vertices[1].Position[0] = x + logoW - flPixelCenter;
+		Vertices[1].Position[1] = y - flPixelCenter;
+		Vertices[2].Position[0] = x + logoW - flPixelCenter;
+		Vertices[2].Position[1] = y + logoH - flPixelCenter;
+		Vertices[3].Position[0] = x - flPixelCenter;
+		Vertices[3].Position[1] = y + logoH - flPixelCenter;
+
+		pTexture = g_pShaderAPI->GetD3DTexture( m_NonInteractiveRefresh.m_Info.m_hLogoTexture );
+		Dx9Device()->SetRenderState( D3DRS_ALPHABLENDENABLE, 1 );
+		Dx9Device()->SetRenderState( D3DRS_SRCBLEND, D3DBLEND_SRCALPHA );
+		Dx9Device()->SetRenderState( D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA );
+		Dx9Device()->SetTexture( 0, pTexture );
+		Dx9Device()->SetPixelShader( m_NonInteractiveRefresh.m_pPixelShaderStartupPass2 );
+		//Dx9Device()->SetVertexShaderConstantF( 0, (FLOAT*)&matWVP, 4 );
+		Dx9Device()->DrawPrimitiveUP( D3DPT_QUADLIST, 1, Vertices, sizeof( TEXVERTEX ) );
+	}
+
+	if ( bInStartupMode && ( m_NonInteractiveRefresh.m_Info.m_nPacifierCount > 0 ) )
 	{
 		float flXPos = m_NonInteractiveRefresh.m_Info.m_flNormalizedX;
 		float flYPos = m_NonInteractiveRefresh.m_Info.m_flNormalizedY;
 		float flHeight = m_NonInteractiveRefresh.m_Info.m_flNormalizedSize;
+
 		int nSize = h * flHeight;
 		int x = w * flXPos - nSize * 0.5f;
 		int y = h * flYPos - nSize * 0.5f;
-		w = h = nSize;
 
-		Vertices[0].Position[0] = x - 0.5f;
-		Vertices[0].Position[1] = y - 0.5f;
-		Vertices[1].Position[0] = x+w-0.5f;
-		Vertices[1].Position[1] = y - 0.5f;
-		Vertices[2].Position[0] = x+w-0.5f;
-		Vertices[2].Position[1] = y+h-0.5f;
-		Vertices[3].Position[0] = x - 0.5f;
-		Vertices[3].Position[1] = y+h-0.5f;
+		Vertices[0].Position[0] = x - flPixelCenter;
+		Vertices[0].Position[1] = y - flPixelCenter;
+		Vertices[1].Position[0] = x + nSize - flPixelCenter;
+		Vertices[1].Position[1] = y - flPixelCenter;
+		Vertices[2].Position[0] = x + nSize - flPixelCenter;
+		Vertices[2].Position[1] = y + nSize - flPixelCenter;
+		Vertices[3].Position[0] = x - flPixelCenter;
+		Vertices[3].Position[1] = y + nSize - flPixelCenter;
 
-		float t = Plat_FloatTime();
-		float flDt = t - m_NonInteractiveRefresh.m_flLastPacifierTime;
-		if ( flDt > 0.030f )
+		float flDt = flTimeBegin - m_NonInteractiveRefresh.m_flLastPacifierTime;
+		// Even if we are drawing faster than 10 hertz (goal is 60 for this path), only animate the spinner at 10 hertz.
+		if ( flDt > 0.10f )
 		{
 			if ( ++m_NonInteractiveRefresh.m_nPacifierFrame >= m_NonInteractiveRefresh.m_Info.m_nPacifierCount )
 			{
 				m_NonInteractiveRefresh.m_nPacifierFrame = 0;
 			}
-			m_NonInteractiveRefresh.m_flLastPacifierTime = t;
+			m_NonInteractiveRefresh.m_flLastPacifierTime = flTimeBegin;
 		}
 
 		pTexture = g_pShaderAPI->GetD3DTexture( m_NonInteractiveRefresh.m_Info.m_pPacifierTextures[ m_NonInteractiveRefresh.m_nPacifierFrame ] );
@@ -3342,15 +3693,32 @@ void CShaderDeviceDx8::RefreshFrontBufferNonInteractive()
 	Dx9Device()->SetPixelShader( NULL );
 	Dx9Device()->SetTexture( 0, NULL );
 	Dx9Device()->SetVertexDeclaration( NULL );
-
-	tmZone( TELEMETRY_LEVEL1, TMZF_NONE, "D3DPresent" );
+	Dx9Device()->SetRenderState( D3DRS_ZENABLE, TRUE );
 
 	Dx9Device()->Present( 0, 0, 0, 0 );
+	tmZone( TELEMETRY_LEVEL1, TMZF_NONE, "D3DPresent" );
+
+
 	g_pShaderAPI->QueueResetRenderState();
 	g_pShaderAPI->OwnGPUResources( true );
 
 	UpdatePresentStats();
 #endif
+
+	g_bInSwap = false;
+
+    // NOTE: It is necessary to re-read time, since Refresh
+    // may block, and if it does, it'll force a refresh every allocation
+    // if we don't resample time after the block
+    g_flLastUpdateTime = Plat_FloatTime();
+    
+    #if !defined( _CERT )
+    float flPresentCost = g_flLastUpdateTime - flTimeBegin;
+    if( flPresentCost > ( IsDebug() ? 1e-3f : 5e-3f ) )
+    {
+		COM_TimestampedLog( "RefreshFrontBufferNonInteractive %.3f ms", flPresentCost * 1000 );
+    }
+    #endif
 }
 
 
@@ -3361,8 +3729,8 @@ void CShaderDeviceDx8::Present()
 {
 	LOCK_SHADERAPI();
 
-	// need to flush the dynamic buffer
-	g_pShaderAPI->FlushBufferedPrimitives();
+	// flush the dynamic buffer and execute the per-draw call queuene
+	g_pShaderAPI->OnPresent();
 
 	if ( !IsDeactivated() )
 	{
@@ -3401,14 +3769,16 @@ void CShaderDeviceDx8::Present()
 	if ( IsX360() || (IsIconic( (VD3DHWND)m_hWnd ) == 0 && bValidPresent) )
 #endif
 	{
+		tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "!D3D9Present" );
+
 		if ( IsPC() && ( m_IsResizing || ( m_ViewHWnd != (VD3DHWND)m_hWnd ) ) )
 		{
 			RECT destRect;
-			#ifndef DX_TO_GL_ABSTRACTION
-					GetClientRect( ( HWND )m_ViewHWnd, &destRect );
-			#else
-					toglGetClientRect( (VD3DHWND)m_ViewHWnd, &destRect );
-			#endif
+#ifdef _WIN32
+			GetClientRect( ( HWND )m_ViewHWnd, &destRect );
+#else
+			toglGetClientRect( (VD3DHWND)m_ViewHWnd, &destRect );
+#endif
 
 			ShaderViewport_t viewport;
 			g_pShaderAPI->GetViewports( &viewport, 1 );
@@ -3419,11 +3789,13 @@ void CShaderDeviceDx8::Present()
 			srcRect.top = viewport.m_nTopLeftY;
 			srcRect.bottom = viewport.m_nTopLeftY + viewport.m_nHeight;
 
+			// LINUXTODO MICRO_PROFILE( g_mp_Present );
 			hr = Dx9Device()->Present( &srcRect, &destRect, (VD3DHWND)m_ViewHWnd, 0 );
 		}
 		else
 		{
 			g_pShaderAPI->OwnGPUResources( false );
+			// LINUXTODO MICRO_PROFILE( g_mp_Present );
 			hr = Dx9Device()->Present( 0, 0, 0, 0 );
 		}
 	}
@@ -3447,7 +3819,7 @@ void CShaderDeviceDx8::Present()
 
 			Error( "Internal driver error at Present.\n"
 				   "You're likely out of OS Paged Pool Memory! For more info, see\n"
-				   "http://support.steampowered.com/cgi-bin/steampowered.cfg/php/enduser/std_adp.php?p_faqid=150\n" );
+				   "http://support.steampowered.com\n" );
 		}
 		if ( hr == D3DERR_DEVICELOST )
 		{
@@ -3494,6 +3866,13 @@ void CShaderDeviceDx8::Present()
 
 		Dx9Device()->BeginScene();
 	}
+
+	if ( IsPS3() )
+	{
+		// We can't trust device state after a swap/present operation.
+		// Reset all render state after the underlying PS3 device wrapper has reset its own state.		
+		g_pShaderAPI->ResetRenderState( false );
+	}
 }
 
 
@@ -3505,6 +3884,10 @@ void CShaderDeviceDx8::Present()
 //    used to seeing.
 // TV's generally have a 2.5 gamma, so we need to convert our 2.2 frame buffer into a 2.5 frame buffer for display on a TV
 
+ConVar mat_monitorgamma_pwl2srgb( "mat_monitorgamma_pwl2srgb", "1" );
+ConVar mat_monitorgamma_vganonpwlgamma( "mat_monitorgamma_vganonpwlgamma", "2.11" );
+ConVar mat_monitorgamma_force_480_full_tv_range( "mat_monitorgamma_force_480_full_tv_range", "1" );
+
 void CShaderDeviceDx8::SetHardwareGammaRamp( float fGamma, float fGammaTVRangeMin, float fGammaTVRangeMax, float fGammaTVExponent, bool bTVEnabled )
 {
 	DevMsg( 2, "SetHardwareGammaRamp( %f )\n", fGamma );
@@ -3513,14 +3896,56 @@ void CShaderDeviceDx8::SetHardwareGammaRamp( float fGamma, float fGammaTVRangeMi
 	if( !Dx9Device() )
 		return;
 
+	DevMsg( 2, "**** Gamma Ramp: fGamma: %f fGammaTVRangeMin: %f fGammaTVRangeMax: %f fGammaTVExponent: %f bTVEnabled: %u\n",
+		fGamma, fGammaTVRangeMin, fGammaTVRangeMax, fGammaTVExponent, bTVEnabled );
+					
+#ifdef _PS3
+	// input gamma driven by UI: 1.8 - 2.6
+	// On PS3 we assume that TV mode is defaulting UI 2.2 value to 2.2/2.5 HW value
+	float flHwGamma = 2.2f / 2.5f;
+	if ( fGamma < 2.2 )
+	{
+		// we remap the range [1.8-2.2] into [0.8-2.2/2.5]
+		flHwGamma = 0.8 + ( fGamma - 1.8 ) / ( 2.2 - 1.8 ) * ( 2.2/2.5 - 0.8 );
+	}
+	else
+	{
+		// we remap the range [2.2-2.6] into [2.2/2.5 - 1.2]
+		flHwGamma = 2.2/2.5 + ( fGamma - 2.2 ) / ( 2.6 - 2.2 ) * ( 1.2 - 2.2/2.5 );
+	}
+	// ps3 hardware gamma range allowed by specifications: 0.8 - 1.2
+	flHwGamma = clamp( flHwGamma, 0.8f, 1.2f );
+	cellVideoOutSetGamma( CELL_VIDEO_OUT_PRIMARY, flHwGamma );
+#else
+
+#ifdef PLATFORM_X360
+	// On X360, if we're in TV mode, and not high def and at 480P/I or less, then we disable our [16,235] (or equivalent) conversion because the X360's 
+	// system software already applies this adjustment (as far as we can determine) in the "Standard" Black level mode in the X360 dashboard.
+	// See: System Settings->Console Settings->Display->Black Level
+	if ( ( bTVEnabled ) && ( mat_monitorgamma_force_480_full_tv_range.GetBool() ) )
+	{
+		XVIDEO_MODE xvideoMode;
+		XGetVideoMode( &xvideoMode );
+		if ( ( !xvideoMode.fIsHiDef ) && ( xvideoMode.dwDisplayHeight <= 480 ) )
+		{
+			fGammaTVRangeMin = 0;
+			fGammaTVRangeMax = 255;
+
+			Warning( "CShaderDeviceDx8::SetHardwareGammaRamp: Forcing TV range min/max in 480I/P mode to [0,255]\n" );
+		}
+	}
+#endif
+
 	D3DGAMMARAMP gammaRamp;
 	for ( int i = 0; i < 256; i++ )
 	{
 		float flInputValue = float( i ) / 255.0f;
 
 		// Since the 360's sRGB read/write is a piecewise linear approximation, we need to correct for the difference in gamma space here
+		// We're purposely want PWL adjustment *enabled* here, even though we're no longer using PWL adjusted textures. This adjusts for the distortion introduced
+		// into our overall signal transfer function at low linear light scales.
 		float flSrgbGammaValue;
-		if ( IsX360() ) // Should we also do this for the PS3?
+		if ( IsX360() && mat_monitorgamma_pwl2srgb.GetInt() )
 		{
 			// First undo the 360 broken sRGB curve by bringing the value back into linear space
 			float flLinearValue = X360GammaToLinear( flInputValue );
@@ -3550,6 +3975,14 @@ void CShaderDeviceDx8::SetHardwareGammaRamp( float fGamma, float fGammaTVRangeMi
 			flCorrection = ( flCorrection * ( fGammaTVRangeMax - fGammaTVRangeMin ) / 255.0f ) + ( fGammaTVRangeMin / 255.0f );
 			flCorrection = clamp( flCorrection, 0.0f, 1.0f );
 		}
+		else if ( IsX360() )
+		{
+			// Approximate compensation for not using PWL textures on 360 in "monitor" (VGA) mode. Without this the low-end of the ramp will appear too bright at high linear light scales.
+			float flVGANonPWLAdjustmentGamma = mat_monitorgamma_vganonpwlgamma.GetFloat();
+
+			flCorrection = pow( flCorrection, 2.2f / flVGANonPWLAdjustmentGamma );
+			flCorrection = clamp( flCorrection, 0.0f, 1.0f );
+		}
 
 		// Generate final int value
 		unsigned int val = ( int )( flCorrection * 65535.0f );
@@ -3558,7 +3991,11 @@ void CShaderDeviceDx8::SetHardwareGammaRamp( float fGamma, float fGammaTVRangeMi
 		gammaRamp.blue[i] = val;
 	}
 
-	Dx9Device()->SetGammaRamp( 0, D3DSGR_NO_CALIBRATION, &gammaRamp );
+	if ( !CommandLine()->FindParm( "-nogammaramp" ) )
+	{
+		Dx9Device()->SetGammaRamp( 0, D3DSGR_NO_CALIBRATION, &gammaRamp );
+	}
+#endif
 }
 
 
@@ -3613,10 +4050,10 @@ void CShaderDeviceDx8::DoStartupShaderPreloading( void )
 // Creates/destroys Mesh
 // NOTE: Will be deprecated soon!
 //-----------------------------------------------------------------------------
-IMesh* CShaderDeviceDx8::CreateStaticMesh( VertexFormat_t vertexFormat, const char *pTextureBudgetGroup, IMaterial * pMaterial )
+IMesh* CShaderDeviceDx8::CreateStaticMesh( VertexFormat_t vertexFormat, const char *pTextureBudgetGroup, IMaterial * pMaterial, VertexStreamSpec_t *pStreamSpec )
 {
 	LOCK_SHADERAPI();
-	return MeshMgr()->CreateStaticMesh( vertexFormat, pTextureBudgetGroup, pMaterial );
+	return MeshMgr()->CreateStaticMesh( vertexFormat, pTextureBudgetGroup, pMaterial, pStreamSpec );
 }
 
 void CShaderDeviceDx8::DestroyStaticMesh( IMesh* pMesh )
@@ -3659,10 +4096,10 @@ IVertexBuffer *CShaderDeviceDx8::GetDynamicVertexBuffer( int streamID, VertexFor
 	return MeshMgr()->GetDynamicVertexBuffer( streamID, vertexFormat, bBuffered );
 }
 
-IIndexBuffer *CShaderDeviceDx8::GetDynamicIndexBuffer( MaterialIndexFormat_t fmt, bool bBuffered )
+IIndexBuffer *CShaderDeviceDx8::GetDynamicIndexBuffer( )
 {
 	LOCK_SHADERAPI();
-	return MeshMgr()->GetDynamicIndexBuffer( fmt, bBuffered );
+	return MeshMgr()->GetDynamicIndexBuffer( );
 }
 
 #ifdef _X360

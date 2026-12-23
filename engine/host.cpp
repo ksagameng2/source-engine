@@ -4,6 +4,7 @@
 //
 //===========================================================================//
 
+#include "cl_splitscreen.h"
 #include "tier0/fasttimer.h"
 
 #ifdef _WIN32
@@ -270,7 +271,7 @@ static ConVar	violence_ablood( "violence_ablood","1", 0, "Draw alien blood" );
 static ConVar	violence_agibs( "violence_agibs","1", 0, "Show alien gib entities" );
 
 // Marked as FCVAR_USERINFO so that the server can cull CC messages before networking them down to us!!!
-ConVar closecaption( "closecaption", "0", FCVAR_ARCHIVE | FCVAR_ARCHIVE_XBOX | FCVAR_USERINFO, "Enable close captioning." );
+ConVar closecaption( "closecaption", "0", FCVAR_ARCHIVE | FCVAR_USERINFO, "Enable close captioning." );
 extern ConVar sv_unlockedchapters;
 
 void Snd_Restart_f()
@@ -278,27 +279,20 @@ void Snd_Restart_f()
 #ifndef SWDS
 	extern bool snd_firsttime;
 
-	char szVoiceCodec[_MAX_PATH] = { 0 };
-	int nVoiceSampleRate = Voice_ConfiguredSampleRate();
+	CUtlVector<musicsave_t> music;
 
-	{
-		// This is not valid after voice shuts down
-		const char *pPreviousCodec = Voice_ConfiguredCodec();
-		if ( pPreviousCodec && *pPreviousCodec )
-		{
-			V_strncpy( szVoiceCodec, pPreviousCodec, sizeof( szVoiceCodec ) );
-		}
-	}
+	// Ask sound system for current music tracks
+	S_GetCurrentlyPlayingMusic( music );
 
 	S_Shutdown();
 	snd_firsttime = true;
-	cl.ClearSounds();
+	GetBaseLocalClient().ClearSounds();
 	S_Init();
 
-	// Restart voice if it was running
-	if ( szVoiceCodec[0] )
-		Voice_Init( szVoiceCodec, nVoiceSampleRate );
-
+	for ( int i = 0; i < music.Count(); i++ )
+	{
+		S_RestartSong( &music[i] );
+	}
 	// Do this or else it won't have anything in the cache.
 	if ( audiosourcecache && sv.GetMapName()[0] )
 	{
@@ -315,6 +309,10 @@ void Snd_Restart_f()
 		CCommand cmd( 1, argv );
 		pCommand->Dispatch( cmd );
 	}
+
+#ifndef NO_VOICE
+	Voice_ForceInit();
+#endif // NO_VOICE
 #endif
 }
 
@@ -562,7 +560,42 @@ Memory is cleared / released when a server or client begins, not when they end.
 
 
 // Ear position + orientation
-static AudioState_t s_AudioState;
+#ifndef SWDS
+
+CAudioState s_AudioState;
+
+bool CAudioState::IsAnyPlayerUnderwater() const
+{
+	FOR_EACH_VALID_SPLITSCREEN_PLAYER( i )
+	{
+		ACTIVE_SPLITSCREEN_PLAYER_GUARD( i );
+		if ( GetPerUser().m_bIsUnderwater )
+			return true;
+	}
+	return false;
+}
+
+AudioState_t &CAudioState::GetPerUser( int nSlot /*= -1*/ )
+{
+	if ( nSlot == -1 )
+	{
+		ASSERT_LOCAL_PLAYER_RESOLVABLE();
+		return m_PerUser[ GET_ACTIVE_SPLITSCREEN_SLOT() ];
+	}
+	return m_PerUser[ nSlot ];
+}
+
+const AudioState_t &CAudioState::GetPerUser( int nSlot /*= -1*/ ) const
+{
+	if ( nSlot == -1 )
+	{
+		ASSERT_LOCAL_PLAYER_RESOLVABLE();
+		return m_PerUser[ GET_ACTIVE_SPLITSCREEN_SLOT() ];
+	}
+	return m_PerUser[ nSlot ];
+}
+
+#endif
 
 engineparms_t host_parms;
 
@@ -592,7 +625,7 @@ ConVar	host_framerate( "host_framerate","0", 0, "Set to lock per-frame time elap
 ConVar	host_timescale( "host_timescale","1.0", FCVAR_REPLICATED, "Prescale the clock by this amount." );
 ConVar	host_speeds( "host_speeds","0", 0, "Show general system running times." );		// set for running times
 
-ConVar	host_flush_threshold( "host_flush_threshold", "20", 0, "Memory threshold below which the host should flush caches between server instances" );
+extern ConVar	host_flush_threshold;
 
 void HostTimerSpinMsChangedCallback( IConVar *var, const char *pOldString, float flOldValue );
 ConVar host_timer_spin_ms( "host_timer_spin_ms", "0", FCVAR_NONE, "Use CPU busy-loop for improved timer precision (dedicated only)", HostTimerSpinMsChangedCallback );
@@ -629,7 +662,7 @@ ConVar  developer( "developer", "0", FCVAR_CHEAT, "Set developer message level")
 ConVar  developer( "developer", "0", 0, "Set developer message level");
 #endif
 
-ConVar	skill( "skill","1", FCVAR_ARCHIVE | FCVAR_ARCHIVE_XBOX, "Game skill level (1-3).", true, 1, true, 3 );			// 1 - 3
+ConVar	skill( "skill","1", FCVAR_ARCHIVE , "Game skill level (1-3).", true, 1, true, 3 );			// 1 - 3
 ConVar	deathmatch( "deathmatch","0", FCVAR_NOTIFY | FCVAR_INTERNAL_USE, "Running a deathmatch server." );	// 0, 1, or 2
 ConVar	coop( "coop","0", FCVAR_NOTIFY, "Cooperative play." );			// 0 or 1
 
@@ -724,7 +757,7 @@ bool Host_IsSinglePlayerGame( void )
 	}
 	else
 	{
-		return cl.m_nMaxClients == 1;
+		return GetBaseLocalClient().m_nMaxClients == 1;
 	}
 }
 
@@ -860,12 +893,12 @@ void Host_EndGame (bool bShowMainMenu, const char *message, ...)
 	scr_disabled_for_loading = true;
 #endif
 
-	oldn = cl.demonum;
-	cl.demonum = -1;
+	oldn = GetBaseLocalClient().demonum;
+	GetBaseLocalClient().demonum = -1;
 
 	Host_Disconnect(bShowMainMenu);
 
-	cl.demonum = oldn;
+	GetBaseLocalClient().demonum = oldn;
 
 	if ( sv.IsDedicated() )
 	{
@@ -873,7 +906,7 @@ void Host_EndGame (bool bShowMainMenu, const char *message, ...)
 		return;
 	}
 
-	if (cl.demonum != -1)
+	if (GetBaseLocalClient().demonum != -1)
 	{
 #ifndef SWDS
 		CL_NextDemo ();
@@ -940,7 +973,7 @@ void Host_Error (const char *error, ...)
 
 	Host_Disconnect( true, string );
 
-	cl.demonum = -1;
+	GetBaseLocalClient().demonum = -1;
 
 	inerror = false;
 
@@ -1041,7 +1074,7 @@ void SetupNewBindings()
 			if ( !pCurrentBindingForKey  || !V_stricmp( pOverrideIfCmd, pCurrentBindingForKey ) )
 			{
 				V_snprintf( szBindCmd, sizeof( szBindCmd ), "bind \"%s\" \"%s\"", pIdealKey, pBinding );
-				Cbuf_AddText( szBindCmd );
+				Cbuf_AddText( Cbuf_GetCurrentPlayer(), szBindCmd );
 				continue;
 			}
 		}
@@ -1057,7 +1090,7 @@ void SetupNewBindings()
 		{
 			// Yes - bind to the ideal key.
 			V_snprintf( szBindCmd, sizeof( szBindCmd ), "bind \"%s\" \"%s\"", pIdealKey, pBinding );
-			Cbuf_AddText( szBindCmd );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), szBindCmd );
 			continue;
 		}
 
@@ -1086,7 +1119,7 @@ void SetupNewBindings()
 			{
 				// Yes - use it.
 				V_snprintf( szBindCmd, sizeof( szBindCmd ), "bind \"%s\" \"%s\"", g_pInputSystem->ButtonCodeToString( bcCurButton ), pBinding );
-				Cbuf_AddText( szBindCmd );
+				Cbuf_AddText( Cbuf_GetCurrentPlayer(), szBindCmd );
 				bFound = true;
 				break;
 			}
@@ -1147,7 +1180,19 @@ void UseDefaultBindings( void )
 	delete [] startbuf;		// cleanup on the way out
 }
 
-static bool g_bConfigCfgExecuted = false;
+static bool g_bConfigCfgExecuted[MAX_SPLITSCREEN_CLIENTS];
+
+// The shared PC configuration uses controller -1 and tracks slot zero.
+static bool Host_WasConfigCfgExecuted( int iController )
+{
+	return iController < MAX_SPLITSCREEN_CLIENTS && g_bConfigCfgExecuted[MAX( iController, 0 )];
+}
+
+static void Host_SetConfigCfgExecuted( int iController )
+{
+	if ( iController < MAX_SPLITSCREEN_CLIENTS )
+		g_bConfigCfgExecuted[MAX( iController, 0 )] = true;
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: Write out our 360 exclusive settings to internal storage
@@ -1167,7 +1212,7 @@ void Host_WriteConfiguration_360( void )
 	configBuff.Printf( "unbindall\n" );
 
 	Key_WriteBindings( configBuff );
-	cv->WriteVariables( configBuff );
+	cv->WriteVariables( &configBuff );
 
 	ConVarRef mat_monitorgamma( "mat_monitorgamma" );
 	ConVarRef mat_monitorgamma_tv_enabled( "mat_monitorgamma_tv_enabled" );
@@ -1201,30 +1246,19 @@ Writes key bindings and archived cvars to config.cfg
 ===============
 */
 
-void Host_WriteConfiguration( const char *filename, bool bAllVars )
+void Host_WriteConfiguration( const int iController, const char *filename )
 {
-	const bool cbIsUserRequested = ( filename != NULL );
-
 	if ( !filename )
 		filename = "config.cfg";
 
-	if ( !g_bConfigCfgExecuted )
-		return;
-	
-	if ( !host_initialized )
-		return;
-
-	// Don't write config when in default--most of the values are defaults which is not what the player wants.
-	// If bAllVars is set, go ahead and write out the file anyways, since it was requested explicitly.
-	if ( !cbIsUserRequested && ( CommandLine()->CheckParm( "-default" ) || host_competitive_ever_enabled.GetBool() ) )
-		return;
-	
-	// Write to internal storage on the 360
 	if ( IsX360() )
 	{
 		Host_WriteConfiguration_360();
 		return;
 	}
+
+	if ( !host_initialized || !Host_WasConfigCfgExecuted( iController ) )
+		return;
 
 	// If in map editing mode don't save configuration
 	if (g_bInEditMode)
@@ -1263,15 +1297,19 @@ void Host_WriteConfiguration( const char *filename, bool bAllVars )
 	configBuff.Printf( "unbindall\n" );
 
 	Key_WriteBindings( configBuff );
-	cv->WriteVariables( configBuff, bAllVars );
+	cv->WriteVariables( &configBuff );
 
-#if !defined( SWDS )
+#ifndef SWDS
+	for ( int hh = 0; hh < host_state.max_splitscreen_players; ++hh )
+	{
+		ACTIVE_SPLITSCREEN_PLAYER_GUARD( hh );
 		bool down;
 		if ( g_ClientDLL->IN_IsKeyDown( "in_jlook", down ) && down )
 		{
-			configBuff.Printf( "+jlook\n" );
+			configBuff.Printf( "cmd%d +jlook\n", hh + 1 );
 		}
-#endif // SWDS
+	}
+#endif
 
 	if ( !configBuff.TellMaxPut() )
 	{
@@ -1524,7 +1562,7 @@ void Host_ReadConfiguration_360( void )
 #ifdef _X360
 	
 	// Exec our defaults on the first pass
-	if ( g_bConfigCfgExecuted == false )
+	if ( !Host_WasConfigCfgExecuted( -1 ) )
 	{
 		// First, we exec our default configuration for the 360
 		Cbuf_AddText( "exec config.360.cfg game\n" );
@@ -1546,7 +1584,7 @@ void Host_ReadConfiguration_360( void )
 	if ( CommandLine()->CheckParm( "-forcexboxreconfig" ) || bStorageDeviceValid == false || g_pFileSystem->FileExists( strFileName ) == false )
 	{
 		// If we've already done this in this session, never do it again (we don't want to stomp their settings under any circumstances)
-		if ( g_bConfigCfgExecuted == false )
+		if ( !Host_WasConfigCfgExecuted( -1 ) )
 		{
 			// Get and set all our default setting we care about from the Xbox
 			XBX_SetProfileDefaultSettings();
@@ -1569,7 +1607,7 @@ void Host_ReadConfiguration_360( void )
 	}
 
 	// Mark that we've loaded a config and can now save it
-	g_bConfigCfgExecuted = true;
+	Host_SetConfigCfgExecuted( -1 );
 
 	if ( bSaveConfig )
 	{
@@ -1586,7 +1624,7 @@ void Host_ReadConfiguration_360( void )
 // Purpose: 
 // Input  : false - 
 //-----------------------------------------------------------------------------
-void Host_ReadConfiguration()
+void Host_ReadConfiguration( const int iController, const bool readDefault )
 {
 	if ( sv.IsDedicated() )
 		return;
@@ -1629,11 +1667,11 @@ void Host_ReadConfiguration()
 
 	if ( g_pFileSystem->FileExists( "//mod/cfg/config.cfg" ) )
 	{
-		Cbuf_AddText( "exec config.cfg\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "exec config.cfg\n" );
 	}
 	else
 	{
-		Cbuf_AddText( "exec config_default.cfg\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "exec config_default.cfg\n" );
 		saveconfig = true;
 	}
 
@@ -1682,32 +1720,37 @@ void Host_ReadConfiguration()
 
 	SetupDefaultAskConnectAcceptKey();
 
-	g_bConfigCfgExecuted = true;
+	// PC loads every player's bindings from one file without per-controller profile events.
+	if ( iController == -1 )
+	{
+		for ( int slot = 0; slot < host_state.max_splitscreen_players; ++slot )
+			Host_SetConfigCfgExecuted( slot );
+	}
+	else
+	{
+		Host_SetConfigCfgExecuted( iController );
+	}
 
 	if ( saveconfig )
 	{
 		// An ugly hack, but we can probably save this safely
 		bool saveinit = host_initialized;
 		host_initialized = true;
-		Host_WriteConfiguration();
+		Host_WriteConfiguration( iController, "config.cfg" );
 		host_initialized = saveinit;
 	}
 }
 
 CON_COMMAND( host_writeconfig, "Store current settings to config.cfg (or specified .cfg file)." )
 {
-	if ( args.ArgC() > 3 )
+	if ( args.ArgC() > 2 )
 	{
-		ConMsg( "Usage:  writeconfig <filename.cfg> [full]\n" );
-		ConMsg( "<filename.cfg> is required, optionally specify \"full\" to write out all archived convars.\n" );
-		ConMsg( "By default, only non-default values are written out.\n" );
+		ConMsg( "Usage:  writeconfig <filename.cfg>\n" );
 		return;
 	}
 
-	if ( args.ArgC() >= 2 )
+	if ( args.ArgC() == 2 )
 	{
-		bool bWriteAll = ( args.ArgC() == 3 && V_stricmp( args[ 2 ], "full" ) == 0 );
-
 		char const *filename = args[ 1 ];
 		if ( !filename || !filename[ 0 ] )
 		{
@@ -1717,13 +1760,46 @@ CON_COMMAND( host_writeconfig, "Store current settings to config.cfg (or specifi
 		char outfile[ MAX_QPATH ];
 		// Strip path and extension from filename
 		Q_FileBase( filename, outfile, sizeof( outfile ) );
-		Host_WriteConfiguration( va( "%s.cfg", outfile ), bWriteAll );
-		if  ( !bWriteAll )
-			ConMsg( "Wrote partial config file \"%s\" out, to write full file use host_writeconfig \"%s\" full\n", outfile, outfile );
+		Host_WriteConfiguration( -1, va( "%s.cfg", outfile ) );
 	}
 	else
 	{
-		Host_WriteConfiguration( NULL, true );
+		Host_WriteConfiguration( -1, "config.cfg" );
+	}
+}
+
+CON_COMMAND( host_writeconfig_ss, "Store current settings to config.cfg (or specified .cfg file) with first param as splitscreen index." )
+{
+	if ( args.ArgC() <= 1 || args.ArgC() > 3)
+	{
+		ConMsg( "Usage:  writeconfig <controller index> <filename.cfg>\n" );
+		return;
+	}
+
+	if ( args.ArgC() == 3 )
+	{
+		char const *filename = args[ 2 ];
+		if ( !filename || !filename[ 0 ] )
+		{
+			return;
+		}
+
+		char outfile[ MAX_QPATH ];
+		// Strip path and extension from filename
+		Q_FileBase( filename, outfile, sizeof( outfile ) );
+
+		int controller = atoi( args[1] );
+
+		Host_WriteConfiguration( controller, va( "%s.cfg", outfile ) );
+	}
+	else if ( args.ArgC() == 2 )
+	{
+		int controller = atoi( args[1] );
+		Host_WriteConfiguration( controller, "config.cfg" );
+	}
+	else
+	{
+		Host_WriteConfiguration( -1, "config.cfg" );
 	}
 }
 
@@ -1898,13 +1974,19 @@ void Host_AccumulateTime( float dt )
 
 		host_frametime_unbounded = host_frametime;
 	}
-	else if (host_timescale.GetFloat() > 0 
+	else if ( sv.GetTimescale() != 1.0f || ( host_timescale.GetFloat() > 0
 #if !defined(SWDS)
-		&& ( CanCheat() || demoplayer->IsPlayingBack() ) 
+		&& ( CanCheat() || demoplayer->IsPlayingBack() )
 #endif
-		)
+		) )
 	{
-		float fullscale = host_timescale.GetFloat();
+		float fullscale = sv.GetTimescale();
+		if ( host_timescale.GetFloat() > 0
+#if !defined(SWDS)
+			&& ( CanCheat() || demoplayer->IsPlayingBack() )
+#endif
+			)
+			fullscale *= host_timescale.GetFloat();
 
 #if !defined(SWDS)
 		if ( demoplayer->IsPlayingBack() )
@@ -1943,7 +2025,7 @@ void Host_AccumulateTime( float dt )
 #endif
 
 	// Adjust the client clock very slightly to keep it in line with the server clock.
-	float adj = cl.GetClockDriftMgr().AdjustFrameTime( host_frametime ) - host_frametime;
+	float adj = GetBaseLocalClient().GetClockDriftMgr().AdjustFrameTime( host_frametime ) - host_frametime;
 	host_frametime += adj;
 	host_frametime_unbounded += adj;
 
@@ -2144,7 +2226,7 @@ void Host_BuildConVarUpdateMessage( NET_SetConVar *cvarMsg, int flags, bool nonD
 		if ( nonDefault && !Q_strcasecmp( pCvar->GetDefault(), pCvar->GetString() ) )
 			continue;
 
-		NET_SetConVar::cvar_t acvar;
+		cvar_t acvar;
 
 		Q_strncpy( acvar.name, pCvar->GetName(), MAX_OSPATH );
 		Q_strncpy( acvar.value, Host_CleanupConVarStringValue( pCvar->GetString() ), MAX_OSPATH );
@@ -2178,9 +2260,9 @@ void CL_SendVoicePacket(bool bFinal)
 
 	voiceMsg.m_DataOut.SeekToBit( voiceMsg.m_nLength );	 // set correct writing position
 
-	if ( cl.IsActive() )
+	if ( GetBaseLocalClient().IsActive() )
 	{
-		cl.m_NetChannel->SendNetMsg( voiceMsg );
+		GetBaseLocalClient().m_NetChannel->SendNetMsg( voiceMsg );
 	}
 #endif
 }
@@ -2195,9 +2277,9 @@ void CL_ProcessXboxVoiceData()
 
 	if ( Audio_GetXVoice()->VoiceUpdateData() == true )
 	{
-		if ( cl.IsActive() )
+		if ( GetBaseLocalClient().IsActive() )
 		{
-			Audio_GetXVoice()->VoiceSendData( cl.m_NetChannel );
+			Audio_GetXVoice()->VoiceSendData( GetBaseLocalClient().m_NetChannel );
 		}
 	}
 }
@@ -2259,11 +2341,12 @@ Update sound subsystem and cd audio
 */
 void Host_UpdateSounds( void )
 {
-#if !defined( SWDS )
+#if !defined( DEDICATED )
+	MDLCACHE_COARSE_LOCK_(g_pMDLCache);
 	// update audio
-	if ( cl.IsActive() )
+	if ( GetBaseLocalClient().IsActive() )
 	{
-		S_Update( &s_AudioState );	
+		S_Update( &s_AudioState);
 	}
 	else
 	{
@@ -2706,11 +2789,11 @@ void _Host_RunFrame_Client( bool framefinished )
 	CL_ProcessVoiceData();
 #endif // VOICE_OVER_IP
 
-	cl.CheckUpdatingSteamResources();
-	cl.CheckFileCRCsWithServer();
+	GetBaseLocalClient().CheckUpdatingSteamResources();
+	GetBaseLocalClient().CheckFileCRCsWithServer();
 
 	// Resend connection request if needed.
-	cl.RunFrame();
+	GetBaseLocalClient().RunFrame();
 
 	if ( CL_IsHL2Demo() || CL_IsPortalDemo() ) // don't need sv.IsDedicated() because ded servers don't run this
 	{
@@ -2808,7 +2891,7 @@ void _Host_RunFrame_Render()
 
 void CL_FindInterpolatedAddAngle( float t, float& frac, AddAngle **prev, AddAngle **next )
 {
-	int c = cl.addangle.Count();
+	int c = GetBaseLocalClient().addangle.Count();
 
 	*prev = NULL;
 	*next = NULL;
@@ -2816,7 +2899,7 @@ void CL_FindInterpolatedAddAngle( float t, float& frac, AddAngle **prev, AddAngl
 	AddAngle *pentry = NULL;
 	for ( int i = 0; i < c; i++ )
 	{
-		AddAngle *entry = &cl.addangle[ i ];
+		AddAngle *entry = &GetBaseLocalClient().addangle[ i ];
 
 		*next = entry;
 
@@ -2852,20 +2935,20 @@ void CL_DiscardOldAddAngleEntries( float t )
 {
 	float killtime = t - host_state.interval_per_tick - 0.1f;
 
-	for ( int i = 0; i < cl.addangle.Count(); i++ )
+	for ( int i = 0; i < GetBaseLocalClient().addangle.Count(); i++ )
 	{
-		AddAngle *p = &cl.addangle[ i ];
+		AddAngle *p = &GetBaseLocalClient().addangle[ i ];
 		if ( p->starttime <= killtime )
 		{
-			cl.addangle.Remove( i );
+			GetBaseLocalClient().addangle.Remove( i );
 			--i;
 		}
 	}
 
 	// It's safe to reset the master counter once all the entries decay
-	if ( cl.addangle.Count() == 0 )
+	if ( GetBaseLocalClient().addangle.Count() == 0 )
 	{
-		cl.prevaddangletotal = cl.addangletotal = 0.0f;
+		GetBaseLocalClient().prevaddangletotal = GetBaseLocalClient().addangletotal = 0.0f;
 	}
 }
 
@@ -2874,7 +2957,7 @@ void CL_ApplyAddAngle()
 {
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );
 
-	float curtime = cl.GetTime() - host_state.interval_per_tick;
+	float curtime = GetBaseLocalClient().GetTime() - host_state.interval_per_tick;
 
 	AddAngle *prev = NULL, *next = NULL;
 	float frac = 0.0f;
@@ -2889,18 +2972,18 @@ void CL_ApplyAddAngle()
 	}
 	else
 	{ 
-		addangletotal = cl.prevaddangletotal;
+		addangletotal = GetBaseLocalClient().prevaddangletotal;
 	}
 
-	float amove = addangletotal - cl.prevaddangletotal;
+	float amove = addangletotal - GetBaseLocalClient().prevaddangletotal;
 
 	// Update view angles
-	cl.viewangles[ 1 ] += amove;
+	GetBaseLocalClient().viewangles[ 1 ] += amove;
 	// Update client .dll view of angles
-	g_pClientSidePrediction->SetLocalViewAngles( cl.viewangles );
+	g_pClientSidePrediction->SetLocalViewAngles( GetBaseLocalClient().viewangles );
 
 	// Remember last total
-	cl.prevaddangletotal = addangletotal;
+	GetBaseLocalClient().prevaddangletotal = addangletotal;
 
 	CL_DiscardOldAddAngleEntries( curtime );
 }
@@ -2927,9 +3010,9 @@ float Host_GetSoundDuration( const char *pSample )
 	{
 		extern float SV_GetSoundDuration(const char *pSample);
 		extern float AudioSource_GetSoundDuration(CSfxTable *pSfx);
-		int index = cl.LookupSoundIndex(pSample);
+		int index = GetBaseLocalClient().LookupSoundIndex(pSample);
 		if (index >= 0)
-			return AudioSource_GetSoundDuration(cl.GetSound(index));
+			return AudioSource_GetSoundDuration(GetBaseLocalClient().GetSound(index));
 		return SV_GetSoundDuration(pSample);
 	}
 #endif
@@ -3036,11 +3119,11 @@ void Host_SetClientInSimulation( bool bInSimulation )
 	// TODO:  Since this rounds down on the frame we paused, we could see a slight backsliding.  We could remember the last "remainder" before pause and re-use it and 
 	//  set insimulation == false to be mroe exact.  We'd still have to deal with the timing difference between
 	//  when pause/unpause happens on the server versus the client
-	cl.insimulation = bInSimulation || cl.IsPaused();
+	GetBaseLocalClient().insimulation = bInSimulation || GetBaseLocalClient().IsPaused();
 
 	// Compute absolute/render time stamp
-	g_ClientGlobalVariables.curtime = cl.GetTime();
-	g_ClientGlobalVariables.frametime = cl.GetFrameTime();
+	g_ClientGlobalVariables.curtime = GetBaseLocalClient().GetTime();
+	g_ClientGlobalVariables.frametime = GetBaseLocalClient().GetFrameTime();
 #endif
 }
 
@@ -3116,19 +3199,20 @@ void _Host_RunFrame (float time)
 		}
 
 		numticks = 0;	// how many ticks we will simulate this frame
-		if ( host_remainder >= host_state.interval_per_tick )
+		// If we're using sv_alternateticks, make sure there are at least 2 ticks worth of host_remainder time to consume
+		bool bAlternateTicks = sv_alternateticks.GetBool() && Host_IsSinglePlayerGame();
+		double flMinimumTickInterval = bAlternateTicks ? host_state.interval_per_tick * 2.0 : host_state.interval_per_tick;
+		if ( host_remainder >= flMinimumTickInterval )
 		{
 			numticks = (int)( floor( host_remainder / host_state.interval_per_tick ) );
 
-			// round to nearest even ending tick in alternate ticks mode so the last
-			// tick is always simulated prior to updating the network data
-			// NOTE: alternate ticks only applies in SP!!!
-			if ( Host_IsSinglePlayerGame() &&
-				sv_alternateticks.GetBool() )
+			// round down to an even ending tick in alternate ticks mode so the last
+			// tick is always simulated prior to updating the network data without overdrawing host_remainder
+			if ( bAlternateTicks )
 			{
 				int startTick = g_ServerGlobalVariables.tickcount;
 				int endTick = startTick + numticks;
-				endTick = AlignValue( endTick, 2 );
+				endTick = endTick & ~(0x1); // an even number of ticks, rounding down
 				numticks = endTick - startTick;
 			}
 
@@ -3161,7 +3245,7 @@ void _Host_RunFrame (float time)
 #ifndef SWDS
 		g_ClientGlobalVariables.interpolation_amount = 0.0f;
 
-		cl.insimulation = true;
+		GetBaseLocalClient().insimulation = true;
 #endif
 
 		host_frameticks = numticks;
@@ -3169,10 +3253,10 @@ void _Host_RunFrame (float time)
 
 #if !defined( SWDS )
 		// This is to make the tool do both sim + rendering on the initial frame
-		// cl.IsActive changes in the loop below, as does scr_nextdrawtick
+		// GetBaseLocalClient().IsActive changes in the loop below, as does scr_nextdrawtick
 		// We're just caching off the state here so that we have a consistent return value
 		// for enginetool->IsInGame the entire frame
-		g_pEngineToolInternal->SetIsInGame( cl.IsActive() && ( scr_nextdrawtick == 0 ) );
+		g_pEngineToolInternal->SetIsInGame( GetBaseLocalClient().IsActive() && ( scr_nextdrawtick == 0 ) );
 #endif
 		CJob *pGameJob = NULL;
 
@@ -3188,9 +3272,9 @@ void _Host_RunFrame (float time)
 			}
 			g_ClientGlobalVariables.simTicksThisFrame = 1;
 #endif
-			cl.m_tickRemainder = host_remainder;
+			GetBaseLocalClient().m_tickRemainder = host_remainder;
 			g_ServerGlobalVariables.simTicksThisFrame = 1;
-			cl.SetFrameTime( host_frametime );
+			GetBaseLocalClient().SetFrameTime( host_frametime );
 			for ( int tick = 0; tick < numticks; tick++ )
 			{ 
 				// Emit an ETW event every simulation frame.
@@ -3228,7 +3312,7 @@ void _Host_RunFrame (float time)
 				++host_tickcount;
 				++host_currentframetick;
 #ifndef SWDS
-				g_ClientGlobalVariables.tickcount = cl.GetClientTickCount();
+				g_ClientGlobalVariables.tickcount = GetBaseLocalClient().GetClientTickCount();
 
 				// Make sure state is correct
 				CL_CheckClientState();
@@ -3236,8 +3320,10 @@ void _Host_RunFrame (float time)
 				//-------------------
 				// input processing
 				//-------------------
-				_Host_RunFrame_Input( prevremainder, bFinalTick );
-				prevremainder = 0;
+				// Parcel prevremainder so sv_alternateticks cannot create negative frame times for input deeper down
+				float fParcelRemainder = MIN( (float)prevremainder, host_state.interval_per_tick );
+				_Host_RunFrame_Input( fParcelRemainder, bFinalTick );
+				prevremainder -= fParcelRemainder;
 				//-------------------
 				//
 				// server operations
@@ -3305,10 +3391,10 @@ void _Host_RunFrame (float time)
 			{
 				tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "Host_SetClientInSimulation" );
 
-				// This causes cl.gettime() to return the true clock being used for rendering (tickcount * rate + remainder)
+				// This causes GetBaseLocalClient().gettime() to return the true clock being used for rendering (tickcount * rate + remainder)
 				Host_SetClientInSimulation( false );
 				// Now allow for interpolation on client
-				g_ClientGlobalVariables.interpolation_amount = ( cl.m_tickRemainder / host_state.interval_per_tick );
+				g_ClientGlobalVariables.interpolation_amount = ( GetBaseLocalClient().m_tickRemainder / host_state.interval_per_tick );
 
 #if defined( REPLAY_ENABLED )
 				// Update client-side replay history manager - called here since interpolation_amount is set
@@ -3343,9 +3429,9 @@ void _Host_RunFrame (float time)
 			}
 #endif
 #if LOG_FRAME_OUTPUT
-			if ( !cl.IsPaused() || !sv.IsPaused() )
+			if ( !GetBaseLocalClient().IsPaused() || !sv.IsPaused() )
 			{
-				Msg("=============SIM: CLIENT %5d + %d, SERVER %5d + %d\t REM: %.2f\n", cl.GetClientTickCount(), numticks, sv.m_nTickCount, numticks, host_remainder*1000.0f );
+				Msg("=============SIM: CLIENT %5d + %d, SERVER %5d + %d\t REM: %.2f\n", GetBaseLocalClient().GetClientTickCount(), numticks, sv.m_nTickCount, numticks, host_remainder*1000.0f );
 			}
 #endif
 		}
@@ -3359,8 +3445,8 @@ void _Host_RunFrame (float time)
 			int serverticks;
 
 			clientticks = numticks_last_frame;
-			cl.m_tickRemainder = host_remainder_last_frame;
-			cl.SetFrameTime( last_frame_time );
+			GetBaseLocalClient().m_tickRemainder = host_remainder_last_frame;
+			GetBaseLocalClient().SetFrameTime( last_frame_time );
 			if ( g_ClientDLL )
 			{
 				g_ClientDLL->IN_SetSampleTime(last_frame_time);
@@ -3386,7 +3472,7 @@ void _Host_RunFrame (float time)
 				// initialize networking for dedicated server after commandline & autoexec.cfg have been parsed
 				if ( NET_IsDedicated() && !NET_IsMultiplayer() )
 					NET_SetMutiplayer( true );
-				g_ClientGlobalVariables.tickcount = cl.GetClientTickCount();
+				g_ClientGlobalVariables.tickcount = GetBaseLocalClient().GetClientTickCount();
 
 				// Make sure state is correct
 				CL_CheckClientState();
@@ -3411,10 +3497,10 @@ void _Host_RunFrame (float time)
 				_Host_RunFrame_Client( true );
 			}
 
-			// This causes cl.gettime() to return the true clock being used for rendering (tickcount * rate + remainder)
+			// This causes GetBaseLocalClient().gettime() to return the true clock being used for rendering (tickcount * rate + remainder)
 			Host_SetClientInSimulation( false );
 			// Now allow for interpolation on client
-			g_ClientGlobalVariables.interpolation_amount = ( cl.m_tickRemainder / host_state.interval_per_tick );
+			g_ClientGlobalVariables.interpolation_amount = ( GetBaseLocalClient().m_tickRemainder / host_state.interval_per_tick );
 
 			//-------------------
 			// Run prediction if it hasn't been run yet
@@ -3438,8 +3524,10 @@ void _Host_RunFrame (float time)
 				++host_currentframetick;
 				g_ClientGlobalVariables.tickcount = host_tickcount;
 				bool bFinalTick = tick==(serverticks-1) ? true : false;
-				_Host_RunFrame_Input( prevremainder, bFinalTick );
-				prevremainder = 0;
+				// Parcel prevremainder so sv_alternateticks cannot create negative frame times for input deeper down
+				float fParcelRemainder = MIN( (float)prevremainder, host_state.interval_per_tick );
+				_Host_RunFrame_Input( fParcelRemainder, bFinalTick );
+				prevremainder -= fParcelRemainder;
 				// process any asynchronous network traffic (TCP), set net_time
 				NET_RunFrame(  Plat_FloatTime() );
 			}
@@ -3468,9 +3556,9 @@ void _Host_RunFrame (float time)
 			}
 			g_pThreadPool->AddJob( pGameJob );
 #if LOG_FRAME_OUTPUT
-			if ( !cl.IsPaused() || !sv.IsPaused() )
+			if ( !GetBaseLocalClient().IsPaused() || !sv.IsPaused() )
 			{
-				Msg("=============SIM: CLIENT %5d + %d, SERVER %5d + %d\t REM: %.2f\n", cl.GetClientTickCount(), clientticks, sv.m_nTickCount, serverticks, host_remainder*1000.0f );
+				Msg("=============SIM: CLIENT %5d + %d, SERVER %5d + %d\t REM: %.2f\n", GetBaseLocalClient().GetClientTickCount(), clientticks, sv.m_nTickCount, serverticks, host_remainder*1000.0f );
 			}
 #endif
 		}
@@ -3481,7 +3569,7 @@ void _Host_RunFrame (float time)
 		if ( shouldrender )
 		{
 #if LOG_FRAME_OUTPUT
-			if ( !cl.IsPaused() || !sv.IsPaused() )
+			if ( !GetBaseLocalClient().IsPaused() || !sv.IsPaused() )
 			{
 				static float lastFrameTime = 0;
 				float frametime = g_ClientGlobalVariables.curtime - lastFrameTime;
@@ -3506,13 +3594,6 @@ void _Host_RunFrame (float time)
 				VCR_EnterPausedState();
 			}
 #endif
-		}
-		else
-		{
-			tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "modelloader->UpdateDynamicModels" );
-			VPROF( "UpdateDynamicModels" );
-			CMDLCacheCriticalSection critsec( g_pMDLCache );
-			modelloader->UpdateDynamicModels();
 		}
 
 		//-------------------
@@ -3566,7 +3647,7 @@ void _Host_RunFrame (float time)
 		if ( !demoplayer->IsPlaybackPaused() )
 #endif
 		{
-			host_time = host_tickcount * host_state.interval_per_tick + cl.m_tickRemainder;
+			host_time = host_tickcount * host_state.interval_per_tick + GetBaseLocalClient().m_tickRemainder;
 		}
 
 		Host_PostFrameRate( host_frametime );
@@ -3601,7 +3682,7 @@ void Host_RunFrame( float time )
 	static	double  timestart = 0;
 
 #ifndef SWDS
-	if ( !scr_drawloading && sv.IsActive() && cl.IsActive() && !sv.m_bLoadgame)
+	if ( !scr_drawloading && sv.IsActive() && GetBaseLocalClient().IsActive() && !sv.m_bLoadgame)
 	{
 		switch ( host_thread_mode.GetInt() )
 		{
@@ -3863,11 +3944,11 @@ void Host_InitProcessor( void )
 //-----------------------------------------------------------------------------
 int Host_GetServerCount( void )
 {
-	if (cl.m_nSignonState >= SIGNONSTATE_NEW)
+	if (GetBaseLocalClient().m_nSignonState >= SIGNONSTATE_NEW)
 	{
 		// the server count cannot be relied on until the server info message
 		// the new state guarantees its validity
-		return cl.m_nServerCount;
+		return GetBaseLocalClient().m_nServerCount;
 	}
 	else if (sv.m_State >= ss_loading)
 	{
@@ -4229,16 +4310,17 @@ void Host_Init( bool bDedicated )
 
 		TRACEINIT( Decal_Init(), Decal_Shutdown() );
 
-		cl.m_nSignonState = SIGNONSTATE_NONE; // disable client
+		GetBaseLocalClient().m_nSignonState = SIGNONSTATE_NONE; // disable client
 	}
 
 #ifndef SWDS
-	Host_ReadConfiguration();
+	memset( g_bConfigCfgExecuted, 0, sizeof( g_bConfigCfgExecuted ) );
+	Host_ReadConfiguration( -1, false );
 	TRACEINIT( S_Init(), S_Shutdown() );
 #endif
 
 	// Execute valve.rc
-	Cbuf_AddText( "exec valve.rc\n" );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), "exec valve.rc\n" );
 
 #if defined( REPLAY_ENABLED )
 	// Execute replay.cfg if this is TF and they want to use the replay system
@@ -4254,7 +4336,7 @@ void Host_Init( bool bDedicated )
 	// use the default settings.
 	if ( g_pFileSystem->FileExists( "//mod/cfg/modsettings.cfg" ) )
 	{
-		Cbuf_AddText( "exec modsettings.cfg mod\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "exec modsettings.cfg mod\n" );
 	}
 
 	// Mark DLL as active
@@ -4322,19 +4404,6 @@ void Host_Init( bool bDedicated )
 			phonehome->Message( IPhoneHome::PHONE_MSG_ENGINESTART, NULL );
 		}
 	}
-
-#ifndef SWDS
-	// Rebuild audio caches
-	if ( !sv.IsDedicated() && S_IsInitted() )
-	{
-		if ( !MapReslistGenerator().IsEnabled() )
-		{
-			// only build caches if we aren't' generating reslists (you need reslists to make the caches)
-			extern void CheckCacheBuild();
-			CheckCacheBuild();
-		}
-	}
-#endif
 
 	Host_PostInit();
 	EndLoadingUpdates( );
@@ -4434,14 +4503,14 @@ bool Host_Changelevel( bool loadfromsavedgame, const char *mapname, const char *
 #endif
 
 #ifndef SWDS
-	SCR_BeginLoadingPlaque();
+	SCR_BeginLoadingPlaque( mapname );
 
 	// stop sounds (especially looping!)
 	S_StopAllSounds(true);
 #endif
 
 	// Prepare new level
-	sv.InactivateClients();
+	// (sv.InactivateClients() moved after SaveGameState/LevelShutdown to match Portal 2)
 
 	// The qualified name of the map, excluding path/extension
 	char szMapName[MAX_PATH] = { 0 };
@@ -4450,13 +4519,8 @@ bool Host_Changelevel( bool loadfromsavedgame, const char *mapname, const char *
 	Q_strncpy( szMapName, mapname, sizeof( szMapName ) );
 	Host_DefaultMapFileName( szMapName, szMapFile, sizeof( szMapFile ) );
 
-	// Ask serverDLL to prepare this load
-	if ( g_iServerGameDLLVersion >= 10 )
-	{
-		serverGameDLL->PrepareLevelResources( szMapName, sizeof( szMapName ), szMapFile, sizeof( szMapFile ) );
-	}
 
-	if ( !modelloader->Map_IsValid( szMapFile ) )
+	if ( !modelloader->Map_IsValid( szMapName ) )
 	{
 #ifndef SWDS
 		SCR_EndLoadingPlaque();
@@ -4466,7 +4530,6 @@ bool Host_Changelevel( bool loadfromsavedgame, const char *mapname, const char *
 		//
 		// In the likely case that the game DLL tries another map this is harmless, they'll wait on the game server in
 		// the connect process if its in another level change by time they get there.
-		sv.ReconnectClients();
 		return false;
 	}
 
@@ -4499,6 +4562,10 @@ bool Host_Changelevel( bool loadfromsavedgame, const char *mapname, const char *
 
 	Warning( "---- Host_Changelevel ----\n" );
 	CheckForFlushMemory( sv.GetMapName(), szMapName );
+	if ( g_pMaterialSystem )
+	{
+		g_pMaterialSystem->OnLevelShutdown();
+	}
 
 #if !defined( SWDS )
 	// Always save as an xsave if we're on the X360
@@ -4563,14 +4630,16 @@ bool Host_Changelevel( bool loadfromsavedgame, const char *mapname, const char *
 	audiosourcecache->LevelShutdown();
 #endif
 
+	sv.InactivateClients();
+
 #if !defined(SWDS)
 	saverestore->FinishAsyncSave();
 #endif
 
 	if ( sv.RestartOnLevelChange() )
 	{
-		Cbuf_Clear();
-		Cbuf_AddText( "quit\n" );
+		Cbuf_Clear( Cbuf_GetCurrentPlayer() );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "quit\n" );
 		return false;
 	}
 
@@ -4645,7 +4714,7 @@ bool Host_NewGame( char *mapName, bool loadGame, bool bBackgroundLevel, const ch
 	Q_strncpy( previousMapName, host_map.GetString(), sizeof( previousMapName ) );
 
 #ifndef SWDS
-	SCR_BeginLoadingPlaque();
+	SCR_BeginLoadingPlaque( mapName );
 #endif
 
 	// The qualified name of the map, excluding path/extension
@@ -4657,15 +4726,9 @@ bool Host_NewGame( char *mapName, bool loadGame, bool bBackgroundLevel, const ch
 
 	// Steam may not have been started yet, ensure it is available to the game DLL before we ask it to prepare level
 	// resources
-	SV_InitGameServerSteam();
 
-	// Ask serverDLL to prepare this load
-	if ( g_iServerGameDLLVersion >= 10 )
-	{
-		serverGameDLL->PrepareLevelResources( szMapName, sizeof( szMapName ), szMapFile, sizeof( szMapFile ) );
-	}
 
-	if ( !modelloader->Map_IsValid( szMapFile ) )
+	if ( !modelloader->Map_IsValid( szMapName ) )
 	{
 #ifndef SWDS
 		SCR_EndLoadingPlaque();
@@ -4677,6 +4740,10 @@ bool Host_NewGame( char *mapName, bool loadGame, bool bBackgroundLevel, const ch
 	host_map.SetValue( szMapName );
 
 	CheckForFlushMemory( previousMapName, szMapName );
+	if ( g_pMaterialSystem )
+	{
+		g_pMaterialSystem->OnLevelShutdown();
+	}
 
 	if (MapReslistGenerator().IsEnabled())
 	{
@@ -4749,7 +4816,7 @@ bool Host_NewGame( char *mapName, bool loadGame, bool bBackgroundLevel, const ch
 
 		char str[512];
 		Q_snprintf( str, sizeof( str ), "connect localhost:%d listenserver", sv.GetUDPPort() );
-		Cbuf_AddText( str );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), str );
 	}
 	else
 	{
@@ -4805,20 +4872,6 @@ void Host_FreeStateAndWorld( bool server )
 		host_state.SetWorldModel( NULL );
 		bNeedsPurge = server && true;
 	}
-
-	// Unload and reset dynamic models
-	if ( server )
-	{
-		extern IVModelInfo* modelinfo;
-		modelinfo->OnLevelChange();
-	}
-#ifndef SWDS
-	else
-	{
-		extern IVModelInfoClient* modelinfoclient;
-		modelinfoclient->OnLevelChange();
-	}
-#endif
 
 	modelloader->UnloadUnreferencedModels();
 
@@ -4879,7 +4932,7 @@ void Host_Shutdown(void)
 
 #ifndef SWDS
 	// Store active configuration settings
-	Host_WriteConfiguration(); 
+	Host_WriteConfiguration( -1, "config.cfg" );
 #endif
 
 	// Disconnect from server
@@ -5028,4 +5081,26 @@ bool Host_AllowQueuedMaterialSystem( bool bAllow )
 	return g_pMaterialSystem->AllowThreading( bAllow, g_nMaterialSystemThread );
 #endif
 	return false;
+}
+
+void Host_EnsureHostNameSet()
+{
+	if ( host_name.GetString()[0] == 0 )
+	{
+		const char *szHostName = "";
+#ifndef DEDICATED
+		if ( IsPC() && !sv.IsDedicated() && Steam3Client().SteamUser() )
+		{
+			if ( Steam3Client().SteamUser()->BLoggedOn() )
+			{
+				szHostName = Steam3Client().SteamFriends()->GetPersonaName();
+			}
+		}
+#endif
+		if ( !szHostName[0] )
+		{
+			szHostName = serverGameDLL->GetGameDescription();
+		}
+		host_name.SetValue( szHostName );
+	}
 }

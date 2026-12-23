@@ -79,9 +79,9 @@ static void RconAddressChanged_f( IConVar *pConVar, const char *pOldString, floa
 	netadr_t to;
 
 	const char *cmdargs = var.GetString(); 
-	if ( ( !cmdargs || !cmdargs[ 0 ] ) && cl.m_NetChannel )
+	if ( ( !cmdargs || !cmdargs[ 0 ] ) && GetBaseLocalClient().m_NetChannel )
 	{
-		to = cl.m_NetChannel->GetRemoteAddress();
+		to = GetBaseLocalClient().m_NetChannel->GetRemoteAddress();
 	}
 	else if ( !NET_StringToAdr( cmdargs, &to ) )
 	{
@@ -512,14 +512,14 @@ void CRConClient::Authenticate()
 	// Use the otherwise-empty second string for the userid.  The server will use this to
 	// exec "mp_disable_autokick <userid>" upon successful authentication.
 	bool addedUserID = false;
-	if ( cl.IsConnected() )
+	if ( GetBaseLocalClient().IsConnected() )
 	{
-		if ( cl.m_nPlayerSlot < cl.m_nMaxClients && cl.m_nPlayerSlot >= 0 )
+		if ( GetBaseLocalClient().m_nPlayerSlot < GetBaseLocalClient().m_nMaxClients && GetBaseLocalClient().m_nPlayerSlot >= 0 )
 		{
 			Assert( cl.m_pUserInfoTable );
-			if ( cl.m_pUserInfoTable )
+			if ( GetBaseLocalClient().m_pUserInfoTable )
 			{
-				player_info_t *pi = (player_info_t*) cl.m_pUserInfoTable->GetStringUserData( cl.m_nPlayerSlot, NULL );
+				player_info_t *pi = (player_info_t*) GetBaseLocalClient().m_pUserInfoTable->GetStringUserData( GetBaseLocalClient().m_nPlayerSlot, NULL );
 				if ( pi )
 				{
 					addedUserID = true;

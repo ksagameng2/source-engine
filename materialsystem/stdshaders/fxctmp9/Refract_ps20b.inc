@@ -1,25 +1,38 @@
+// ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
+// $MASKED && $BLUR
+// defined $PIXELFOGTYPE && defined $WRITEWATERFOGTODESTALPHA && ( $PIXELFOGTYPE != 1 ) && $WRITEWATERFOGTODESTALPHA
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPTINT && $LIGHTING_PREVIEW && $FASTPATHENVMAPTINT
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPCONTRAST && $LIGHTING_PREVIEW && $FASTPATHENVMAPCONTRAST
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
+// ($FLASHLIGHT || $FLASHLIGHTSHADOWS) && $LIGHTING_PREVIEW
+// defined $PIXELFOGTYPE && defined $WRITEWATERFOGTODESTALPHA && ( $PIXELFOGTYPE != 1 ) && $WRITEWATERFOGTODESTALPHA
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPTINT && $LIGHTING_PREVIEW && $FASTPATHENVMAPTINT
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPCONTRAST && $LIGHTING_PREVIEW && $FASTPATHENVMAPCONTRAST
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
+// ($FLASHLIGHT || $FLASHLIGHTSHADOWS) && $LIGHTING_PREVIEW
 #include "shaderlib/cshader.h"
 class refract_ps20b_Static_Index
 {
 private:
-	int m_nCONVERT_TO_SRGB;
+	int m_nMAGNIFY;
 #ifdef _DEBUG
-	bool m_bCONVERT_TO_SRGB;
+	bool m_bMAGNIFY;
 #endif
 public:
-	void SetCONVERT_TO_SRGB( int i )
+	void SetMAGNIFY( int i )
 	{
 		Assert( i >= 0 && i <= 1 );
-		m_nCONVERT_TO_SRGB = i;
+		m_nMAGNIFY = i;
 #ifdef _DEBUG
-		m_bCONVERT_TO_SRGB = true;
+		m_bMAGNIFY = true;
 #endif
 	}
-	void SetCONVERT_TO_SRGB( bool i )
+	void SetMAGNIFY( bool i )
 	{
-		m_nCONVERT_TO_SRGB = i ? 1 : 0;
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nMAGNIFY = i ? 1 : 0;
 #ifdef _DEBUG
-		m_bCONVERT_TO_SRGB = true;
+		m_bMAGNIFY = true;
 #endif
 	}
 private:
@@ -38,6 +51,7 @@ public:
 	}
 	void SetBLUR( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nBLUR = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bBLUR = true;
@@ -59,6 +73,7 @@ public:
 	}
 	void SetFADEOUTONSILHOUETTE( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nFADEOUTONSILHOUETTE = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bFADEOUTONSILHOUETTE = true;
@@ -80,6 +95,7 @@ public:
 	}
 	void SetCUBEMAP( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nCUBEMAP = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bCUBEMAP = true;
@@ -101,6 +117,7 @@ public:
 	}
 	void SetREFRACTTINTTEXTURE( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nREFRACTTINTTEXTURE = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bREFRACTTINTTEXTURE = true;
@@ -122,6 +139,7 @@ public:
 	}
 	void SetMASKED( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nMASKED = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bMASKED = true;
@@ -143,6 +161,7 @@ public:
 	}
 	void SetCOLORMODULATE( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nCOLORMODULATE = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bCOLORMODULATE = true;
@@ -164,30 +183,32 @@ public:
 	}
 	void SetSECONDARY_NORMAL( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nSECONDARY_NORMAL = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bSECONDARY_NORMAL = true;
 #endif
 	}
 private:
-	int m_nNORMAL_DECODE_MODE;
+	int m_nMIRRORABOUTVIEWPORTEDGES;
 #ifdef _DEBUG
-	bool m_bNORMAL_DECODE_MODE;
+	bool m_bMIRRORABOUTVIEWPORTEDGES;
 #endif
 public:
-	void SetNORMAL_DECODE_MODE( int i )
+	void SetMIRRORABOUTVIEWPORTEDGES( int i )
 	{
 		Assert( i >= 0 && i <= 0 );
-		m_nNORMAL_DECODE_MODE = i;
+		m_nMIRRORABOUTVIEWPORTEDGES = i;
 #ifdef _DEBUG
-		m_bNORMAL_DECODE_MODE = true;
+		m_bMIRRORABOUTVIEWPORTEDGES = true;
 #endif
 	}
-	void SetNORMAL_DECODE_MODE( bool i )
+	void SetMIRRORABOUTVIEWPORTEDGES( bool i )
 	{
-		m_nNORMAL_DECODE_MODE = i ? 1 : 0;
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 0 );
+		m_nMIRRORABOUTVIEWPORTEDGES = i ? 1 : 0;
 #ifdef _DEBUG
-		m_bNORMAL_DECODE_MODE = true;
+		m_bMIRRORABOUTVIEWPORTEDGES = true;
 #endif
 	}
 private:
@@ -206,18 +227,42 @@ public:
 	}
 	void SetSHADER_SRGB_READ( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nSHADER_SRGB_READ = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bSHADER_SRGB_READ = true;
 #endif
 	}
+private:
+	int m_nLOCALREFRACT;
+#ifdef _DEBUG
+	bool m_bLOCALREFRACT;
+#endif
 public:
-	refract_ps20b_Static_Index( )
+	void SetLOCALREFRACT( int i )
+	{
+		Assert( i >= 0 && i <= 1 );
+		m_nLOCALREFRACT = i;
+#ifdef _DEBUG
+		m_bLOCALREFRACT = true;
+#endif
+	}
+	void SetLOCALREFRACT( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nLOCALREFRACT = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bLOCALREFRACT = true;
+#endif
+	}
+public:
+	// CONSTRUCTOR
+	refract_ps20b_Static_Index( IShaderShadow *pShaderShadow, IMaterialVar **params )
 	{
 #ifdef _DEBUG
-		m_bCONVERT_TO_SRGB = true;
+		m_bMAGNIFY = false;
 #endif // _DEBUG
-		m_nCONVERT_TO_SRGB =  g_pHardwareConfig->NeedsShaderSRGBConversion();
+		m_nMAGNIFY = 0;
 #ifdef _DEBUG
 		m_bBLUR = false;
 #endif // _DEBUG
@@ -247,26 +292,30 @@ public:
 #endif // _DEBUG
 		m_nSECONDARY_NORMAL = 0;
 #ifdef _DEBUG
-		m_bNORMAL_DECODE_MODE = false;
+		m_bMIRRORABOUTVIEWPORTEDGES = false;
 #endif // _DEBUG
-		m_nNORMAL_DECODE_MODE = 0;
+		m_nMIRRORABOUTVIEWPORTEDGES = 0;
 #ifdef _DEBUG
 		m_bSHADER_SRGB_READ = false;
 #endif // _DEBUG
 		m_nSHADER_SRGB_READ = 0;
+#ifdef _DEBUG
+		m_bLOCALREFRACT = false;
+#endif // _DEBUG
+		m_nLOCALREFRACT = 0;
 	}
 	int GetIndex()
 	{
 		// Asserts to make sure that we aren't using any skipped combinations.
 		// Asserts to make sure that we are setting all of the combination vars.
 #ifdef _DEBUG
-		bool bAllStaticVarsDefined = m_bCONVERT_TO_SRGB && m_bBLUR && m_bFADEOUTONSILHOUETTE && m_bCUBEMAP && m_bREFRACTTINTTEXTURE && m_bMASKED && m_bCOLORMODULATE && m_bSECONDARY_NORMAL && m_bNORMAL_DECODE_MODE && m_bSHADER_SRGB_READ;
+		bool bAllStaticVarsDefined = m_bMAGNIFY && m_bBLUR && m_bFADEOUTONSILHOUETTE && m_bCUBEMAP && m_bREFRACTTINTTEXTURE && m_bMASKED && m_bCOLORMODULATE && m_bSECONDARY_NORMAL && m_bMIRRORABOUTVIEWPORTEDGES && m_bSHADER_SRGB_READ && m_bLOCALREFRACT;
 		Assert( bAllStaticVarsDefined );
 #endif // _DEBUG
-		return ( 4 * m_nCONVERT_TO_SRGB ) + ( 8 * m_nBLUR ) + ( 16 * m_nFADEOUTONSILHOUETTE ) + ( 32 * m_nCUBEMAP ) + ( 64 * m_nREFRACTTINTTEXTURE ) + ( 128 * m_nMASKED ) + ( 256 * m_nCOLORMODULATE ) + ( 512 * m_nSECONDARY_NORMAL ) + ( 1024 * m_nNORMAL_DECODE_MODE ) + ( 1024 * m_nSHADER_SRGB_READ ) + 0;
+		return ( 8 * m_nMAGNIFY ) + ( 16 * m_nBLUR ) + ( 32 * m_nFADEOUTONSILHOUETTE ) + ( 64 * m_nCUBEMAP ) + ( 128 * m_nREFRACTTINTTEXTURE ) + ( 256 * m_nMASKED ) + ( 512 * m_nCOLORMODULATE ) + ( 1024 * m_nSECONDARY_NORMAL ) + ( 2048 * m_nMIRRORABOUTVIEWPORTEDGES ) + ( 2048 * m_nSHADER_SRGB_READ ) + ( 4096 * m_nLOCALREFRACT ) + 0;
 	}
 };
-#define shaderStaticTest_refract_ps20b psh_forgot_to_set_static_BLUR + psh_forgot_to_set_static_FADEOUTONSILHOUETTE + psh_forgot_to_set_static_CUBEMAP + psh_forgot_to_set_static_REFRACTTINTTEXTURE + psh_forgot_to_set_static_MASKED + psh_forgot_to_set_static_COLORMODULATE + psh_forgot_to_set_static_SECONDARY_NORMAL + psh_forgot_to_set_static_NORMAL_DECODE_MODE + psh_forgot_to_set_static_SHADER_SRGB_READ + 0
+#define shaderStaticTest_refract_ps20b psh_forgot_to_set_static_MAGNIFY + psh_forgot_to_set_static_BLUR + psh_forgot_to_set_static_FADEOUTONSILHOUETTE + psh_forgot_to_set_static_CUBEMAP + psh_forgot_to_set_static_REFRACTTINTTEXTURE + psh_forgot_to_set_static_MASKED + psh_forgot_to_set_static_COLORMODULATE + psh_forgot_to_set_static_SECONDARY_NORMAL + psh_forgot_to_set_static_MIRRORABOUTVIEWPORTEDGES + psh_forgot_to_set_static_SHADER_SRGB_READ + psh_forgot_to_set_static_LOCALREFRACT + 0
 class refract_ps20b_Dynamic_Index
 {
 private:
@@ -285,6 +334,7 @@ public:
 	}
 	void SetPIXELFOGTYPE( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nPIXELFOGTYPE = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bPIXELFOGTYPE = true;
@@ -306,32 +356,97 @@ public:
 	}
 	void SetWRITE_DEPTH_TO_DESTALPHA( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nWRITE_DEPTH_TO_DESTALPHA = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bWRITE_DEPTH_TO_DESTALPHA = true;
 #endif
 	}
+private:
+	int m_nD_NVIDIA_STEREO;
+#ifdef _DEBUG
+	bool m_bD_NVIDIA_STEREO;
+#endif
 public:
-	refract_ps20b_Dynamic_Index()
+	void SetD_NVIDIA_STEREO( int i )
+	{
+		Assert( i >= 0 && i <= 1 );
+		m_nD_NVIDIA_STEREO = i;
+#ifdef _DEBUG
+		m_bD_NVIDIA_STEREO = true;
+#endif
+	}
+	void SetD_NVIDIA_STEREO( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nD_NVIDIA_STEREO = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bD_NVIDIA_STEREO = true;
+#endif
+	}
+public:
+	// CONSTRUCTOR
+	refract_ps20b_Dynamic_Index( IShaderDynamicAPI *pShaderAPI )
 	{
 #ifdef _DEBUG
-		m_bPIXELFOGTYPE = false;
+		m_bPIXELFOGTYPE = true;
 #endif // _DEBUG
-		m_nPIXELFOGTYPE = 0;
+		m_nPIXELFOGTYPE = ( pShaderAPI->GetSceneFogMode() == MATERIAL_FOG_LINEAR_BELOW_FOG_Z ) ;
 #ifdef _DEBUG
 		m_bWRITE_DEPTH_TO_DESTALPHA = false;
 #endif // _DEBUG
 		m_nWRITE_DEPTH_TO_DESTALPHA = 0;
+#ifdef _DEBUG
+		m_bD_NVIDIA_STEREO = false;
+#endif // _DEBUG
+		m_nD_NVIDIA_STEREO = 0;
 	}
 	int GetIndex()
 	{
 		// Asserts to make sure that we aren't using any skipped combinations.
 		// Asserts to make sure that we are setting all of the combination vars.
 #ifdef _DEBUG
-		bool bAllDynamicVarsDefined = m_bPIXELFOGTYPE && m_bWRITE_DEPTH_TO_DESTALPHA;
+		bool bAllDynamicVarsDefined = m_bPIXELFOGTYPE && m_bWRITE_DEPTH_TO_DESTALPHA && m_bD_NVIDIA_STEREO;
 		Assert( bAllDynamicVarsDefined );
 #endif // _DEBUG
-		return ( 1 * m_nPIXELFOGTYPE ) + ( 2 * m_nWRITE_DEPTH_TO_DESTALPHA ) + 0;
+		return ( 1 * m_nPIXELFOGTYPE ) + ( 2 * m_nWRITE_DEPTH_TO_DESTALPHA ) + ( 4 * m_nD_NVIDIA_STEREO ) + 0;
 	}
 };
-#define shaderDynamicTest_refract_ps20b psh_forgot_to_set_dynamic_PIXELFOGTYPE + psh_forgot_to_set_dynamic_WRITE_DEPTH_TO_DESTALPHA + 0
+#define shaderDynamicTest_refract_ps20b psh_forgot_to_set_dynamic_WRITE_DEPTH_TO_DESTALPHA + psh_forgot_to_set_dynamic_D_NVIDIA_STEREO + 0
+
+static const ShaderComboInformation_t s_DynamicComboArray_Refract_ps20b[3] = 
+{
+	{ "PIXELFOGTYPE", 0, 1 },
+	{ "WRITE_DEPTH_TO_DESTALPHA", 0, 1 },
+	{ "D_NVIDIA_STEREO", 0, 1 },
+};
+
+static const ShaderComboInformation_t s_StaticComboArray_Refract_ps20b[11] = 
+{
+	{ "MAGNIFY", 0, 1 },
+	{ "BLUR", 0, 1 },
+	{ "FADEOUTONSILHOUETTE", 0, 1 },
+	{ "CUBEMAP", 0, 1 },
+	{ "REFRACTTINTTEXTURE", 0, 1 },
+	{ "MASKED", 0, 1 },
+	{ "COLORMODULATE", 0, 1 },
+	{ "SECONDARY_NORMAL", 0, 1 },
+	{ "MIRRORABOUTVIEWPORTEDGES", 0, 0 },
+	{ "SHADER_SRGB_READ", 0, 1 },
+	{ "LOCALREFRACT", 0, 1 },
+};
+static const ShaderComboSemantics_t Refract_ps20b_combos =
+{
+	"Refract_ps20b", s_DynamicComboArray_Refract_ps20b, 3, s_StaticComboArray_Refract_ps20b, 11 
+};
+
+class ConstructMe_Refract_ps20b
+{
+public:
+	ConstructMe_Refract_ps20b()
+	{
+		GetShaderDLL()->AddShaderComboInformation( &Refract_ps20b_combos );
+	}
+};
+
+static ConstructMe_Refract_ps20b s_ConstructMe_Refract_ps20b;

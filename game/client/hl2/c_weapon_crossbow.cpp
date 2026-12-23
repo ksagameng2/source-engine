@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -6,14 +6,14 @@
 
 #include "cbase.h"
 #include "model_types.h"
-#include "clienteffectprecachesystem.h"
+#include "precache_register.h"
 #include "fx.h"
 #include "c_te_effect_dispatch.h"
 #include "beamdraw.h"
 
-CLIENTEFFECT_REGISTER_BEGIN( PrecacheEffectCrossbow )
-CLIENTEFFECT_MATERIAL( "effects/muzzleflash1" )
-CLIENTEFFECT_REGISTER_END()
+PRECACHE_REGISTER_BEGIN( GLOBAL, PrecacheEffectCrossbow )
+PRECACHE( MATERIAL, "effects/muzzleflash1" )
+PRECACHE_REGISTER_END()
 
 //
 // Crossbow bolt
@@ -27,16 +27,18 @@ public:
 	
 	C_CrossbowBolt( void );
 
-	virtual RenderGroup_t GetRenderGroup( void )
+	// Can't participate in fast path because it renders effects in DrawModel()
+	virtual IClientModelRenderable*	GetClientModelRenderable() { return NULL; }
+
+	virtual RenderableTranslucencyType_t ComputeTranslucencyType()
 	{
-		// We want to draw translucent bits as well as our main model
-		return RENDER_GROUP_TWOPASS;
+		return RENDERABLE_IS_TWO_PASS;
 	}
 
 	virtual void	ClientThink( void );
 
 	virtual void	OnDataChanged( DataUpdateType_t updateType );
-	virtual int		DrawModel( int flags );
+	virtual int		DrawModel( int flags, const RenderableInstance_t &instance );
 
 private:
 
@@ -77,7 +79,7 @@ void C_CrossbowBolt::OnDataChanged( DataUpdateType_t updateType )
 // Input  : flags - 
 // Output : int
 //-----------------------------------------------------------------------------
-int C_CrossbowBolt::DrawModel( int flags )
+int C_CrossbowBolt::DrawModel( int flags, const RenderableInstance_t &instance )
 {
 	// See if we're drawing the motion blur
 	if ( flags & STUDIO_TRANSPARENCY )
@@ -125,7 +127,7 @@ int C_CrossbowBolt::DrawModel( int flags )
 	}
 
 	// Draw the normal portion
-	return BaseClass::DrawModel( flags );
+	return BaseClass::DrawModel( flags, instance );
 }
 
 //-----------------------------------------------------------------------------
@@ -156,4 +158,4 @@ void CrosshairLoadCallback( const CEffectData &data )
 	}
 }
 
-DECLARE_CLIENT_EFFECT( "CrossbowLoad", CrosshairLoadCallback );
+DECLARE_CLIENT_EFFECT( CrossbowLoad, CrosshairLoadCallback );

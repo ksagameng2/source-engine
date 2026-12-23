@@ -34,6 +34,9 @@ struct TraceVisits_t
 typedef uint32 TraceCounter_t;
 typedef CUtlVector<TraceCounter_t> CTraceCounterVec;
 
+struct TraceInfo_t;
+void CM_TestBoxInBrush( TraceInfo_t *pTraceInfo, const cbrush_t *brush );
+
 struct TraceInfo_t
 {
 	TraceInfo_t()
@@ -95,7 +98,8 @@ struct cbrushside_t
 {
 	cplane_t	*plane;
 	unsigned short surfaceIndex;
-	unsigned short bBevel;							// is the side a bevel plane?
+	byte bBevel;							// is the side a bevel plane?
+	byte bThin;							// is the side thin?
 };
 
 #define NUMSIDES_BOXBRUSH	0xFFFF
@@ -123,7 +127,8 @@ struct cboxbrush_t
 	VectorAligned	maxs;
 
 	unsigned short	surfaceIndex[6];
-	unsigned short	pad2[2];
+	unsigned short	thinMask;
+	unsigned short	pad2;
 };
 
 struct cleaf_t

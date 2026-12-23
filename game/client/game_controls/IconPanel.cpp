@@ -6,6 +6,7 @@
 
 #include "cbase.h"
 #include "IconPanel.h"
+#include "hud.h"
 #include "KeyValues.h"
 
 DECLARE_BUILD_FACTORY( CIconPanel );
@@ -21,7 +22,7 @@ void CIconPanel::ApplySettings( KeyValues *inResourceData )
 {
 	Q_strncpy( m_szIcon, inResourceData->GetString( "icon", "" ), sizeof( m_szIcon ) );
 
-	m_icon = gHUD.GetIcon( m_szIcon );
+	m_icon = HudIcons().GetIcon( m_szIcon );
 
 	m_bScaleImage = inResourceData->GetInt("scaleImage", 0);
 
@@ -32,7 +33,7 @@ void CIconPanel::SetIcon( const char *szIcon )
 {
 	Q_strncpy( m_szIcon, szIcon, sizeof(m_szIcon) );
 
-	m_icon = gHUD.GetIcon( m_szIcon );
+	m_icon = HudIcons().GetIcon( m_szIcon );
 }
 
 void CIconPanel::Paint()
@@ -61,7 +62,7 @@ void CIconPanel::ApplySchemeSettings( vgui::IScheme *pScheme )
     
 	if ( m_szIcon[0] != '\0' )
 	{
-		m_icon = gHUD.GetIcon( m_szIcon );
+		m_icon = HudIcons().GetIcon( m_szIcon );
 	}
 
 	SetFgColor( pScheme->GetColor( "FgColor", Color( 255, 255, 255, 255 ) ) );

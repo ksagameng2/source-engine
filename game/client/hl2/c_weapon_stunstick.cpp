@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -9,15 +9,15 @@
 #include "beam_shared.h"
 #include "c_weapon__stubs.h"
 #include "materialsystem/imaterial.h"
-#include "clienteffectprecachesystem.h"
+#include "precache_register.h"
 #include "beamdraw.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-CLIENTEFFECT_REGISTER_BEGIN( PrecacheEffectStunstick )
-CLIENTEFFECT_MATERIAL( "effects/stunstick" )
-CLIENTEFFECT_REGISTER_END()
+PRECACHE_REGISTER_BEGIN( GLOBAL, PrecacheEffectStunstick )
+PRECACHE( MATERIAL, "effects/stunstick" )
+PRECACHE_REGISTER_END()
 
 class C_WeaponStunStick : public C_BaseHLBludgeonWeapon
 {
@@ -26,7 +26,7 @@ public:
 	DECLARE_CLIENTCLASS();
 	DECLARE_PREDICTABLE();
 
-	int DrawModel( int flags )
+	int DrawModel( int flags, const RenderableInstance_t &instance )
 	{
 		//FIXME: This sucks, but I can't easily create temp ents...
 
@@ -56,7 +56,7 @@ public:
 			DrawHalo( pMaterial, vEnd, random->RandomFloat( 2.0f, 3.0f ), color );
 		}
 
-		return BaseClass::DrawModel( flags );
+		return BaseClass::DrawModel( flags, instance );
 	}
 
 	// Do part of our effect
@@ -143,9 +143,9 @@ public:
 	// Purpose: 
 	// Output : RenderGroup_t
 	//-----------------------------------------------------------------------------
-	RenderGroup_t GetRenderGroup( void )
+	virtual RenderableTranslucencyType_t ComputeTranslucencyType()
 	{
-		return RENDER_GROUP_TRANSLUCENT_ENTITY;
+		return RENDERABLE_IS_TRANSLUCENT;
 	}
 
 private:
@@ -179,9 +179,9 @@ void RecvProxy_StunActive( const CRecvProxyData *pData, void *pStruct, void *pOu
 	*(bool *)pOut = state;
 }
 
-STUB_WEAPON_CLASS_IMPLEMENT( weapon_stunstick, C_WeaponStunStick );
-
 IMPLEMENT_CLIENTCLASS_DT( C_WeaponStunStick, DT_WeaponStunStick, CWeaponStunStick )
 	RecvPropInt( RECVINFO(m_bActive), 0, RecvProxy_StunActive ),
 END_RECV_TABLE()
+
+STUB_WEAPON_CLASS_IMPLEMENT( weapon_stunstick, C_WeaponStunStick );
 

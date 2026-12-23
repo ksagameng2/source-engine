@@ -1,14 +1,18 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//====== Copyright © 1996-2005, Valve Corporation, All rights reserved. =======
 //
 // Purpose: 
 //
 //=============================================================================
 
 #include "cbase.h"
-#include "ModelSoundsCache.h"
+#include "modelsoundscache.h"
 #include "studio.h"
 #include "eventlist.h"
 #include "scriptevent.h"
+
+// NOTE: This has to be the last file included!
+#include "tier0/memdbgon.h"
+
 
 extern ISoundEmitterSystemBase *soundemitterbase;
 
@@ -32,6 +36,10 @@ void VerifySequenceIndex( CStudioHdr *pstudiohdr );
 
 
 extern ISoundEmitterSystemBase *soundemitterbase;
+
+CModelSoundsCache::CModelSoundsCache()
+{
+}
 
 CModelSoundsCache::CModelSoundsCache( const CModelSoundsCache& src )
 {
@@ -67,12 +75,11 @@ void CModelSoundsCache::Restore( CUtlBuffer& buf  )
 		buf.GetString( soundname, sizeof( soundname ) );
 
 		int idx = soundemitterbase->GetSoundIndex( soundname );
-		if ( idx != -1 )
+		if ( soundemitterbase->IsValidIndex( idx ) )
 		{
-			Assert( idx <= 65535 );
 			if ( sounds.Find( idx ) == sounds.InvalidIndex() )
 			{
-				sounds.AddToTail( (unsigned short)idx );
+				sounds.Insert( idx );
 			}
 		}
 	}
@@ -105,16 +112,16 @@ void CModelSoundsCache::PrecacheSoundList()
 // Input  : sounds - 
 //			*soundname - 
 //-----------------------------------------------------------------------------
-void CModelSoundsCache::FindOrAddScriptSound( CUtlVector< unsigned short >& sounds, char const *soundname )
+void CModelSoundsCache::FindOrAddScriptSound( CUtlSortVector< int, CModelSoundsCacheListLess >& sounds, char const *soundname )
 {
 	int soundindex = soundemitterbase->GetSoundIndex( soundname );
-	if ( soundindex != -1 )
+	if ( soundemitterbase->IsValidIndex( soundindex ) )
 	{
 		// Only add it once per model...
 		if ( sounds.Find( soundindex ) == sounds.InvalidIndex() )
 		{
 			MEM_ALLOC_CREDIT();
-			sounds.AddToTail( soundindex );
+			sounds.Insert( soundindex );
 		}
 	}
 }
@@ -124,7 +131,7 @@ void CModelSoundsCache::FindOrAddScriptSound( CUtlVector< unsigned short >& soun
 // Input  : *hdr - 
 //			sounds - 
 //-----------------------------------------------------------------------------
-void CModelSoundsCache::BuildAnimationEventSoundList( CStudioHdr *hdr, CUtlVector< unsigned short >& sounds )
+void CModelSoundsCache::BuildAnimationEventSoundList( CStudioHdr *hdr, CUtlSortVector< int, CModelSoundsCacheListLess >& sounds )
 {
 	Assert( hdr );
 	
@@ -139,15 +146,17 @@ void CModelSoundsCache::BuildAnimationEventSoundList( CStudioHdr *hdr, CUtlVecto
 		// Now read out all the sound events with their timing
 		for ( int iEvent=0; iEvent < (int)pSeq->numevents; iEvent++ )
 		{
-			mstudioevent_t *pEvent = pSeq->pEvent( iEvent );
+			mstudioevent_t *pEvent = (mstudioevent_for_client_server_t*)pSeq->pEvent( iEvent );
 			
-			switch ( pEvent->event )
+			int nEvent = pEvent->Event();
+			
+			switch ( nEvent )
 			{
 			default:
 				{
 					if ( pEvent->type & AE_TYPE_NEWEVENTSYSTEM )
 					{
-						if ( pEvent->event == AE_SV_PLAYSOUND )
+						if ( nEvent == AE_SV_PLAYSOUND )
 						{
 							FindOrAddScriptSound( sounds, pEvent->pszOptions() );
 						}

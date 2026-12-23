@@ -24,9 +24,15 @@ struct AudioState_t;
 class CCommonHostState
 {
 public:
+	CCommonHostState() : worldmodel( NULL ), worldbrush( NULL ), interval_per_tick( 0.0f ), max_splitscreen_players( 1 ), max_splitscreen_players_clientdll( 1 ) {}
+	
 	model_t		*worldmodel;	// cl_entitites[0].model
 	struct worldbrushdata_t *worldbrush;
 	float		interval_per_tick;		// Tick interval for game
+	// 1, unless a game supports split screen, then probably 2 or 4 (4 is the max allowable)
+	int						max_splitscreen_players; 
+	// This is the # the client .dll thinks is the max, it might be > max_splitscreen_players in -tools mode, etc.
+	int						max_splitscreen_players_clientdll;
 	void SetWorldModel( model_t *pModel );
 };
 
@@ -83,7 +89,8 @@ void Host_Error (PRINTF_FORMAT_STRING const char *error, ...) FMTFUNCTION( 1, 2 
 void Host_EndGame (bool bShowMainMenu, PRINTF_FORMAT_STRING const char *message, ...) FMTFUNCTION( 2, 3 );
 
 // user message
-#define MAX_USER_MSG_DATA 255
+#define MAX_USER_MSG_BITS 12
+#define MAX_USER_MSG_DATA ( ( 1 << ( MAX_USER_MSG_BITS - 3 ) ) - 1 )
 
 // build info
 // day counter from Sep 30 2003

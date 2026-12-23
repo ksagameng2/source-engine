@@ -52,6 +52,7 @@ void CAttributeColorPickerPanel::OnCommand( char const *cmd )
 void CAttributeColorPickerPanel::UpdateButtonColor()
 {
 	Color clr = GetAttributeValue<Color>();
+	clr.SetColor( clr.r(), clr.g(), clr.b(), 255 );
 	m_pOpen->SetDefaultColor( clr, clr );
 	m_pOpen->SetArmedColor( clr, clr );
 	m_pOpen->SetDepressedColor( clr, clr );
@@ -155,16 +156,8 @@ void CAttributeColorPickerPanel::PerformLayout()
 {
 	BaseClass::PerformLayout();
 
-	int x, y, w, h;
-	m_pType->GetBounds( x, y, w, h );
+	int pickerX, pickerY, pickerW, pickerH;
+	GetPickerBounds( &pickerX, &pickerY, &pickerW, &pickerH );
 
-	int inset = 25;
-	m_pType->SetWide( w - inset );
-
-	x += w;
-	x -= inset;
-
-	h -= 2;
-
-	m_pOpen->SetBounds( x, y, inset, h );
+	m_pOpen->SetBounds( pickerX, pickerY, pickerW, pickerH  );
 }

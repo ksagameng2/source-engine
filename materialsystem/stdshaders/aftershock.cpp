@@ -1,6 +1,6 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2006, Valve Corporation, All rights reserved. ============//
 
-#include "BaseVSShader.h"
+#include "basevsshader.h"
 #include "aftershock_helper.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -52,11 +52,6 @@ BEGIN_VS_SHADER( Aftershock_dx9, "Aftershock" )
 
 	SHADER_FALLBACK
 	{
-		if ( g_pHardwareConfig->GetDXSupportLevel() < 90 )
-		{
-			return "Aftershock_dx8";
-		}
-
 		return 0;
 	}
 

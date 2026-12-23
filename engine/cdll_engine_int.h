@@ -21,15 +21,20 @@ class IClientReplay;
 
 bool ClientDLL_Load( void );
 void ClientDLL_Unload ( void );
+void ClientDLL_Connect( void );
+void ClientDLL_Disconnect( void );
 void ClientDLL_Init( void );
 void ClientDLL_Shutdown( void );
 void ClientDLL_HudVidInit( void );
 void ClientDLL_ProcessInput( void );
 void ClientDLL_Update( void );
-void ClientDLL_VoiceStatus( int entindex, bool bTalking );
+void ClientDLL_VoiceStatus( int entindex, int iSsSlot, bool bTalking );
+int  ClientDLL_GetSpectatorTarget( ClientDLLObserverMode_t *pObserverMode );
 void ClientDLL_FrameStageNotify( ClientFrameStage_t frameStage );
 ClientClass *ClientDLL_GetAllClasses( void );
 CreateInterfaceFn ClientDLL_GetFactory( void );
+void ClientDLL_OnSplitScreenStateChanged();
+vgui::VPANEL ClientDLL_GetFullscreenClientDLLVPanel( void );
 
 //-----------------------------------------------------------------------------
 // slow routine to draw a physics model
@@ -42,7 +47,6 @@ extern IBaseClientDLL *g_ClientDLL;
 
 extern IVModelRender* modelrender;
 extern IClientLeafSystemEngine* clientleafsystem;
-extern bool g_bClientLeafSystemV1;
 extern ClientClass *g_pClientClasses;
 extern bool scr_drawloading;
 extern IClientReplay *g_pClientReplay;

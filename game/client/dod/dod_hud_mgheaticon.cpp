@@ -39,7 +39,7 @@ DECLARE_HUDELEMENT( CHudMGHeatIcon );
 CHudMGHeatIcon::CHudMGHeatIcon( const char *pName ) :
 	vgui::Panel( NULL, "HudMGHeatIcon" ), CHudElement( pName )
 {
-	SetParent( g_pClientMode->GetViewport() );
+	SetParent( GetClientMode()->GetViewport() );
 
 	m_clrIcon = Color(255,255,255,255);
 	

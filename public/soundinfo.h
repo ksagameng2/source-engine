@@ -16,6 +16,7 @@
 #include "soundflags.h"
 #include "coordsize.h"
 #include "mathlib/vector.h"
+#include "tier1/utlvector.h"
 
 
 #define WRITE_DELTA_UINT( name, length )	\
@@ -86,6 +87,8 @@ struct SoundInfo_t
 	int				nFlags;
 	int 			nSoundNum;
 	float			fDelay;
+	float			fTickTime;
+	int				nRandomSeed;
 	bool			bIsSentence;
 	bool			bIsAmbient;
 	int				nSpeakerEntity;
@@ -98,7 +101,7 @@ struct SoundInfo_t
 	}
 
 	void Set(int newEntity, int newChannel, const char *pszNewName, const Vector &newOrigin, const Vector& newDirection, 
-			float newVolume, soundlevel_t newSoundLevel, bool newLooping, int newPitch, const Vector &vecListenerOrigin, int speakerentity )
+			float newVolume, soundlevel_t newSoundLevel, bool newLooping, int newPitch, const Vector &vecListenerOrigin, int speakerentity, int nSeed = 0 )
 	{
 		nEntityIndex = newEntity;
 		nChannel = newChannel;
@@ -111,11 +114,14 @@ struct SoundInfo_t
 		nPitch = newPitch;
 		vListenerOrigin = vecListenerOrigin;
 		nSpeakerEntity = speakerentity;
+		nRandomSeed = nSeed;
 	}
 
 	void SetDefault()
 	{
 		fDelay = DEFAULT_SOUND_PACKET_DELAY;
+		fTickTime = 0;
+		nRandomSeed = 0;
 		fVolume = DEFAULT_SOUND_PACKET_VOLUME;
 		Soundlevel = SNDLVL_NORM;
 		nPitch = DEFAULT_SOUND_PACKET_PITCH;
@@ -147,6 +153,8 @@ struct SoundInfo_t
 		nSpecialDSP = 0;
 		pszName = NULL;
 		fDelay = 0.0f;
+		fTickTime = 0;
+		nRandomSeed = 0;
 		nSequenceNumber = 0;
 
 		vOrigin.Init();
@@ -176,9 +184,17 @@ struct SoundInfo_t
 			}
 		}
 
-		WRITE_DELTA_UINT( nSoundNum, MAX_SOUND_INDEX_BITS );
-
 		WRITE_DELTA_UINT( nFlags, SND_FLAG_BITS_ENCODE );
+
+		// Scriptable sounds are written as a hash, uses full 32 bits
+		if ( nFlags & SND_IS_SCRIPTHANDLE )
+		{
+			WRITE_DELTA_UINT( nSoundNum, 32 );
+		}
+		else
+		{
+			WRITE_DELTA_UINT( nSoundNum, MAX_SOUND_INDEX_BITS );
+		}
 
 		WRITE_DELTA_UINT( nChannel, 3 );
 
@@ -277,15 +293,6 @@ struct SoundInfo_t
 			}
 		}
 
-		if ( nProtoVersion > 22 )
-		{	
-			READ_DELTA_UINT( nSoundNum, MAX_SOUND_INDEX_BITS );
-		}
-		else
-		{
-			READ_DELTA_UINT( nSoundNum, 13 );
-		}
-
 		if ( nProtoVersion > 18 )
 		{
 			READ_DELTA_UINT( nFlags, SND_FLAG_BITS_ENCODE );
@@ -294,6 +301,20 @@ struct SoundInfo_t
 		{
 			// There was 9 flag bits for version 18 and below (prior to Halloween 2011)
 			READ_DELTA_UINT( nFlags, 9 );
+		}
+
+		// Scriptable sounds are written as a hash, uses full 32 bits
+		if ( nFlags & SND_IS_SCRIPTHANDLE )
+		{
+			READ_DELTA_UINT( nSoundNum, 32 );
+		}
+		else if ( nProtoVersion > 22 )
+		{	
+			READ_DELTA_UINT( nSoundNum, MAX_SOUND_INDEX_BITS );
+		}
+		else
+		{
+			READ_DELTA_UINT( nSoundNum, 13 );
 		}
 
 		READ_DELTA_UINT( nChannel, 3 );
@@ -389,6 +410,10 @@ struct SpatializationInfo_t
 	Vector				*pOrigin;
 	QAngle				*pAngles;
 	float				*pflRadius;
+
+	CUtlVector< Vector > *m_pUtlVecMultiOrigins;
+	CUtlVector< QAngle > *m_pUtlVecMultiAngles;
+
 };
 #pragma pack()
 

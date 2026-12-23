@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -6,7 +6,7 @@
 //=============================================================================//
 #include "cbase.h"
 #include "game.h"
-#include "CRagdollMagnet.h"
+#include "cragdollmagnet.h"
 #include "cplane.h"
 
 ConVar ai_debug_ragdoll_magnets( "ai_debug_ragdoll_magnets", "0");

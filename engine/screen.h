@@ -10,6 +10,7 @@
 //
 // $NoKeywords: $
 //=============================================================================//
+#include <cstddef>
 #if !defined( SCREEN_H )
 #define SCREEN_H
 #ifdef _WIN32
@@ -22,7 +23,7 @@ void SCR_Shutdown( void );
 void SCR_UpdateScreen( void );
 void SCR_CenterPrint( char *str );
 void SCR_CenterStringOff( void );
-void SCR_BeginLoadingPlaque( void );
+void SCR_BeginLoadingPlaque( const char *fileName = NULL );
 void SCR_EndLoadingPlaque( void );
 void SCR_FatalDiskError( void );
 

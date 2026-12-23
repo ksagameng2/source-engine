@@ -59,7 +59,7 @@ public:
 
 	virtual void OnCommand( const char *command )
 	{
-		Cbuf_AddText( va( "%s\n", (char *)command ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "%s\n", (char *)command ) );
 	}
 
 	virtual void OnTick( void )
@@ -83,7 +83,7 @@ public:
 	{
 		if ( m_pVar )
 		{
-			Cbuf_AddText( va( "%s %d\n", m_pVar->GetName(), !m_pVar->GetInt() ) );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "%s %d\n", m_pVar->GetName(), !m_pVar->GetInt() ) );
 		}
 	}
 
@@ -379,7 +379,7 @@ void CDebugSystemPanel::OnCommand( const char *command )
 	}
 	else if ( !Q_strcasecmp( command, "quit" ) )
 	{
-		Cbuf_AddText( "quit\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "quit\n" );
 	}
 
 	BaseClass::OnCommand( command );

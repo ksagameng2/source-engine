@@ -38,8 +38,8 @@ bool CL_IsPortalDemo()
 
 bool HandleRedirectAndDebugLog( const char *msg );
 
-//void BeginLoadingUpdates( MaterialNonInteractiveMode_t mode ) {}
-//void EndLoadingUpdates() {}
+void BeginLoadingUpdates( MaterialNonInteractiveMode_t mode ) {}
+void EndLoadingUpdates() {}
 void RefreshScreenIfNecessary() {}
 
 

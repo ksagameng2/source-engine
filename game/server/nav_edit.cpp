@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright � 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -14,7 +14,7 @@
 #include "nav_pathfind.h"
 #include "nav_node.h"
 #include "nav_colors.h"
-#include "Color.h"
+#include "color.h"
 #include "tier0/vprof.h"
 #include "collisionutils.h"
 #include "world.h"
@@ -55,6 +55,44 @@ Color s_dragSelectionSetDeleteColor( 255, 100, 100, 96 );
 #if DEBUG_NAV_NODES
 extern ConVar nav_show_nodes;
 #endif // DEBUG_NAV_NODES
+
+
+//--------------------------------------------------------------------------------------------------------------
+
+#ifdef CSTRIKE_DLL
+PRECACHE_REGISTER_BEGIN( GLOBAL, EditNav_Precache )
+	PRECACHE( GAMESOUND, "Bot.EditSwitchOn" )
+	PRECACHE( GAMESOUND, "EDIT_TOGGLE_PLACE_MODE" )
+	PRECACHE( GAMESOUND, "Bot.EditSwitchOff" )
+	PRECACHE( GAMESOUND, "EDIT_PLACE_PICK" )
+	PRECACHE( GAMESOUND, "EDIT_DELETE" )
+	PRECACHE( GAMESOUND, "EDIT.ToggleAttribute" )
+	PRECACHE( GAMESOUND, "EDIT_SPLIT.MarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_SPLIT.NoMarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_MERGE.Enable" )
+	PRECACHE( GAMESOUND, "EDIT_MERGE.Disable" )
+	PRECACHE( GAMESOUND, "EDIT_MARK.Enable" )
+	PRECACHE( GAMESOUND, "EDIT_MARK.Disable" )
+	PRECACHE( GAMESOUND, "EDIT_MARK_UNNAMED.Enable" )
+	PRECACHE( GAMESOUND, "EDIT_MARK_UNNAMED.NoMarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_MARK_UNNAMED.MarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_CONNECT.AllDirections" )
+	PRECACHE( GAMESOUND, "EDIT_CONNECT.Added" )
+	PRECACHE( GAMESOUND, "EDIT_DISCONNECT.MarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_DISCONNECT.NoMarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_SPLICE.MarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_SPLICE.NoMarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_SELECT_CORNER.MarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_SELECT_CORNER.NoMarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_MOVE_CORNER.MarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_MOVE_CORNER.NoMarkedArea" )
+	PRECACHE( GAMESOUND, "EDIT_BEGIN_AREA.Creating" )
+	PRECACHE( GAMESOUND, "EDIT_BEGIN_AREA.NotCreating" )
+	PRECACHE( GAMESOUND, "EDIT_END_AREA.Creating" )
+	PRECACHE( GAMESOUND, "EDIT_END_AREA.NotCreating" )
+	PRECACHE( GAMESOUND, "EDIT_WARP_TO_MARK" )
+PRECACHE_REGISTER_END()
+#endif
 
 
 //--------------------------------------------------------------------------------------------------------------
@@ -732,6 +770,9 @@ void CNavMesh::DrawEditMode( void )
 	static ConVarRef host_thread_mode( "host_thread_mode" );
 	host_thread_mode.SetValue( 0 );
 
+	static ConVarRef sb_perf_collect( "sb_perf_collect" );
+	sb_perf_collect.SetValue( 0 );
+
 	const float maxRange = 1000.0f;		// 500
 
 #if DEBUG_NAV_NODES
@@ -905,7 +946,7 @@ void CNavMesh::DrawEditMode( void )
 				{
 					V_snprintf( buffer, sizeof( buffer ), "Ladder #%d\n", m_selectedLadder->GetID() );
 				}
-				NDebugOverlay::ScreenText( 0.5, 0.53, buffer, 255, 255, 0, 128, NDEBUG_PERSIST_TILL_NEXT_SERVER );
+				NDebugOverlay::ScreenText( 0.5, 0.53, buffer, 255, 255, 0, 128, nav_show_area_info.GetBool() ? 0.1 : 0.5 );
 			}
 
 			// draw the ladder we are pointing at and all connected areas
@@ -947,9 +988,9 @@ void CNavMesh::DrawEditMode( void )
 				{
 					const char *name = TheNavMesh->PlaceToName( m_selectedArea->GetPlace() );
 					if (name)
-						V_strcpy_safe( locName, name );
+						strcpy( locName, name );
 					else
-						V_strcpy_safe( locName, "ERROR" );
+						strcpy( locName, "ERROR" );
 				}
 				else
 				{
@@ -1450,7 +1491,7 @@ void CNavMesh::CommandNavAddToSelectedSetByID( const CCommand &args )
 	if (player == NULL)
 		return;
 
-	if ( ( !IsEditMode( NORMAL ) && !IsEditMode( PLACE_PAINTING ) ) || args.ArgC() < 2 )
+	if ( !IsEditMode( NORMAL ) && !IsEditMode( PLACE_PAINTING ) || args.ArgC() < 2 )
 		return;
 
 	int id = atoi( args[1] );
@@ -2364,44 +2405,6 @@ void CNavMesh::CommandNavSelectStairs( void )
 
 
 //--------------------------------------------------------------------------------------------------------------
-// Adds areas not connected to mesh to the selected set
-void CNavMesh::CommandNavSelectOrphans( void )
-{
-	CBasePlayer *player = UTIL_GetListenServerHost();
-	if (player == NULL)
-		return;
-
-	if ( !IsEditMode( NORMAL ) && !IsEditMode( PLACE_PAINTING ) )
-		return;
-
-	FindActiveNavArea();
-
-	CNavArea *start = m_selectedArea;
-	if ( !start )
-	{
-		start = m_markedArea;
-	}
-
-	if ( start )
-	{
-		player->EmitSound( "EDIT_DELETE" );
-
-		int connections = INCLUDE_BLOCKED_AREAS | INCLUDE_INCOMING_CONNECTIONS;
-
-		// collect all areas connected to this area
-		SelectCollector collector;
-		SearchSurroundingAreas( start, start->GetCenter(), collector, -1, connections );
-
-		// toggle the selected set to reveal the orphans
-		CommandNavToggleSelectedSet();
-	}
-
-	SetMarkedArea( NULL );			// unmark the mark area
-
-}
-
-
-//--------------------------------------------------------------------------------------------------------------
 void CNavMesh::CommandNavSplit( void )
 {
 	CBasePlayer *player = UTIL_GetListenServerHost();
@@ -3101,55 +3104,6 @@ void CNavMesh::CommandNavDisconnect( void )
 			player->EmitSound( "EDIT_DISCONNECT.NoMarkedArea" );
 		}
 	}
-
-	ClearSelectedSet();
-	SetMarkedArea( NULL );			// unmark the mark area
-	m_markedCorner = NUM_CORNERS;	// clear the corner selection
-}
-
-
-//--------------------------------------------------------------------------------------------------------------
-// Disconnect all outgoing one-way connects from each area in the selected set
-void CNavMesh::CommandNavDisconnectOutgoingOneWays( void )
-{
-	CBasePlayer *player = UTIL_GetListenServerHost();
-	if ( !player )
-		return;
-
-	if ( !IsEditMode( NORMAL ) )
-		return;
-
-	if ( m_selectedSet.Count() == 0 )
-	{
-		FindActiveNavArea();
-
-		if ( !m_selectedArea )
-		{
-			return;
-		}
-
-		m_selectedSet.AddToTail( m_selectedArea );
-	}
-
-	for ( int i = 0; i < m_selectedSet.Count(); ++i )
-	{
-		CNavArea *area = m_selectedSet[i];
-
-		CUtlVector< CNavArea * > adjVector;
-		area->CollectAdjacentAreas( &adjVector );
-
-		for( int j=0; j<adjVector.Count(); ++j )
-		{
-			CNavArea *adj = adjVector[j];
-
-			if ( !adj->IsConnected( area, NUM_DIRECTIONS ) )
-			{
-				// no connect back - this is a one-way connection
-				area->Disconnect( adj );
-			}
-		}
-	}
-	player->EmitSound( "EDIT_DISCONNECT.MarkedArea" );
 
 	ClearSelectedSet();
 	SetMarkedArea( NULL );			// unmark the mark area

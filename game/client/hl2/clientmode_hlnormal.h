@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -37,6 +37,9 @@ public:
 
 	virtual void	Init();
 	virtual bool	ShouldDrawCrosshair( void );
+
+	virtual void    InitViewport();
+	virtual void	DoPostScreenSpaceEffects( const CViewSetup *pSetup ) {}
 };
 
 extern IClientMode *GetClientModeNormal();

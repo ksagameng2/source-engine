@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose:		Flare gun (fffsssssssssss!!)
 //
@@ -491,7 +491,7 @@ void CFlare::FlareTouch( CBaseEntity *pOther )
 		m_nBounces++;
 
 		//After the first bounce, smacking into whoever fired the flare is fair game
-		SetOwnerEntity( this );	
+		SetOwnerEntity( NULL );	
 
 		// Slow down
 		Vector vecNewVelocity = GetAbsVelocity();

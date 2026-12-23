@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -29,7 +29,7 @@ ConVar	fire_extinguisher_explode_strength( "fire_extinguisher_explode_strength",
 
 #define	EXTINGUISHER_AMMO_RATE	0.2
 
-extern short	g_sModelIndexFireball;	// (in combatweapon.cpp) holds the index for the smoke cloud
+extern int	g_sModelIndexFireball;	// (in combatweapon.cpp) holds the index for the smoke cloud
 
 class CWeaponExtinguisher: public CHLSelectFireMachineGun
 {

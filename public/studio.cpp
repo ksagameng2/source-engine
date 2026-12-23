@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -10,22 +10,21 @@
 #include "datacache/idatacache.h"
 #include "datacache/imdlcache.h"
 #include "convar.h"
+#include "tier1/utlmap.h"
+#include "tier0/vprof.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+// preload up to 1 second worth of blocks ahead.
+ConVar mod_load_preload( "mod_load_preload", IsGameConsole() ? "1.0" : "1.0", 0, "Indicates how far ahead in seconds to preload animations." );
 
 //-----------------------------------------------------------------------------
 // Purpose:
 //-----------------------------------------------------------------------------
 
-mstudioanimdesc_t &studiohdr_t::pAnimdesc( int i ) const
+mstudioanimdesc_t &studiohdr_t::pAnimdesc_Internal( int i ) const
 { 
-	if (numincludemodels == 0)
-	{
-		return *pLocalAnimdesc( i );
-	}
-
 	virtualmodel_t *pVModel = (virtualmodel_t *)GetVirtualModel();
 	Assert( pVModel );
 
@@ -40,24 +39,33 @@ mstudioanimdesc_t &studiohdr_t::pAnimdesc( int i ) const
 // Purpose:
 //-----------------------------------------------------------------------------
 
-mstudioanim_t *mstudioanimdesc_t::pAnimBlock( int block, int index ) const
+byte *mstudioanimdesc_t::pAnimBlock( int block, int index, bool preloadIfMissing ) const
 {
 	if (block == -1)
 	{
-		return (mstudioanim_t *)NULL;
+		return (byte *)NULL;
 	}
 	if (block == 0)
 	{
-		return (mstudioanim_t *)(((byte *)this) + index);
+		return (((byte *)this) + index);
 	}
 
-	byte *pAnimBlock = pStudiohdr()->GetAnimBlock( block );
+	byte *pAnimBlock = pStudiohdr()->GetAnimBlock( block, preloadIfMissing );
 	if ( pAnimBlock )
 	{
-		return (mstudioanim_t *)(pAnimBlock + index);
+		return pAnimBlock + index;
 	}
 
-	return (mstudioanim_t *)NULL;
+	return (byte *)NULL;
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Indicates if the block has been preloaded already.
+//			Returns true if the block is in memory, or is asynchronously loading.
+//-----------------------------------------------------------------------------
+bool mstudioanimdesc_t::hasAnimBlockBeenPreloaded( int block ) const
+{
+	return pStudiohdr()->hasAnimBlockBeenPreloaded( block );
 }
 
 //-----------------------------------------------------------------------------
@@ -65,15 +73,15 @@ mstudioanim_t *mstudioanimdesc_t::pAnimBlock( int block, int index ) const
 //-----------------------------------------------------------------------------
 
 static ConVar mod_load_showstall( "mod_load_showstall", "0", 0, "1 - show hitches , 2 - show stalls" );
-mstudioanim_t *mstudioanimdesc_t::pAnim( int *piFrame ) const
+byte *mstudioanimdesc_t::pAnim( int *piFrame ) const
 {
-	float flStall;
+	float flStall = 0;
 	return pAnim( piFrame, flStall );
 }
 
-mstudioanim_t *mstudioanimdesc_t::pAnim( int *piFrame, float &flStall ) const
+byte *mstudioanimdesc_t::pAnim( int *piFrame, float &flStall ) const
 {
-	mstudioanim_t *panim = NULL;
+	byte *panim = NULL;
 
 	int block = animblock;
 	int index = animindex;
@@ -105,16 +113,27 @@ mstudioanim_t *mstudioanimdesc_t::pAnim( int *piFrame, float &flStall ) const
 
 	panim = pAnimBlock( block, index );
 
-	// force a preload on the next block
+	// force a preload of future animations
 	if ( sectionframes != 0 )
 	{
-		int count = ( numframes / sectionframes) + 2;
-		for ( int i = section + 1; i < count; i++ )
+		// calc how many sections ahead to try looking
+		int maxSection = MIN( section + (mod_load_preload.GetFloat() * fps / sectionframes), (numframes / sectionframes) ) + 1;
+		int prevBlock = block;
+
+		for ( int i = section + 1; i <= maxSection; i++ )
 		{
-			if ( pSection( i )->animblock != block )
+			// if this is a new block, preload it
+			if ( pSection( i )->animblock != prevBlock )
 			{
-				pAnimBlock( pSection( i )->animblock, pSection( i )->animindex );
-				break;
+				bool preloaded = hasAnimBlockBeenPreloaded( pSection( i )->animblock );
+				if ( preloaded == false )
+				{
+					// This will preload the block
+					pAnimBlock( pSection( i )->animblock, pSection( i )->animindex, true );
+					// Msg( "[%8.3f] precaching %s:%s:%d:%d.\n",  Plat_FloatTime(), pStudiohdr()->pszName(), pszName(), i, pSection( i )->animblock );
+				}
+
+				prevBlock = pSection( i )->animblock;
 			}
 		}
 	}
@@ -125,12 +144,13 @@ mstudioanim_t *mstudioanimdesc_t::pAnim( int *piFrame, float &flStall ) const
 		{
 			Msg("[%8.3f] hitch on %s:%s:%d:%d\n", Plat_FloatTime(), pStudiohdr()->pszName(), pszName(), section, block );
 		}
+
 		// back up until a previously loaded block is found
 		while (--section >= 0)
 		{
 			block = pSection( section )->animblock;
 			index = pSection( section )->animindex;
-			panim = pAnimBlock( block, index );
+			panim = pAnimBlock( block, index, false );
 			if (panim)
 			{
 				// set it to the last frame in the last valid section
@@ -152,7 +172,7 @@ mstudioanim_t *mstudioanimdesc_t::pAnim( int *piFrame, float &flStall ) const
 		float dt = Plat_FloatTime() - zeroframestalltime;
 		if (dt >= 0.0)
 		{
-			flStall = SimpleSpline( clamp( (0.200f - dt) * 5.0f, 0.0f, 1.0f ) );
+			flStall = SimpleSpline( clamp( (0.200f - dt) * 5.0, 0.0f, 1.0f ) );
 		}
 
 		if (flStall == 0.0f)
@@ -176,23 +196,27 @@ mstudioanim_t *mstudioanimdesc_t::pAnim( int *piFrame, float &flStall ) const
 
 mstudioikrule_t *mstudioanimdesc_t::pIKRule( int i ) const
 {
-	if (ikruleindex)
+	if (numikrules)
 	{
-		return (mstudioikrule_t *)(((byte *)this) + ikruleindex) + i;
-	}
-	else if (animblockikruleindex)
-	{
-		if (animblock == 0)
+		if (ikruleindex)
 		{
-			return  (mstudioikrule_t *)(((byte *)this) + animblockikruleindex) + i;
+			return (mstudioikrule_t *)(((byte *)this) + ikruleindex) + i;
 		}
-		else
+		else 
 		{
-			byte *pAnimBlocks = pStudiohdr()->GetAnimBlock( animblock );
-			
-			if ( pAnimBlocks )
+			if (animblock == 0)
 			{
-				return (mstudioikrule_t *)(pAnimBlocks + animblockikruleindex) + i;
+				AssertOnce(0); // Should never happen
+				return  (mstudioikrule_t *)(((byte *)this) + animblockikruleindex) + i;
+			}
+			else
+			{
+				byte *pAnimBlock = pStudiohdr()->GetAnimBlock( animblock );
+				
+				if ( pAnimBlock )
+				{
+					return (mstudioikrule_t *)(pAnimBlock + animblockikruleindex) + i;
+				}
 			}
 		}
 	}
@@ -211,11 +235,11 @@ mstudiolocalhierarchy_t *mstudioanimdesc_t::pHierarchy( int i ) const
 		}
 		else
 		{
-			byte *pAnimBlocks = pStudiohdr()->GetAnimBlock( animblock );
+			byte *pAnimBlock = pStudiohdr()->GetAnimBlock( animblock );
 			
-			if ( pAnimBlocks )
+			if ( pAnimBlock )
 			{
-				return (mstudiolocalhierarchy_t *)(pAnimBlocks + localhierarchyindex) + i;
+				return (mstudiolocalhierarchy_t *)(pAnimBlock + localhierarchyindex) + i;
 			}
 		}
 	}
@@ -242,13 +266,8 @@ bool studiohdr_t::SequencesAvailable() const
 // Purpose:
 //-----------------------------------------------------------------------------
 
-int studiohdr_t::GetNumSeq( void ) const
+int studiohdr_t::GetNumSeq_Internal( void ) const
 {
-	if (numincludemodels == 0)
-	{
-		return numlocalseq;
-	}
-
 	virtualmodel_t *pVModel = (virtualmodel_t *)GetVirtualModel();
 	Assert( pVModel );
 	return pVModel->m_seq.Count();
@@ -258,13 +277,8 @@ int studiohdr_t::GetNumSeq( void ) const
 // Purpose:
 //-----------------------------------------------------------------------------
 
-mstudioseqdesc_t &studiohdr_t::pSeqdesc( int i ) const
+mstudioseqdesc_t &studiohdr_t::pSeqdesc_Internal( int i ) const
 {
-	if (numincludemodels == 0)
-	{
-		return *pLocalSeqdesc( i );
-	}
-
 	virtualmodel_t *pVModel = (virtualmodel_t *)GetVirtualModel();
 	Assert( pVModel );
 
@@ -284,13 +298,8 @@ mstudioseqdesc_t &studiohdr_t::pSeqdesc( int i ) const
 // Purpose:
 //-----------------------------------------------------------------------------
 
-int studiohdr_t::iRelativeAnim( int baseseq, int relanim ) const
+int studiohdr_t::iRelativeAnim_Internal( int baseseq, int relanim ) const
 {
-	if (numincludemodels == 0)
-	{
-		return relanim;
-	}
-
 	virtualmodel_t *pVModel = (virtualmodel_t *)GetVirtualModel();
 	Assert( pVModel );
 
@@ -303,13 +312,8 @@ int studiohdr_t::iRelativeAnim( int baseseq, int relanim ) const
 // Purpose:
 //-----------------------------------------------------------------------------
 
-int studiohdr_t::iRelativeSeq( int baseseq, int relseq ) const
+int studiohdr_t::iRelativeSeq_Internal( int baseseq, int relseq ) const
 {
-	if (numincludemodels == 0)
-	{
-		return relseq;
-	}
-
 	virtualmodel_t *pVModel = (virtualmodel_t *)GetVirtualModel();
 	Assert( pVModel );
 
@@ -565,7 +569,7 @@ int	studiohdr_t::GetActivityListVersion( void )
 	virtualmodel_t *pVModel = (virtualmodel_t *)GetVirtualModel();
 	Assert( pVModel );
 
-	int ActVersion = activitylistversion;
+	int version = activitylistversion;
 
 	int i;
 	for (i = 1; i < pVModel->m_group.Count(); i++)
@@ -575,15 +579,15 @@ int	studiohdr_t::GetActivityListVersion( void )
 
 		Assert( pStudioHdr );
 
-		ActVersion = min( ActVersion, pStudioHdr->activitylistversion );
+		version = MIN( version, pStudioHdr->activitylistversion );
 	}
 
-	return ActVersion;
+	return version;
 }
 
-void studiohdr_t::SetActivityListVersion( int ActVersion ) const
+void studiohdr_t::SetActivityListVersion( int version ) const
 {
-	activitylistversion = ActVersion;
+	activitylistversion = version;
 
 	if (numincludemodels == 0)
 	{
@@ -601,7 +605,7 @@ void studiohdr_t::SetActivityListVersion( int ActVersion ) const
 
 		Assert( pStudioHdr );
 
-		pStudioHdr->SetActivityListVersion( ActVersion );
+		pStudioHdr->SetActivityListVersion( version );
 	}
 }
 
@@ -730,6 +734,7 @@ void CStudioHdr::Init( const studiohdr_t *pStudioHdr, IMDLCache *mdlcache )
 {
 	m_pStudioHdr = pStudioHdr;
 
+	m_pActivityToSequence = NULL;
 	m_pVModel = NULL;
 	m_pStudioHdrCache.RemoveAll();
 
@@ -744,20 +749,9 @@ void CStudioHdr::Init( const studiohdr_t *pStudioHdr, IMDLCache *mdlcache )
 		m_nFrameUnlockCounter = *m_pFrameUnlockCounter - 1;
 	}
 
-	if (m_pStudioHdr->numincludemodels == 0)
-	{
-#if STUDIO_SEQUENCE_ACTIVITY_LAZY_INITIALIZE
-#else
-		m_ActivityToSequence.Initialize(this);
-#endif
-	}
-	else
+	if (m_pStudioHdr->numincludemodels != 0)
 	{
 		ResetVModel( m_pStudioHdr->GetVirtualModel() );
-#if STUDIO_SEQUENCE_ACTIVITY_LAZY_INITIALIZE
-#else
-		m_ActivityToSequence.Initialize(this);
-#endif
 	}
 
 	m_boneFlags.EnsureCount( numbones() );
@@ -767,10 +761,14 @@ void CStudioHdr::Init( const studiohdr_t *pStudioHdr, IMDLCache *mdlcache )
 		m_boneFlags[i] = pBone( i )->flags;
 		m_boneParent[i] = pBone( i )->parent;
 	}
+
+	m_pActivityToSequence = NULL;
 }
 
 void CStudioHdr::Term()
 {
+	CActivityToSequenceMapping::ReleaseMapping( m_pActivityToSequence );
+	m_pActivityToSequence = NULL;
 }
 
 //-----------------------------------------------------------------------------
@@ -799,7 +797,9 @@ const virtualmodel_t * CStudioHdr::ResetVModel( const virtualmodel_t *pVModel ) 
 	if (pVModel != NULL)
 	{
 		m_pVModel = (virtualmodel_t *)pVModel;
+#if !defined( POSIX )
 		Assert( !pVModel->m_Lock.GetOwnerId() );
+#endif
 		m_pStudioHdrCache.SetCount( m_pVModel->m_group.Count() );
 
 		int i;
@@ -837,8 +837,9 @@ const studiohdr_t *CStudioHdr::GroupStudioHdr( int i )
 
 	if ( !m_pStudioHdrCache.IsValidIndex( i ) )
 	{
-		const char *pszName = ( m_pStudioHdr ) ? m_pStudioHdr->pszName() : "<<null>>";
-		ExecuteNTimes( 5, Warning( "Invalid index passed to CStudioHdr(%s)::GroupStudioHdr(): %d, but max is %d\n", pszName, i, m_pStudioHdrCache.Count() ) );
+		const char *pszName;
+		pszName = ( m_pStudioHdr ) ? m_pStudioHdr->pszName() : "<<null>>";
+		ExecuteNTimes( 5, Warning( "Invalid index passed to CStudioHdr(%s)::GroupStudioHdr(): %d [%d]\n", pszName, i, m_pStudioHdrCache.Count() ) );
 		DebuggerBreakIfDebugging();
 		return m_pStudioHdr; // return something known to probably exist, certainly things will be messed up, but hopefully not crash before the warning is noticed
 	}
@@ -847,7 +848,9 @@ const studiohdr_t *CStudioHdr::GroupStudioHdr( int i )
 
 	if (pStudioHdr == NULL)
 	{
+#if !defined( POSIX )
 		Assert( !m_pVModel->m_Lock.GetOwnerId() );
+#endif
 		virtualgroup_t *pGroup = &m_pVModel->m_group[ i ];
 		pStudioHdr = pGroup->GetStudioHdr();
 		m_pStudioHdrCache[ i ] = pStudioHdr;
@@ -885,13 +888,8 @@ const studiohdr_t *CStudioHdr::pAnimStudioHdr( int animation )
 
 
 
-mstudioanimdesc_t &CStudioHdr::pAnimdesc( int i )
+mstudioanimdesc_t &CStudioHdr::pAnimdesc_Internal( int i )
 { 
-	if (m_pVModel == NULL)
-	{
-		return *m_pStudioHdr->pLocalAnimdesc( i );
-	}
-
 	const studiohdr_t *pStudioHdr = GroupStudioHdr( m_pVModel->m_anim[i].group );
 
 	return *pStudioHdr->pLocalAnimdesc( m_pVModel->m_anim[i].index );
@@ -901,13 +899,8 @@ mstudioanimdesc_t &CStudioHdr::pAnimdesc( int i )
 // Purpose:
 //-----------------------------------------------------------------------------
 
-int CStudioHdr::GetNumSeq( void ) const
+int CStudioHdr::GetNumSeq_Internal( void ) const
 {
-	if (m_pVModel == NULL)
-	{
-		return m_pStudioHdr->numlocalseq;
-	}
-
 	return m_pVModel->m_seq.Count();
 }
 
@@ -915,30 +908,15 @@ int CStudioHdr::GetNumSeq( void ) const
 // Purpose:
 //-----------------------------------------------------------------------------
 
-mstudioseqdesc_t &CStudioHdr::pSeqdesc( int i )
+mstudioseqdesc_t &CStudioHdr::pSeqdesc_Internal( int i )
 {
-	Assert( ( i >= 0 && i < GetNumSeq() ) || ( i == 1 && GetNumSeq() <= 1 ) );
+	Assert( i >= 0 && i < GetNumSeq() );
 	if ( i < 0 || i >= GetNumSeq() )
 	{
-		if ( GetNumSeq() <= 0 )
-		{
-			// Return a zero'd out struct reference if we've got nothing.
-			// C_BaseObject::StopAnimGeneratedSounds was crashing due to this function
-			//	returning a reference to garbage. It should now see numevents is 0,
-			//	and bail.
-			static mstudioseqdesc_t s_nil_seq;
-			return s_nil_seq;
-		}
-
 		// Avoid reading random memory.
 		i = 0;
 	}
 	
-	if (m_pVModel == NULL)
-	{
-		return *m_pStudioHdr->pLocalSeqdesc( i );
-	}
-
 	const studiohdr_t *pStudioHdr = GroupStudioHdr( m_pVModel->m_seq[i].group );
 
 	return *pStudioHdr->pLocalSeqdesc( m_pVModel->m_seq[i].index );
@@ -948,13 +926,8 @@ mstudioseqdesc_t &CStudioHdr::pSeqdesc( int i )
 // Purpose:
 //-----------------------------------------------------------------------------
 
-int CStudioHdr::iRelativeAnim( int baseseq, int relanim ) const
+int CStudioHdr::iRelativeAnim_Internal( int baseseq, int relanim ) const
 {
-	if (m_pVModel == NULL)
-	{
-		return relanim;
-	}
-
 	virtualgroup_t *pGroup = &m_pVModel->m_group[ m_pVModel->m_seq[baseseq].group ];
 
 	return pGroup->masterAnim[ relanim ];
@@ -1036,10 +1009,9 @@ int CStudioHdr::GetSharedPoseParameter( int iSequence, int iLocalPose ) const
 
 	Assert( m_pVModel );
 
-	int group = m_pVModel->m_seq[iSequence].group;
-	virtualgroup_t *pGroup = m_pVModel->m_group.IsValidIndex( group ) ? &m_pVModel->m_group[ group ] : NULL;
+	virtualgroup_t *pGroup = &m_pVModel->m_group[ m_pVModel->m_seq[iSequence].group ];
 
-	return pGroup ? pGroup->masterPose[iLocalPose] : iLocalPose;
+	return pGroup->masterPose[iLocalPose];
 }
 
 
@@ -1218,7 +1190,7 @@ int	CStudioHdr::GetActivityListVersion( void )
 	{
 		const studiohdr_t *pStudioHdr = GroupStudioHdr( i );
 		Assert( pStudioHdr );
-		version = min( version, pStudioHdr->activitylistversion );
+		version = MIN( version, pStudioHdr->activitylistversion );
 	}
 
 	return version;
@@ -1261,7 +1233,7 @@ int	CStudioHdr::GetEventListVersion( void )
 	{
 		const studiohdr_t *pStudioHdr = GroupStudioHdr( i );
 		Assert( pStudioHdr );
-		version = min( version, pStudioHdr->eventsindexed );
+		version = MIN( version, pStudioHdr->eventsindexed );
 	}
 
 	return version;
@@ -1370,43 +1342,31 @@ int	CStudioHdr::RemapAnimBone( int iAnim, int iLocalBone ) const
 	return iLocalBone;
 }
 
-// JasonM hack
-//ConVar	flex_maxrule( "flex_maxrule", "0" );
-
-
 //-----------------------------------------------------------------------------
 // Purpose: run the interpreted FAC's expressions, converting flex_controller 
 //			values into FAC weights
 //-----------------------------------------------------------------------------
-void CStudioHdr::RunFlexRules( const float *src, float *dest )
+void CStudioHdr::RunFlexRulesOld( const float *src, float *dest )
 {
+	int i, j;
 
 	// FIXME: this shouldn't be needed, flex without rules should be stripped in studiomdl
-	for (int i = 0; i < numflexdesc(); i++)
+	for (i = 0; i < numflexdesc(); i++)
 	{
 		dest[i] = 0;
 	}
 
-	for (int i = 0; i < numflexrules(); i++)
+	for (i = 0; i < numflexrules(); i++)
 	{
-		float stack[32] = {};
+		float stack[32];
 		int k = 0;
 		mstudioflexrule_t *prule = pFlexRule( i );
 
 		mstudioflexop_t *pops = prule->iFlexOp( 0 );
-/*
-		// JasonM hack for flex perf testing...
-		int nFlexRulesToRun = 0;								// 0 means run them all
-		const char *pszExpression = flex_maxrule.GetString();
-		if ( pszExpression )
-		{
-			nFlexRulesToRun = atoi(pszExpression);				// 0 will be returned if not a numeric string
-		}
-		// end JasonM hack
-//*/
+
 		// debugoverlay->AddTextOverlay( GetAbsOrigin() + Vector( 0, 0, 64 ), i + 1, 0, "%2d:%d\n", i, prule->flex );
 
-		for (int j = 0; j < prule->numops; j++)
+		for (j = 0; j < prule->numops; j++)
 		{
 			switch (pops->op)
 			{
@@ -1425,8 +1385,8 @@ void CStudioHdr::RunFlexRules( const float *src, float *dest )
 				k--; 
 				break;
 			case STUDIO_NEG: stack[k-1] = -stack[k-1]; break;
-			case STUDIO_MAX: stack[k-2] = max( stack[k-2], stack[k-1] ); k--; break;
-			case STUDIO_MIN: stack[k-2] = min( stack[k-2], stack[k-1] ); k--; break;
+			case STUDIO_MAX: stack[k-2] = MAX( stack[k-2], stack[k-1] ); k--; break;
+			case STUDIO_MIN: stack[k-2] = MIN( stack[k-2], stack[k-1] ); k--; break;
 			case STUDIO_CONST: stack[k] = pops->d.value; k++; break;
 			case STUDIO_FETCH1: 
 				{ 
@@ -1443,9 +1403,9 @@ void CStudioHdr::RunFlexRules( const float *src, float *dest )
 				{
 					int m = pops->d.index;
 					int km = k - m;
-					for ( int iStack = km + 1; iStack < k; ++iStack )
+					for ( int i = km + 1; i < k; ++i )
 					{
-						stack[ km ] *= stack[iStack];
+						stack[ km ] *= stack[ i ];
 					}
 					k = k - m + 1;
 				}
@@ -1455,9 +1415,9 @@ void CStudioHdr::RunFlexRules( const float *src, float *dest )
 					int m = pops->d.index;
 					int km = k - m;
 					float dv = stack[ km ];
-					for ( int iStack = km + 1; iStack < k; ++iStack )
+					for ( int i = km + 1; i < k; ++i )
 					{
-						dv *= stack[iStack];
+						dv *= stack[ i ];
 					}
 					stack[ km - 1 ] *= 1.0f - dv;
 					k -= m;
@@ -1585,26 +1545,270 @@ void CStudioHdr::RunFlexRules( const float *src, float *dest )
 		}
 
 		dest[prule->flex] = stack[0];
-/*
-		// JasonM hack
-		if ( nFlexRulesToRun == 0)					// 0 means run all rules correctly
-		{
-			dest[prule->flex] = stack[0];
-		}
-		else // run only up to nFlexRulesToRun correctly...zero out the rest
-		{
-			if ( j < nFlexRulesToRun )
-				dest[prule->flex] = stack[0];
-			else
-				dest[prule->flex] = 0.0f;
-		}
-
-		dest[prule->flex] = 1.0f;
-//*/
-		// end JasonM hack
-
 	}
 }
+
+void CStudioHdr::RunFlexRulesNew( const float *src, float *dest )
+{
+	// FIXME: this shouldn't be needed, flex without rules should be stripped in studiomdl
+	memset( dest, 0, sizeof( dest[0] ) * numflexdesc() );
+
+	for (int i = 0; i < numflexrules(); i++)
+	{
+		float stack[32];
+		float *pSP = stack + ARRAYSIZE( stack );
+		mstudioflexrule_t *prule = pFlexRule( i );
+
+		mstudioflexop_t *pops = prule->iFlexOp( 0 );
+
+		int nOps = prule->numops;
+		float flTOS = 0.;
+		if ( nOps )
+			do
+			{
+				switch (pops->op)
+				{
+					case STUDIO_ADD:
+						flTOS += *(pSP++);
+						break;
+
+					case STUDIO_SUB:
+						flTOS = *(pSP++) - flTOS;
+						break;
+
+					case STUDIO_MUL:
+						flTOS *= *(pSP++);
+						break;
+					case STUDIO_DIV:
+						if (flTOS > 0.0001)
+						{
+							flTOS = *(pSP) / flTOS;
+						}
+						else
+						{
+							flTOS = 0.;
+						}
+						pSP++;
+						break;
+
+					case STUDIO_NEG:
+						flTOS = -flTOS;
+						break;
+
+					case STUDIO_MAX:
+					{
+						float flNos = *(pSP++);
+						flTOS = MAX( flTOS, flNos );
+						break;
+					}
+
+					case STUDIO_MIN:
+					{
+						float flNos = *(pSP++);
+						flTOS = MIN( flTOS, flNos);
+						break;
+					}
+					case STUDIO_CONST:
+						*(--pSP) = flTOS;
+						flTOS = pops->d.value; 
+						break;
+
+					case STUDIO_FETCH1: 
+					{ 
+						*(--pSP ) = flTOS;
+						int m = pFlexcontroller( (LocalFlexController_t)pops->d.index)->localToGlobal;
+						flTOS = src[m];
+						break;
+					}
+
+					case STUDIO_FETCH2:
+					{
+						*(--pSP) = flTOS;
+						flTOS = dest[pops->d.index];
+						break;
+					}
+					case STUDIO_COMBO:
+					{
+ 						// tos = prod( top m elements on stack)
+						int m = pops->d.index;
+						while( --m )
+						{
+							flTOS *= *(pSP++);
+						}
+						break;
+					}
+					break;
+
+					case STUDIO_DOMINATE:
+					{
+						// tos *= 1-prod( next top m elements on stack)
+						int m = pops->d.index;
+						float dv = *(pSP++);
+						while( --m )
+						{
+							dv *= *(pSP++);
+						}
+						flTOS *= 1.0 - dv;
+						break;
+					}
+					break;
+					case STUDIO_2WAY_0:
+					{ 
+						int m = pFlexcontroller( (LocalFlexController_t)pops->d.index )->localToGlobal;
+						*(--pSP) = flTOS;
+						flTOS = RemapValClamped( src[m], -1.0f, 0.0f, 1.0f, 0.0f );
+					}
+					break;
+
+					case STUDIO_2WAY_1:
+					{ 
+						int m = pFlexcontroller( (LocalFlexController_t)pops->d.index )->localToGlobal;
+						*(--pSP) = flTOS;
+						flTOS = RemapValClamped( src[m], 0.0f, 1.0f, 0.0f, 1.0f );
+					}
+					break;
+
+					case STUDIO_NWAY:
+					{
+						LocalFlexController_t valueControllerIndex = static_cast< LocalFlexController_t >( (int) flTOS );
+						int m = pFlexcontroller( valueControllerIndex )->localToGlobal;
+						float flValue = src[ m ];
+						int v = pFlexcontroller( (LocalFlexController_t)pops->d.index )->localToGlobal;
+
+						const Vector4D filterRamp( pSP[3], pSP[2], pSP[1], pSP[0] );
+
+						// Apply multicontrol remapping
+						if ( flValue <= filterRamp.x || flValue >= filterRamp.w )
+						{
+							flValue = 0.0f;
+						}
+						else if ( flValue < filterRamp.y )
+						{
+							flValue = RemapValClamped( flValue, filterRamp.x, filterRamp.y, 0.0f, 1.0f );
+						}
+						else if ( flValue > filterRamp.z )
+						{
+							flValue = RemapValClamped( flValue, filterRamp.z, filterRamp.w, 1.0f, 0.0f );
+						}
+						else
+						{
+							flValue = 1.0f;
+						}
+
+						pSP+= 4;
+						flTOS  = flValue * src[ v ];
+					}
+					break;
+
+					case STUDIO_DME_LOWER_EYELID:
+					{ 
+						const mstudioflexcontroller_t *const pCloseLidV = 
+							pFlexcontroller( (LocalFlexController_t)pops->d.index );
+						const float flCloseLidV = 
+							RemapValClamped( src[ pCloseLidV->localToGlobal ], pCloseLidV->min, pCloseLidV->max, 0.0f, 1.0f );
+						
+						const mstudioflexcontroller_t *const pCloseLid = 
+							pFlexcontroller( static_cast< LocalFlexController_t >( (int)flTOS ) );
+						const float flCloseLid = 
+							RemapValClamped( src[ pCloseLid->localToGlobal ], pCloseLid->min, pCloseLid->max, 0.0f, 1.0f );
+
+						int nBlinkIndex = static_cast< int >( pSP[0] );
+						float flBlink = 0.0f;
+						if ( nBlinkIndex >= 0 )
+						{
+							const mstudioflexcontroller_t *const pBlink = 
+								pFlexcontroller( static_cast< LocalFlexController_t >( nBlinkIndex ) );
+							flBlink = RemapValClamped( src[ pBlink->localToGlobal ], pBlink->min, pBlink->max, 0.0f, 1.0f );
+						}
+
+						int nEyeUpDownIndex = static_cast< int >( pSP[1] );
+						float flEyeUpDown = 0.0f;
+						if ( nEyeUpDownIndex >= 0 )
+						{
+							const mstudioflexcontroller_t *const pEyeUpDown =
+								pFlexcontroller( static_cast< LocalFlexController_t >( nEyeUpDownIndex ) );
+							flEyeUpDown = RemapValClamped( src[ pEyeUpDown->localToGlobal ], pEyeUpDown->min, pEyeUpDown->max, -1.0f, 1.0f );
+						}
+
+						if ( flEyeUpDown > 0.0 )
+						{
+							flTOS = ( 1.0f - flEyeUpDown ) * ( 1.0f - flCloseLidV ) * flCloseLid;
+						}
+						else
+						{
+							flTOS = ( 1.0f - flCloseLidV ) * flCloseLid;
+						}
+						pSP += 2;
+					}
+					break;
+
+					case STUDIO_DME_UPPER_EYELID:
+					{ 
+						const mstudioflexcontroller_t *const pCloseLidV = pFlexcontroller( (LocalFlexController_t)pops->d.index );
+						const float flCloseLidV = RemapValClamped( src[ pCloseLidV->localToGlobal ], pCloseLidV->min, pCloseLidV->max, 0.0f, 1.0f );
+						
+						const mstudioflexcontroller_t *const pCloseLid = pFlexcontroller( static_cast< LocalFlexController_t >( (int)flTOS ) );
+						const float flCloseLid = RemapValClamped( src[ pCloseLid->localToGlobal ], pCloseLid->min, pCloseLid->max, 0.0f, 1.0f );
+						
+						int nBlinkIndex = static_cast< int >( pSP[0] );
+						float flBlink = 0.0f;
+						if ( nBlinkIndex >= 0 )
+						{
+							const mstudioflexcontroller_t *const pBlink = pFlexcontroller( static_cast< LocalFlexController_t >( nBlinkIndex ) );
+							flBlink = RemapValClamped( src[ pBlink->localToGlobal ], pBlink->min, pBlink->max, 0.0f, 1.0f );
+						}
+						
+						int nEyeUpDownIndex = static_cast< int >( pSP[1] );
+						float flEyeUpDown = 0.0f;
+						if ( nEyeUpDownIndex >= 0 )
+						{
+							const mstudioflexcontroller_t *const pEyeUpDown = pFlexcontroller( static_cast< LocalFlexController_t >( nEyeUpDownIndex ) );
+							flEyeUpDown = RemapValClamped( src[ pEyeUpDown->localToGlobal ], pEyeUpDown->min, pEyeUpDown->max, -1.0f, 1.0f );
+						}
+						
+						if ( flEyeUpDown < 0.0f )
+						{
+							flTOS = ( 1.0f + flEyeUpDown ) * flCloseLidV * flCloseLid;
+						}
+						else
+						{
+							flTOS = flCloseLidV * flCloseLid;
+						}
+						pSP += 2;
+					}
+					break;
+				}
+				
+				pops++;
+			} while( --nOps );
+		dest[prule->flex] = flTOS;
+	}
+}
+
+#define USE_OLD_FLEX_RULES_INTERPRETER
+
+void CStudioHdr::RunFlexRules( const float *src, float *dest )
+{
+#ifndef USE_OLD_FLEX_RULES_INTERPRETER
+	RunFlexRulesNew( src, dest );
+#else
+	RunFlexRulesOld( src, dest );
+#endif
+
+#if defined(_DEBUG) && !defined(USE_OLD_FLEX_RULES_INTERPRETER)
+	float d1[ MAXSTUDIOFLEXDESC ];
+	RunFlexRulesOld( src, d1 );
+
+	for ( int i =0; i < numflexdesc(); i++)
+	{
+		if ( fabs( d1[i] - dest[i] ) > 0.001 )
+		{
+			Warning("bad %d old =%f new=%f\n", i, dest[i], d1[i] );
+		}
+	}
+#endif // _DEBUG
+}
+
 
 
 
@@ -1616,27 +1820,26 @@ void CStudioHdr::RunFlexRules( const float *src, float *dest )
 CUtlSymbolTable g_ActivityModifiersTable;
 
 extern void SetActivityForSequence( CStudioHdr *pstudiohdr, int i );
-void CStudioHdr::CActivityToSequenceMapping::Initialize( CStudioHdr * __restrict pstudiohdr )
+void CStudioHdr::CActivityToSequenceMapping::Initialize( const CStudioHdr * __restrict pstudiohdr )
 {
+	VPROF( "CStudioHdr::CActivityToSequenceMapping::Initialize" );
 	// Algorithm: walk through every sequence in the model, determine to which activity
 	// it corresponds, and keep a count of sequences per activity. Once the total count
 	// is available, allocate an array large enough to contain them all, update the 
 	// starting indices for every activity's section in the array, and go back through,
 	// populating the array with its data.
 
+	m_pStudioHdr = pstudiohdr->m_pStudioHdr;
+
 	AssertMsg1( m_pSequenceTuples == NULL, "Tried to double-initialize sequence mapping for %s", pstudiohdr->pszName() );
 	if ( m_pSequenceTuples != NULL )
 		return; // don't double initialize.
 
-	SetValidationPair(pstudiohdr);
+	SetValidation(pstudiohdr);
 
 	if ( ! pstudiohdr->SequencesAvailable() )
 		return; // nothing to do.
 
-#if STUDIO_SEQUENCE_ACTIVITY_LAZY_INITIALIZE
-	m_bIsInitialized = true;
-#endif
-	
 	// Some studio headers have no activities at all. In those
 	// cases we can avoid a lot of this effort.
 	bool bFoundOne = false;	
@@ -1645,12 +1848,12 @@ void CStudioHdr::CActivityToSequenceMapping::Initialize( CStudioHdr * __restrict
 	const int NumSeq = pstudiohdr->GetNumSeq();
 	for ( int i = 0 ; i < NumSeq ; ++i )
 	{
-		const mstudioseqdesc_t &seqdesc = pstudiohdr->pSeqdesc( i );
+		const mstudioseqdesc_t &seqdesc = ((CStudioHdr *)pstudiohdr)->pSeqdesc( i );
 #if defined(SERVER_DLL) || defined(CLIENT_DLL) || defined(GAME_DLL)
 		if (!(seqdesc.flags & STUDIO_ACTIVITY))
 		{
 			// AssertMsg2( false, "Sequence %d on studiohdr %s didn't have its activity initialized!", i, pstudiohdr->pszName() );
-			SetActivityForSequence( pstudiohdr, i );
+			SetActivityForSequence( (CStudioHdr *)pstudiohdr, i );
 		}
 #endif
 
@@ -1668,10 +1871,7 @@ void CStudioHdr::CActivityToSequenceMapping::Initialize( CStudioHdr * __restrict
 				HashValueType * __restrict toUpdate = &m_ActToSeqHash.Element(handle);
 				toUpdate->count += 1;
 				toUpdate->totalWeight += iabs(seqdesc.actweight);
-				if ( !HushAsserts() )
-				{
-					AssertMsg( toUpdate->totalWeight > 0, "toUpdate->totalWeight: %d", toUpdate->totalWeight );
-				}
+				Assert( toUpdate->totalWeight > 0 );
 			}
 			else
 			{
@@ -1687,7 +1887,7 @@ void CStudioHdr::CActivityToSequenceMapping::Initialize( CStudioHdr * __restrict
 
 	// Now, create starting indices for each activity. For an activity n, 
 	// the starting index is of course the sum of counts [0..n-1]. 
-	int sequenceCount = 0;
+	register int sequenceCount = 0;
 	int topActivity = 0; // this will store the highest seen activity number (used later to make an ad hoc map on the stack)
 	for ( UtlHashHandle_t handle = m_ActToSeqHash.GetFirstHandle() ; 
 		  m_ActToSeqHash.IsValidHandle(handle) ;
@@ -1696,7 +1896,7 @@ void CStudioHdr::CActivityToSequenceMapping::Initialize( CStudioHdr * __restrict
 		HashValueType &element = m_ActToSeqHash[handle];
 		element.startingIdx = sequenceCount;
 		sequenceCount += element.count;
-		topActivity = max(topActivity, element.activityIdx);
+		topActivity = MAX(topActivity, element.activityIdx);
 	}
 	
 
@@ -1724,7 +1924,7 @@ void CStudioHdr::CActivityToSequenceMapping::Initialize( CStudioHdr * __restrict
 	// our little table.
 	for ( int i = 0 ; i < NumSeq ; ++i )
 	{
-		const mstudioseqdesc_t &seqdesc = pstudiohdr->pSeqdesc( i );
+		const mstudioseqdesc_t &seqdesc = ((CStudioHdr *)pstudiohdr)->pSeqdesc( i );
 		if (seqdesc.activity >= 0)
 		{
 			const HashValueType &element = m_ActToSeqHash[m_ActToSeqHash.Find(HashValueType(seqdesc.activity, 0, 0, 0))];
@@ -1782,7 +1982,6 @@ void CStudioHdr::CActivityToSequenceMapping::Initialize( CStudioHdr * __restrict
 /// Force Initialize() to occur again, even if it has already occured.
 void CStudioHdr::CActivityToSequenceMapping::Reinitialize( CStudioHdr *pstudiohdr )
 {
-	m_bIsInitialized = false;
 	if (m_pSequenceTuples)
 	{
 		delete m_pSequenceTuples;
@@ -1840,22 +2039,113 @@ int CStudioHdr::CActivityToSequenceMapping::NumSequencesForActivity( int forActi
 	}
 }
 
+static CStudioHdr::CActivityToSequenceMapping emptyMapping;
+
 // double-check that the data I point to hasn't changed
 bool CStudioHdr::CActivityToSequenceMapping::ValidateAgainst( const CStudioHdr * RESTRICT pstudiohdr ) RESTRICT
 {
-	if (m_bIsInitialized)
+	return ( this == &emptyMapping || 
+			 ( m_pStudioHdr == pstudiohdr->m_pStudioHdr && m_expectedVModel == pstudiohdr->GetVirtualModel() ) );
+}
+
+void CStudioHdr::CActivityToSequenceMapping::SetValidation( const CStudioHdr *RESTRICT pstudiohdr ) RESTRICT
+{
+	m_expectedVModel = pstudiohdr->GetVirtualModel();
+}
+
+struct StudioHdrToActivityMapEntry_t
+{
+	long checksum;
+	char name[64];
+	int	nRefs;
+	CStudioHdr::CActivityToSequenceMapping *pMap;
+};
+
+CUtlMap<const studiohdr_t *, StudioHdrToActivityMapEntry_t> g_StudioHdrToActivityMaps( DefLessFunc( const studiohdr_t * ) );
+CThreadFastMutex g_StudioHdrToActivityMapsLock;
+
+CStudioHdr::CActivityToSequenceMapping *CStudioHdr::CActivityToSequenceMapping::FindMapping( const CStudioHdr *pHdr )
+{
+	VPROF( "CStudioHdr::CActivityToSequenceMapping::FindMapping" );
+
+	if ( !pHdr->SequencesAvailable() || pHdr->GetNumSeq() <= 1 )
 	{
-		return m_expectedPStudioHdr == pstudiohdr->GetRenderHdr() &&
-			   m_expectedVModel == pstudiohdr->GetVirtualModel();
+		return &emptyMapping;
 	}
-	else
+
+	Assert( !pHdr->m_pActivityToSequence );
+
+	AUTO_LOCK( g_StudioHdrToActivityMapsLock );
+	const studiohdr_t *pRealHdr = pHdr->m_pStudioHdr;
+	int i = g_StudioHdrToActivityMaps.Find( pRealHdr );
+	if ( i != g_StudioHdrToActivityMaps.InvalidIndex() )
 	{
-		return true; // Allow an ordinary initialization to take place without printing a panicky assert.
+		if ( !IsX360() && ( g_StudioHdrToActivityMaps[i].checksum != pRealHdr->checksum || Q_strcmp( g_StudioHdrToActivityMaps[i].name, pRealHdr->name ) != 0 ) )
+		{
+			AssertFatal( g_StudioHdrToActivityMaps[i].nRefs == 0 );
+			delete g_StudioHdrToActivityMaps[i].pMap;
+			g_StudioHdrToActivityMaps.RemoveAt( i );
+		}
+		else
+		{
+			Assert( g_StudioHdrToActivityMaps[i].checksum == pRealHdr->checksum && Q_strcmp( g_StudioHdrToActivityMaps[i].name, pRealHdr->name ) == 0 );
+			g_StudioHdrToActivityMaps[i].nRefs++;
+			return g_StudioHdrToActivityMaps[i].pMap;
+		}
+	}
+
+	i = g_StudioHdrToActivityMaps.Insert( pRealHdr );
+
+	g_StudioHdrToActivityMaps[i].checksum = pRealHdr->checksum;
+	Q_strncpy( g_StudioHdrToActivityMaps[i].name, pRealHdr->name, 64 );
+	g_StudioHdrToActivityMaps[i].nRefs = 1;
+	g_StudioHdrToActivityMaps[i].pMap = new CStudioHdr::CActivityToSequenceMapping;
+	g_StudioHdrToActivityMaps[i].pMap->Initialize( pHdr );
+
+	return g_StudioHdrToActivityMaps[i].pMap;
+}
+
+void CStudioHdr::CActivityToSequenceMapping::ReleaseMapping( CActivityToSequenceMapping *pMap )
+{
+	if ( pMap && pMap != &emptyMapping)
+	{
+		VPROF( "CStudioHdr::CActivityToSequenceMapping::ReleaseMapping" );
+		AUTO_LOCK( g_StudioHdrToActivityMapsLock );
+		int i = g_StudioHdrToActivityMaps.Find( pMap->m_pStudioHdr );
+		if ( i != g_StudioHdrToActivityMaps.InvalidIndex() )
+		{
+			Assert( g_StudioHdrToActivityMaps[i].nRefs > 0 );
+			g_StudioHdrToActivityMaps[i].nRefs--;
+		}
+		else
+		{
+			Assert( 0 );
+		}
 	}
 }
 
-void CStudioHdr::CActivityToSequenceMapping::SetValidationPair( const CStudioHdr *RESTRICT pstudiohdr ) RESTRICT
+void CStudioHdr::CActivityToSequenceMapping::ResetMappings()
 {
-	m_expectedPStudioHdr = pstudiohdr->GetRenderHdr();
-	m_expectedVModel = pstudiohdr->GetVirtualModel();
+	for ( int i = g_StudioHdrToActivityMaps.FirstInorder(); i != g_StudioHdrToActivityMaps.InvalidIndex(); i = g_StudioHdrToActivityMaps.NextInorder( i ) )
+	{
+		if ( g_StudioHdrToActivityMaps[i].nRefs == 0 )
+		{
+			delete g_StudioHdrToActivityMaps[i].pMap;
+		}
+		else
+		{
+			Msg( "****************************************************************\n" );
+			Msg( "****************************************************************\n" );
+			Msg( "*************  DO NOT IGNORE ME  *******************************\n" );
+			Msg( "****************************************************************\n" );
+			Msg( "****************************************************************\n" );
+			Warning( "Studio activity sequence mapping leak! (%s, %d)\n", g_StudioHdrToActivityMaps[i].name, g_StudioHdrToActivityMaps[i].nRefs );
+			Msg( "****************************************************************\n" );
+			Msg( "****************************************************************\n" );
+			Msg( "****************************************************************\n" );
+			Msg( "****************************************************************\n" );
+			Msg( "****************************************************************\n" );
+		}
+	}
+	g_StudioHdrToActivityMaps.RemoveAll();
 }

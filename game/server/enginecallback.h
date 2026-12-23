@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -12,8 +12,15 @@
 #include "eiface.h"
 #endif
 
-class IFileSystem;				// include filesystem.h
-class IEngineSound;				// include engine/IEngineSound.h
+#ifdef POSIX
+#define random random_valve// stdlib.h defined random()..., and so does vstdlib/random.h
+#endif
+
+#include "tier3/tier3.h"
+
+class IFileSystem;				// include FileSystem.h
+class IUniformRandomStream;		// include vstdlib/random.h
+class IEngineSound;				// include engine/ienginesound.h
 class IVEngineServer;			
 class IVoiceServer;
 class IStaticPropMgrServer;
@@ -26,6 +33,8 @@ class IDataCache;
 class IMDLCache;
 class IServerEngineTools;
 class IXboxSystem;
+class IScriptManager;
+class IServerFoundry;
 class CSteamAPIContext;
 class CSteamGameServerAPIContext;
 
@@ -39,13 +48,20 @@ extern IVModelInfo				*modelinfo;
 extern IEngineTrace				*enginetrace;
 extern IGameEventManager2		*gameeventmanager;
 extern IVDebugOverlay			*debugoverlay;
-extern IDataCache				*datacache;
-extern IMDLCache				*mdlcache;
 extern IServerEngineTools		*serverenginetools;
+extern IServerFoundry			*serverfoundry;
 extern IXboxSystem				*xboxsystem; // 360 only
+extern IScriptManager			*scriptmanager;
+
+#if !defined( NO_STEAM )
 extern CSteamAPIContext			*steamapicontext; // available on game clients
 extern CSteamGameServerAPIContext *steamgameserverapicontext; //available on game servers
+#endif
 
+#ifdef INFESTED_DLL
+class IASW_Mission_Chooser;
+extern IASW_Mission_Chooser *missionchooser;
+#endif
 
 
 //-----------------------------------------------------------------------------
@@ -67,9 +83,23 @@ const char *GetMaterialNameFromIndex( int nMaterialIndex );
 //-----------------------------------------------------------------------------
 // Precache-related methods for particle systems
 //-----------------------------------------------------------------------------
-void PrecacheParticleSystem( const char *pParticleSystemName );
+int PrecacheParticleSystem( const char *pParticleSystemName );
 int GetParticleSystemIndex( const char *pParticleSystemName );
 const char *GetParticleSystemNameFromIndex( int nIndex );
+
+//-----------------------------------------------------------------------------
+// Precache-related methods for movies
+//-----------------------------------------------------------------------------
+void PrecacheMovie( const char *pMovieName );
+int GetMovieIndex( const char *pMovieName );
+const char *GetMovieNameFromIndex( int nMovieIndex );
+
+//-----------------------------------------------------------------------------
+// Precache-related methods for effects (used by DispatchEffect)
+//-----------------------------------------------------------------------------
+void PrecacheEffect( const char *pParticleSystemName );
+int GetEffectIndex( const char *pParticleSystemName );
+const char *GetEffectNameFromIndex( int nIndex );
 
 
 class IRecipientFilter;
@@ -83,6 +113,7 @@ void MessageWriteChar( int iValue);
 void MessageWriteShort( int iValue);
 void MessageWriteWord( int iValue );
 void MessageWriteLong( int iValue);
+void MessageWriteLongLong( int64 iValue );
 void MessageWriteFloat( float flValue);
 void MessageWriteAngle( float flValue);
 void MessageWriteCoord( float flValue);
@@ -99,14 +130,7 @@ void MessageWriteBool( bool bValue );
 void MessageWriteUBitLong( unsigned int data, int numbits );
 void MessageWriteSBitLong( int data, int numbits );
 void MessageWriteBits( const void *pIn, int nBits );
-
-#ifndef NO_STEAM
-
-/// Returns Steam ID, given player index.   Returns an invalid SteamID upon
-/// failure
-extern CSteamID GetSteamIDForPlayerIndex( int iPlayerIndex );
-
-#endif
+void MessageWriteBitVecIntegral( const Vector& vecValue );
 
 
 // Bytewise
@@ -115,6 +139,7 @@ extern CSteamID GetSteamIDForPlayerIndex( int iPlayerIndex );
 #define WRITE_SHORT		(MessageWriteShort)
 #define WRITE_WORD		(MessageWriteWord)
 #define WRITE_LONG		(MessageWriteLong)
+#define WRITE_LONGLONG	(MessageWriteLongLong)
 #define WRITE_FLOAT		(MessageWriteFloat)
 #define WRITE_ANGLE		(MessageWriteAngle)
 #define WRITE_COORD		(MessageWriteCoord)
@@ -130,5 +155,6 @@ extern CSteamID GetSteamIDForPlayerIndex( int iPlayerIndex );
 #define WRITE_UBITLONG	(MessageWriteUBitLong)
 #define WRITE_SBITLONG	(MessageWriteSBitLong)
 #define WRITE_BITS		(MessageWriteBits)
+#define WRITE_VEC3_INTEGRAL  (MessageWriteBitVecIntegral)
 
 #endif		//ENGINECALLBACK_H

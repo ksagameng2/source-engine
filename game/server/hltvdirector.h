@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -11,7 +11,7 @@
 #pragma once
 #endif
 
-#include "GameEventListener.h"
+#include "gameeventlistener.h"
 #include <igamesystem.h>
 #include <ihltvdirector.h>
 #include <ihltv.h>

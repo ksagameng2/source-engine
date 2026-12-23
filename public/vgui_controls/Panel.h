@@ -185,6 +185,7 @@ public:
 	int GetYPos();
 	void SetSize(int wide,int tall);	// sets size of panel
 	void GetSize(int &wide, int &tall);	// gets size of panel
+	bool LookupElementBounds( const char *elementName, int &x, int &y, int &wide, int &tall ) { return false; }
 	void SetBounds(int x, int y, int wide, int tall);		// combination of SetPos/SetSize
 	void GetBounds(int &x, int &y, int &wide, int &tall);	// combination of GetPos/GetSize
 	int  GetWide();	// returns width of panel
@@ -613,6 +614,9 @@ public:
 	// If this is set, then the drag drop won't occur until the mouse leaves the drag panels current rectangle
 	void		SetStartDragWhenMouseExitsPanel( bool state );
 	bool		IsStartDragWhenMouseExitsPanel() const;
+
+	// Forces context ID for this panel and all children below it
+	void		SetMessageContextId_R( int nContextID );
 
 	void		DisableMouseInputForThisPanel( bool bDisable );
 	bool		IsMouseInputDisabledForThisPanel() const;

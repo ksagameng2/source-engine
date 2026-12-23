@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -7,19 +7,12 @@
 #include "audio_pch.h"
 #include <OpenAL/al.h>
 #include <OpenAL/alc.h>
-#ifdef OSX
-#include <OpenAL/MacOSX_OALExtensions.h>
-#endif
 
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-#ifndef DEDICATED  // have to test this because VPC is forcing us to compile this file.
-
 extern bool snd_firsttime;
-extern bool MIX_ScaleChannelVolume( paintbuffer_t *ppaint, channel_t *pChannel, int volume[CCHANVOLUMES], int mixchans );
-extern void S_SpatializeChannel( int volume[6], int master_vol, const Vector *psourceDir, float gain, float mono );
 
 #define NUM_BUFFERS_SOURCES		128
 #define	BUFF_MASK				(NUM_BUFFERS_SOURCES - 1 )
@@ -46,19 +39,11 @@ public:
 	bool		Should3DMix( void );
 	void		StopAllSounds( void );
 
-	int			PaintBegin( float mixAheadTime, int soundtime, int paintedtime );
+	int64		PaintBegin( float mixAheadTime, int64 soundtime, int64 paintedtime );
 	void		ClearBuffer( void );
 	void		UpdateListener( const Vector& position, const Vector& forward, const Vector& right, const Vector& up );
-	void		MixBegin( int sampleCount );
-	void		MixUpsample( int sampleCount, int filtertype );
-	void		Mix8Mono( channel_t *pChannel, char *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress );
-	void		Mix8Stereo( channel_t *pChannel, char *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress );
-	void		Mix16Mono( channel_t *pChannel, short *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress );
-	void		Mix16Stereo( channel_t *pChannel, short *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress );
 
 	void		TransferSamples( int end );
-	void		SpatializeChannel( int volume[CCHANVOLUMES/2], int master_vol, const Vector& sourceDir, float gain, float mono);
-	void		ApplyDSPEffects( int idsp, portable_samplepair_t *pbuffront, portable_samplepair_t *pbufrear, portable_samplepair_t *pbufcenter, int samplecount );
 
 	const char *DeviceName( void )			{ return "OpenAL"; }
 	int			DeviceChannels( void )		{ return 2; }
@@ -83,13 +68,12 @@ private:
 	int			m_buffersSent;
 	int			m_buffersCompleted;
 	int			m_pauseCount;
-	bool		m_bSoundsShutdown;
 };
 
 
 IAudioDevice *Audio_CreateOpenALDevice( void )
 {
-	CAudioDeviceOpenAL *wave = NULL;
+	static CAudioDeviceOpenAL *wave = NULL;
 	if ( !wave )
 	{
 		wave = new CAudioDeviceOpenAL;
@@ -104,9 +88,6 @@ IAudioDevice *Audio_CreateOpenALDevice( void )
 	return NULL;
 }
 
-
-void OnSndSurroundCvarChanged( IConVar *pVar, const char *pOldString, float flOldValue );
-void OnSndSurroundLegacyChanged( IConVar *pVar, const char *pOldString, float flOldValue );
 
 //-----------------------------------------------------------------------------
 // Init, shutdown
@@ -123,16 +104,6 @@ bool CAudioDeviceOpenAL::Init( void )
 	m_buffersSent = 0;
 	m_buffersCompleted = 0;
 	m_pauseCount = 0;
-	m_bSoundsShutdown = false;
-	
-	static bool first = true;
-	if ( first )
-	{
-		snd_surround.SetValue( 2 );
-		snd_surround.InstallChangeCallback( &OnSndSurroundCvarChanged );
-		snd_legacy_surround.InstallChangeCallback( &OnSndSurroundLegacyChanged );
-		first = false;
-	}
 	
 	OpenWaveOut();
 
@@ -236,7 +207,6 @@ void CAudioDeviceOpenAL::CloseWaveOut( void )
 		ALCcontext  *context = NULL;
 		ALCdevice  *device = NULL;
 	
-		m_bSoundsShutdown = true;
 		alSourceStop( m_Source[0] );
 		
 		// Delete the Sources
@@ -268,13 +238,13 @@ void CAudioDeviceOpenAL::CloseWaveOut( void )
 //-----------------------------------------------------------------------------
 // Mixing setup
 //-----------------------------------------------------------------------------
-int CAudioDeviceOpenAL::PaintBegin( float mixAheadTime, int soundtime, int paintedtime )
+int64 CAudioDeviceOpenAL::PaintBegin( float mixAheadTime, int64 soundtime, int64 paintedtime )
 {
 	//  soundtime - total samples that have been played out to hardware at dmaspeed
 	//  paintedtime - total samples that have been mixed at speed
 	//  endtime - target for samples in mixahead buffer at speed
 
-	unsigned int endtime = soundtime + mixAheadTime * DeviceDmaSpeed();
+	int64 endtime = soundtime + mixAheadTime * DeviceDmaSpeed();
 	
 	int samps = DeviceSampleCount() >> (DeviceChannels()-1);
 
@@ -292,28 +262,12 @@ int CAudioDeviceOpenAL::PaintBegin( float mixAheadTime, int soundtime, int paint
 }
 
 
-#ifdef OSX
-ALvoid  alBufferDataStaticProc(const ALint bid, ALenum format, ALvoid* data, ALsizei size, ALsizei freq)
-{
-    static alBufferDataStaticProcPtr proc = NULL;
-    
-    if (proc == NULL) {
-        proc = (alBufferDataStaticProcPtr) alGetProcAddress((const ALCchar*) "alBufferDataStatic");
-    }
-    
-    if (proc)
-        proc(bid, format, data, size, freq);
-	
-}
-#endif
-
-
 //-----------------------------------------------------------------------------
 // Actually performs the mixing
 //-----------------------------------------------------------------------------
 void CAudioDeviceOpenAL::PaintEnd( void )
 {
-	if ( !m_sndBuffers /*|| m_bSoundsShutdown*/ )
+	if ( !m_sndBuffers )
 		return;
 	
 	ALint state;
@@ -322,25 +276,17 @@ void CAudioDeviceOpenAL::PaintEnd( void )
 	
 	int	cblocks = 4 << 1; 
 	ALint processed = 1;
-	ALuint lastUnqueuedBuffer = 0;
-	ALuint unqueuedBuffer = -1;
-	int nProcessedLoop = 200; // spin for a max of 200 times de-queing buffers, fixes a hang on exit
-	while ( processed > 0 && --nProcessedLoop > 0 )
+	while ( processed > 0 )
 	{
 		alGetSourcei( m_Source[ 0 ], AL_BUFFERS_PROCESSED, &processed);
-		error = alGetError();
-		if (error != AL_NO_ERROR)
-			break;
-		
 		if ( processed > 0 )
 		{
-			lastUnqueuedBuffer = unqueuedBuffer;
-			alSourceUnqueueBuffers( m_Source[ 0 ], 1, &unqueuedBuffer );
+			ALuint tempVal = 0;
+			alSourceUnqueueBuffers( m_Source[ 0 ], 1, &tempVal );
 			error = alGetError();
 			if ( error != AL_NO_ERROR && error != AL_INVALID_NAME ) 
 			{
 				DevMsg( "Error alSourceUnqueueBuffers %d\n", error );
-				break;
 			}
 			else
 			{
@@ -356,11 +302,7 @@ void CAudioDeviceOpenAL::PaintEnd( void )
 	while (((m_buffersSent - m_buffersCompleted) >> SAMPLE_16BIT_SHIFT) < cblocks)
 	{	
 		int iBuf = m_buffersSent&BUFF_MASK; 
-#ifdef OSX
-		alBufferDataStaticProc( m_Buffer[iBuf], AL_FORMAT_STEREO16, (char *)m_sndBuffers + iBuf*BUFFER_SIZE, BUFFER_SIZE, DeviceDmaSpeed() );
-#else
 		alBufferData( m_Buffer[iBuf], AL_FORMAT_STEREO16, (char *)m_sndBuffers + iBuf*BUFFER_SIZE, BUFFER_SIZE, DeviceDmaSpeed() );
-#endif
 		if ( (error = alGetError()) != AL_NO_ERROR ) 
 		{
 			DevMsg( "Error alBufferData %d %d\n", iBuf, error );
@@ -378,7 +320,7 @@ void CAudioDeviceOpenAL::PaintEnd( void )
 	alGetSourcei( m_Source[ 0 ], AL_SOURCE_STATE, &state);
 	if ( state != AL_PLAYING )
 	{
-		DevMsg( "Restarting sound playback\n" );
+		Warning( "Restarting sound playback\n" );
 		alSourcePlay( m_Source[0] );
 		if((error = alGetError()) != AL_NO_ERROR) 
 		{
@@ -420,9 +362,7 @@ void CAudioDeviceOpenAL::UnPause( void )
 	}
 	
 	if ( m_pauseCount == 0 )
-	{ 
 		alSourcePlay( m_Source[0] );
-	}
 }
 
 bool CAudioDeviceOpenAL::IsActive( void )
@@ -455,70 +395,6 @@ void CAudioDeviceOpenAL::UpdateListener( const Vector& position, const Vector& f
 }
 
 
-void CAudioDeviceOpenAL::MixBegin( int sampleCount )
-{
-	MIX_ClearAllPaintBuffers( sampleCount, false );
-}
-
-
-void CAudioDeviceOpenAL::MixUpsample( int sampleCount, int filtertype )
-{
-	paintbuffer_t *ppaint = MIX_GetCurrentPaintbufferPtr();
-	int ifilter = ppaint->ifilter;
-	
-	Assert (ifilter < CPAINTFILTERS);
-
-	S_MixBufferUpsample2x( sampleCount, ppaint->pbuf, &(ppaint->fltmem[ifilter][0]), CPAINTFILTERMEM, filtertype );
-
-	ppaint->ifilter++;
-}
-
-void CAudioDeviceOpenAL::Mix8Mono( channel_t *pChannel, char *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress )
-{
-	int volume[CCHANVOLUMES];
-	paintbuffer_t *ppaint = MIX_GetCurrentPaintbufferPtr();
-
-	if (!MIX_ScaleChannelVolume( ppaint, pChannel, volume, 1))
-		return;
-
-	Mix8MonoWavtype( pChannel, ppaint->pbuf + outputOffset, volume, (byte *)pData, inputOffset, rateScaleFix, outCount );
-}
-
-
-void CAudioDeviceOpenAL::Mix8Stereo( channel_t *pChannel, char *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress )
-{
-	int volume[CCHANVOLUMES];
-	paintbuffer_t *ppaint = MIX_GetCurrentPaintbufferPtr();
-
-	if (!MIX_ScaleChannelVolume( ppaint, pChannel, volume, 2 ))
-		return;
-
-	Mix8StereoWavtype( pChannel, ppaint->pbuf + outputOffset, volume, (byte *)pData, inputOffset, rateScaleFix, outCount );
-}
-
-
-void CAudioDeviceOpenAL::Mix16Mono( channel_t *pChannel, short *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress )
-{
-	int volume[CCHANVOLUMES];
-	paintbuffer_t *ppaint = MIX_GetCurrentPaintbufferPtr();
-
-	if (!MIX_ScaleChannelVolume( ppaint, pChannel, volume, 1 ))
-		return;
-
-	Mix16MonoWavtype( pChannel, ppaint->pbuf + outputOffset, volume, pData, inputOffset, rateScaleFix, outCount );
-}
-
-
-void CAudioDeviceOpenAL::Mix16Stereo( channel_t *pChannel, short *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress )
-{
-	int volume[CCHANVOLUMES];
-	paintbuffer_t *ppaint = MIX_GetCurrentPaintbufferPtr();
-
-	if (!MIX_ScaleChannelVolume( ppaint, pChannel, volume, 2 ))
-		return;
-
-	Mix16StereoWavtype( pChannel, ppaint->pbuf + outputOffset, volume, pData, inputOffset, rateScaleFix, outCount );
-}
 
 
 void CAudioDeviceOpenAL::ChannelReset( int entnum, int channelIndex, float distanceMod )
@@ -528,8 +404,8 @@ void CAudioDeviceOpenAL::ChannelReset( int entnum, int channelIndex, float dista
 
 void CAudioDeviceOpenAL::TransferSamples( int end )
 {
-	int		lpaintedtime = g_paintedtime;
-	int		endtime = end;
+	int64	lpaintedtime = g_paintedtime;
+	int64	endtime = end;
 	
 	// resumes playback...
 
@@ -539,73 +415,8 @@ void CAudioDeviceOpenAL::TransferSamples( int end )
 	}
 }
 
-void CAudioDeviceOpenAL::SpatializeChannel( int volume[CCHANVOLUMES/2], int master_vol, const Vector& sourceDir, float gain, float mono )
-{
-	VPROF("CAudioDeviceOpenAL::SpatializeChannel");
-	S_SpatializeChannel( volume, master_vol, &sourceDir, gain, mono );
-}
 
 void CAudioDeviceOpenAL::StopAllSounds( void )
 {
-	m_bSoundsShutdown = true;
 	alSourceStop( m_Source[0] );
 }
-
-
-
-void CAudioDeviceOpenAL::ApplyDSPEffects( int idsp, portable_samplepair_t *pbuffront, portable_samplepair_t *pbufrear, portable_samplepair_t *pbufcenter, int samplecount )
-{
-	//SX_RoomFX( endtime, filter, timefx );
-	DSP_Process( idsp, pbuffront, pbufrear, pbufcenter, samplecount );
-}
-
-
-static uint32 GetOSXSpeakerConfig()
-{
-	return 2;
-}
-
-static uint32 GetSpeakerConfigForSurroundMode( int surroundMode, const char **pConfigDesc )
-{
-	uint32 newSpeakerConfig = 2;
-	*pConfigDesc = "stereo speaker";
-	return newSpeakerConfig;
-}
-
-
-
-void OnSndSurroundCvarChanged( IConVar *pVar, const char *pOldString, float flOldValue )
-{
-	// if the old value is -1, we're setting this from the detect routine for the first time
-	// no need to reset the device
-	if ( flOldValue == -1 )
-		return;
-	
-	// get the user's previous speaker config
-	uint32 speaker_config = GetOSXSpeakerConfig();
-	
-	// get the new config
-	uint32 newSpeakerConfig = 0;
-	const char *speakerConfigDesc = "";
-	
-	ConVarRef var( pVar );
-	newSpeakerConfig = GetSpeakerConfigForSurroundMode( var.GetInt(), &speakerConfigDesc );
-	// make sure the config has changed
-	if (newSpeakerConfig == speaker_config)
-		return;
-	
-	// set new configuration
-	//SetWindowsSpeakerConfig(newSpeakerConfig);
-	
-	Msg("Speaker configuration has been changed to %s.\n", speakerConfigDesc);
-	
-	// restart sound system so it takes effect
-	//g_pSoundServices->RestartSoundSystem();
-}
-
-void OnSndSurroundLegacyChanged( IConVar *pVar, const char *pOldString, float flOldValue )
-{
-}
-
-#endif // !DEDICATED
-

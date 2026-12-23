@@ -23,6 +23,8 @@
 // Main interface for input. This is a low-level interface
 //-----------------------------------------------------------------------------
 #define INPUTSYSTEM_INTERFACE_VERSION	"InputSystemVersion001"
+FORWARD_DECLARE_HANDLE( InputContextHandle_t );
+
 abstract_class IInputSystem : public IAppSystem
 {
 public:
@@ -130,6 +132,7 @@ public:
 
 	virtual ISteamController* SteamControllerInterface() = 0;
 	virtual uint32 GetNumSteamControllersConnected() = 0;
+	virtual int GetControllerTypeForSlot( int nSlot ) { return 0; }
 	virtual bool IsSteamControllerActive() = 0;
 	virtual bool IsSteamControllerConnected() = 0;
 	virtual int GetSteamControllerIndexForSlot( int nSlot ) = 0;

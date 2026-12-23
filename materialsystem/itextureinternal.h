@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -15,7 +15,6 @@
 
 #include "materialsystem/itexture.h"
 #include "shaderapi/ishaderapi.h"
-#include "tier1/utlmap.h"
 
 class Vector;
 enum Sampler_t;
@@ -34,19 +33,12 @@ enum RenderTargetType_t
 	RENDER_TARGET_ONLY_DEPTH = 4,
 };
 
-enum ResidencyType_t
-{
-	RESIDENT_NONE,
-	RESIDENT_PARTIAL,
-	RESIDENT_FULL
-};
-
 abstract_class ITextureInternal : public ITexture
 {
 public:
 
-	virtual void Bind( Sampler_t sampler ) = 0;
-	virtual void Bind( Sampler_t sampler1, int nFrame, Sampler_t sampler2 = (Sampler_t) -1 ) = 0;
+	virtual void Bind( Sampler_t sampler, TextureBindFlags_t nBindFlags ) = 0;
+	virtual void Bind( Sampler_t sampler1, TextureBindFlags_t nBindFlags, int nFrame, Sampler_t sampler2 = SHADER_SAMPLER_INVALID ) = 0;
 
 	// Methods associated with reference counting
 	virtual int GetReferenceCount() = 0;
@@ -57,14 +49,14 @@ public:
 	virtual bool SetRenderTarget( int nRenderTargetID ) = 0;
 
 	// Releases the texture's hw memory
-	virtual void ReleaseMemory() = 0;
+	virtual void Release() = 0;
 
 	// Called before Download() on restore. Gives render targets a change to change whether or
 	// not they force themselves to have a separate depth buffer due to AA.
 	virtual void OnRestore() = 0;
 
 	// Resets the texture's filtering and clamping mode
-	virtual void SetFilteringAndClampingMode( bool bOnlyLodValues = false ) = 0;
+	virtual void SetFilteringAndClampingMode() = 0;
 
 	// Used by tools.... loads up the non-fallback information about the texture 
 	virtual void Precache() = 0;
@@ -94,8 +86,7 @@ public:
 		int					h,
 		int					d,
 		ImageFormat			fmt, 
-		int					nFlags,
-		ITextureRegenerator *generator = NULL);
+		int					nFlags );
 
 	static ITextureInternal *CreateRenderTarget( 
 		const char *pRTName, // NULL for an auto-generated name.
@@ -105,7 +96,8 @@ public:
 		ImageFormat fmt, 
 		RenderTargetType_t type,
 		unsigned int textureFlags, 
-		unsigned int renderTargetFlags );
+		unsigned int renderTargetFlags,
+		bool bMultipleTargets );
 
 	static void ChangeRenderTarget(
 		ITextureInternal *pTexture,
@@ -122,7 +114,7 @@ public:
 		const char *pTextureGroupName,
 		ShaderAPITextureHandle_t hTexture );
 
-	static void Destroy( ITextureInternal *pTexture, bool bSkipTexMgrCheck = false );
+	static void Destroy( ITextureInternal *pTexture );
 
 	// Set this as the render target, return false for failure
 	virtual bool SetRenderTarget( int nRenderTargetID, ITexture* pDepthTexture ) = 0;
@@ -141,18 +133,11 @@ public:
 	// Reload any files the texture is responsible for.
 	virtual void ReloadFilesInList( IFileList *pFilesToReload ) = 0;
 
-	virtual bool AsyncReadTextureFromFile( IVTFTexture* pVTFTexture, unsigned int nAdditionalCreationFlags ) = 0;
-	virtual void AsyncCancelReadTexture() = 0;
+	virtual bool IsMultiRenderTarget( void ) = 0;
 
-	// Map and unmap. These can fail. And can cause a very significant perf penalty. Be very careful with them.
-	virtual void Map( void** pOutDst, int* pOutPitch ) = 0;
-	virtual void Unmap() = 0;
-
-	// Texture streaming!
-	virtual ResidencyType_t GetCurrentResidence() const = 0;
-	virtual ResidencyType_t GetTargetResidence() const = 0;
-	virtual bool MakeResident( ResidencyType_t newResidence ) = 0;
-	virtual void UpdateLodBias() = 0;
+#ifdef _PS3
+	virtual void Ps3gcmRawBufferAlias( char const *pRTName ) = 0;
+#endif
 };
 
 inline bool IsTextureInternalEnvCubemap( const ITextureInternal *pTexture )
@@ -183,8 +168,5 @@ inline char *NormalizeTextureName( const char *pName, char *pOutName, int nOutNa
 
 	return pOutName;
 }
-
-extern ConVar mat_texture_tracking;
-extern CUtlMap<ITexture*, CInterlockedInt> *g_pTextureRefList;
 
 #endif // ITEXTUREINTERNAL_H

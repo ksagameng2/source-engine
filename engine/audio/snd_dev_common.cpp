@@ -1,10 +1,15 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright � 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Device Common Base Class.
 //
 //=====================================================================================//
 
 #include "audio_pch.h"
+#include "../../cl_splitscreen.h"
+
+// NOTE: This has to be the last file included!
+#include "tier0/memdbgon.h"
+
 
 #define ISPEAKER_RIGHT_FRONT	0
 #define ISPEAKER_LEFT_FRONT		1
@@ -12,7 +17,7 @@
 #define ISPEAKER_LEFT_REAR		3
 #define ISPEAKER_CENTER_FRONT	4
 
-extern Vector		listener_right;
+extern Vector		listener_right[ MAX_SPLITSCREEN_CLIENTS ];
 
 extern void DEBUG_StartSoundMeasure(int type, int samplecount );
 extern void DEBUG_StopSoundMeasure(int type, int samplecount );
@@ -51,9 +56,9 @@ static float XfadeSpeakerVolToMono( float scale, float xfade, float ispeaker, fl
 		float scale_targets2ch[] = {0.9, 0.9, 0.0, 0.0};	// RF, LF, RR, LR
 
 		if ( fmix2channels )
-			scale_target = scale_targets2ch[clamp(FastFloatToSmallInt(ispeaker), 0, 3)];
+			scale_target = scale_targets2ch[(int)clamp(ispeaker, 0, 3)];
 		else
-			scale_target = scale_targets[clamp(FastFloatToSmallInt(ispeaker), 0, 3)];
+			scale_target = scale_targets[(int)clamp(ispeaker, 0, 3)];
 
 		goto XfadeExit;
 	}
@@ -62,7 +67,7 @@ static float XfadeSpeakerVolToMono( float scale, float xfade, float ispeaker, fl
 	{
 		// mono sound distribution:
 		float scale_targets[] = {0.9, 0.9, 0.5, 0.5, 0.9};	// RF, LF, RR, LR, FC
-		scale_target = scale_targets[(int)clamp(FastFloatToSmallInt(ispeaker), 0, 4)];
+		scale_target = scale_targets[(int)clamp(ispeaker, 0, 4)];
 		goto XfadeExit;
 	}
 
@@ -121,14 +126,14 @@ static float GetSpeakerVol( float yaw_source, float pitch_source, float mono, fl
 		xfade  = ( pitch_angle - PITCH_ANGLE_THRESHOLD ) / ( 90.0 - PITCH_ANGLE_THRESHOLD );	// 0.0 -> 1.0 as angle 45->90	
 
 		mono += xfade;
-		mono = clamp(mono, 0.0f, 1.0f);
+		mono = clamp(mono, 0.0, 1.0);
 	}
 	
 	if ( cspeaker == 2 )
 	{
 		// 2 speaker (headphone) mix: speakers opposing, at 0 & 180 degrees
 
-		scale = (1.0 - powf(adif/180.0, VOLCURVEPOWER));
+		scale = (1.0 - FastPow(adif/180.0, VOLCURVEPOWER));
 
 		goto GetVolExit;
 	}
@@ -142,7 +147,7 @@ static float GetSpeakerVol( float yaw_source, float pitch_source, float mono, fl
 		// scale ranges from 0.0 (at 90 degree difference between source and speaker)
 		// to 1.0 (0 degree difference between source and speaker)
 
-		scale = (1.0 - powf(adif/90.0, VOLCURVEPOWER));
+		scale = (1.0 - FastPow(adif/90.0, VOLCURVEPOWER));
 	
 		goto GetVolExit;
 	}
@@ -160,7 +165,7 @@ static float GetSpeakerVol( float yaw_source, float pitch_source, float mono, fl
 	case ISPEAKER_LEFT_REAR:
 		{
 			// rear speakers get +/- 90 degrees of linear scaling...
-			scale = (1.0 - powf(adif/90.0, VOLCURVEPOWER));
+			scale = (1.0 - FastPow(adif/90.0, VOLCURVEPOWER));
 			break;
 		}
 
@@ -170,7 +175,7 @@ static float GetSpeakerVol( float yaw_source, float pitch_source, float mono, fl
 			if (adif > 45.0)
 				goto GetVolExit;	// 0.0 scale
 
-			scale = (1.0 - powf(adif/45.0, VOLCURVEPOWER));
+			scale = (1.0 - FastPow(adif/45.0, VOLCURVEPOWER));
 			break;
 		}
 	case ISPEAKER_RIGHT_FRONT:
@@ -183,7 +188,7 @@ static float GetSpeakerVol( float yaw_source, float pitch_source, float mono, fl
 					if (adif > 75.0)
 						goto GetVolExit;	// 0.0 scale
 
-					scale = (1.0 - powf(adif/75.0, VOLCURVEPOWER));
+					scale = (1.0 - FastPow(adif/75.0, VOLCURVEPOWER));
 			}
 /*
 			if (yaw_source > yaw_speaker && yaw_source < (yaw_speaker + 90.0))
@@ -193,13 +198,13 @@ static float GetSpeakerVol( float yaw_source, float pitch_source, float mono, fl
 				if (adif > 45.0)
 					goto GetVolExit;	// 0.0 scale
 
-					scale = (1.0 - powf(adif/45.0, VOLCURVEPOWER));
+					scale = (1.0 - FastPow(adif/45.0, VOLCURVEPOWER));
 			}
 */
 			else
 			{
 				// sound source is CW from right speaker, apply scaling over 90 degrees...
-				scale = (1.0 - powf(adif/90.0, VOLCURVEPOWER));
+				scale = (1.0 - FastPow(adif/90.0, VOLCURVEPOWER));
 			}
 
 			break;
@@ -215,7 +220,7 @@ static float GetSpeakerVol( float yaw_source, float pitch_source, float mono, fl
 				if (adif > 75.0)
 					goto GetVolExit;	// 0.0 scale
 
-				scale = (1.0 - powf(adif/75.0, VOLCURVEPOWER));
+				scale = (1.0 - FastPow(adif/75.0, VOLCURVEPOWER));
 
 			}
 /*
@@ -226,14 +231,14 @@ static float GetSpeakerVol( float yaw_source, float pitch_source, float mono, fl
 				if (adif > 45.0)
 					goto GetVolExit;	// 0.0 scale
 
-				scale = (1.0 - powf(adif/45.0, VOLCURVEPOWER));
+				scale = (1.0 - FastPow(adif/45.0, VOLCURVEPOWER));
 
 			}
 */
 			else
 			{
 				// sound source is CW from right speaker, apply scaling over 90 degrees...
-				scale = (1.0 - powf(adif/90.0, VOLCURVEPOWER));
+				scale = (1.0 - FastPow(adif/90.0, VOLCURVEPOWER));
 			}
 			break;
 		}
@@ -256,9 +261,9 @@ GetVolExit:
 // determine proportion of volume for sound in FL, FC, FR, RL, RR quadrants
 // Scale this proportion by the distance scalar 'gain'
 // If sound has 'mono' radius, blend sound to mono over 50% of radius.
-void CAudioDeviceBase::SpatializeChannel( int volume[CCHANVOLUMES/2], int master_vol, const Vector& sourceDir, float gain, float mono )
+void CAudioDeviceBase::SpatializeChannel( int nSlot, int volume[CCHANVOLUMES/2], int master_vol, const Vector& sourceDir, float gain, float mono, int nWaveType )
 {
-	VPROF("CAudioDeviceBase::SpatializeChannel");
+	VPROF("CAudioDeviceBase::SpatializeChannel - 1");
 	float rfscale, rrscale, lfscale, lrscale, fcscale;
 
 	fcscale = rfscale = lfscale = rrscale = lrscale = 0.0;	
@@ -288,8 +293,8 @@ void CAudioDeviceBase::SpatializeChannel( int volume[CCHANVOLUMES/2], int master
 	Vector source2d;
 	float listener_yaw;
 
-	source2d.x = listener_right.x;
-	source2d.y = listener_right.y;
+	source2d.x = listener_right[ nSlot ].x;
+	source2d.y = listener_right[ nSlot ].y;
 	source2d.z = 0.0;
 
 	VectorNormalize(source2d);
@@ -341,7 +346,7 @@ void CAudioDeviceBase::SpatializeChannel( int volume[CCHANVOLUMES/2], int master
 		goto SpatialExit;
 	}
 
-	if ( m_bSurround && !m_bSurroundCenter )
+	if ( m_bSurround && (nWaveType == CHAR_DIRSTEREO || !m_bSurroundCenter) )
 	{
 		// 4 ch surround
 
@@ -410,6 +415,159 @@ SpatialExit:
 	}
 }
 
+//////////////////////////////////////////////////////////////////////////
+// float only version
+//////////////////////////////////////////////////////////////////////////
+void CAudioDeviceBase::SpatializeChannel( int nSlot, float volume[CCHANVOLUMES/2], const Vector& sourceDir, float mono, float flRearToStereoScale /* = 0.75 */ )
+{
+	VPROF("CAudioDeviceBase::SpatializeChannel - 2");
+
+	float rfscale, rrscale, lfscale, lrscale, fcscale;
+
+	fcscale = rfscale = lfscale = rrscale = lrscale = 0.0;	
+
+	// clear volumes
+
+	for (int i = 0; i < CCHANVOLUMES/2; i++)
+		volume[i] = 0;
+
+	// linear crossfader for 2, 4 or 5 speakers, using polar coord. separation angle as linear basis
+
+	// get pitch & yaw angle from listener origin to sound source
+
+	QAngle angles;
+	float pitch;
+	float source_yaw;
+	float yaw;
+
+	// sourceDir = sourcePos - playerPos
+	VectorAngles(sourceDir, angles);
+
+	pitch		= angles[PITCH];
+	source_yaw	= angles[YAW];
+
+	// get 2d listener yaw angle from listener right
+
+	QAngle angles2d;
+	Vector source2d;
+	float listener_yaw;
+
+	source2d.x = listener_right[ nSlot ].x;
+	source2d.y = listener_right[ nSlot ].y;
+	source2d.z = 0.0;
+
+	VectorNormalize(source2d);
+
+	// convert right vector to euler angles (yaw & pitch)
+
+	VectorAngles(source2d, angles2d);
+
+	listener_yaw = angles2d[YAW];
+
+	// get yaw of sound source, with listener_yaw as reference 0.
+
+	yaw = source_yaw - listener_yaw;
+
+	if (yaw < 0)
+		yaw += 360;
+
+	if ( !m_bSurround )
+	{
+		// 2 ch stereo mixing
+
+		if ( m_bHeadphone )
+		{
+			// headphone mix: (NO HRTF)
+
+			rfscale = GetSpeakerVol( yaw, pitch, mono, 0.0,  ISPEAKER_RIGHT_FRONT, 2, false);
+			lfscale = GetSpeakerVol( yaw, pitch, mono, 180.0, ISPEAKER_LEFT_FRONT, 2, false );
+		}
+		else
+		{
+			// stereo speakers at 45 & 135 degrees: (mono sounds mix down to 2 channels)
+
+			rfscale = GetSpeakerVol( yaw, pitch, mono, 45.0,  ISPEAKER_RIGHT_FRONT, 4, true );
+			lfscale = GetSpeakerVol( yaw, pitch, mono, 135.0, ISPEAKER_LEFT_FRONT, 4, true );
+			rrscale = GetSpeakerVol( yaw, pitch, mono, 315.0, ISPEAKER_RIGHT_REAR, 4, true );
+			lrscale = GetSpeakerVol( yaw, pitch, mono, 225.0, ISPEAKER_LEFT_REAR, 4, true );
+
+			// add sounds coming from rear (quieter)
+
+			rfscale = clamp((rfscale + rrscale * flRearToStereoScale ), 0.0, 1.0); 
+			lfscale = clamp((lfscale + lrscale * flRearToStereoScale ), 0.0, 1.0);		
+
+			rrscale = 0;
+			lrscale = 0;
+
+			//DevMsg("lfscale=%f rfscale=%f lrscale=%f rrscale=%f\n",lfscale,rfscale,lrscale,rrscale);
+			//DevMsg("pitch=%f yaw=%f \n",pitch, yaw);
+		}
+		goto SpatialExit;
+	}
+
+	if ( m_bSurround && !m_bSurroundCenter )
+	{
+		// 4 ch surround
+
+		// linearly scale with radial distance from asource to FR, FL, RR, RL
+		// where FR = 45 degrees, FL = 135, RR = 315 (-45), RL = 225 (-135)
+
+		rfscale = GetSpeakerVol( yaw, pitch, mono, 45.0,  ISPEAKER_RIGHT_FRONT, 4, false );
+		lfscale = GetSpeakerVol( yaw, pitch, mono, 135.0, ISPEAKER_LEFT_FRONT, 4, false );
+		rrscale = GetSpeakerVol( yaw, pitch, mono, 315.0, ISPEAKER_RIGHT_REAR, 4, false );
+		lrscale = GetSpeakerVol( yaw, pitch, mono, 225.0, ISPEAKER_LEFT_REAR, 4, false );
+
+		// DevMsg("lfscale=%f rfscale=%f lrscale=%f rrscale=%f\n",lfscale,rfscale,lrscale,rrscale);
+		// DevMsg("pitch=%f yaw=%f \n",pitch, yaw);
+
+		goto SpatialExit;
+	}
+
+	if ( m_bSurround && m_bSurroundCenter )
+	{
+		// 5 ch surround
+
+		// linearly scale with radial distance from asource to FR, FC, FL, RR, RL
+		// where FR = 45 degrees, FC = 90, FL = 135, RR = 315 (-45), RL = 225 (-135)
+
+		rfscale = GetSpeakerVol( yaw, pitch, mono, 45.0, ISPEAKER_RIGHT_FRONT, 5, false );
+		fcscale = GetSpeakerVol( yaw, pitch, mono, 90.0, ISPEAKER_CENTER_FRONT, 5, false );
+		lfscale = GetSpeakerVol( yaw, pitch, mono, 135.0, ISPEAKER_LEFT_FRONT, 5, false );
+		rrscale = GetSpeakerVol( yaw, pitch, mono, 315.0, ISPEAKER_RIGHT_REAR, 5, false );
+		lrscale = GetSpeakerVol( yaw, pitch, mono, 225.0, ISPEAKER_LEFT_REAR, 5, false );
+
+		//DevMsg("lfscale=%f center= %f rfscale=%f lrscale=%f rrscale=%f\n",lfscale,fcscale, rfscale,lrscale,rrscale);
+		//DevMsg("pitch=%f yaw=%f \n",pitch, yaw);
+
+		goto SpatialExit;
+	}
+
+SpatialExit:
+
+	volume[IFRONT_RIGHT] = rfscale;
+	volume[IFRONT_LEFT] =  lfscale;
+
+	volume[IFRONT_RIGHT] = clamp( volume[IFRONT_RIGHT], 0.0, 1.0 );
+	volume[IFRONT_LEFT]  = clamp( volume[IFRONT_LEFT], 0.0, 1.0 );
+
+	if ( m_bSurround )
+	{
+		volume[IREAR_RIGHT] = rrscale;
+		volume[IREAR_LEFT] =  lrscale;
+
+		volume[IREAR_RIGHT] = clamp( volume[IREAR_RIGHT], 0.0, 1.0 );
+		volume[IREAR_LEFT]  = clamp( volume[IREAR_LEFT], 0.0, 1.0 );
+
+		if ( m_bSurroundCenter )
+		{
+			volume[IFRONT_CENTER] = fcscale;
+			volume[IFRONT_CENTER0] = 0.0;
+
+			volume[IFRONT_CENTER] = clamp( volume[IFRONT_CENTER], 0.0, 1.0);
+		}
+	}
+}
+
 void CAudioDeviceBase::ApplyDSPEffects( int idsp, portable_samplepair_t *pbuffront, portable_samplepair_t *pbufrear, portable_samplepair_t *pbufcenter, int samplecount)
 {
 	VPROF("CAudioDeviceBase::ApplyDSPEffects");
@@ -427,6 +585,8 @@ void CAudioDeviceBase::MixBegin( int sampleCount )
 
 void CAudioDeviceBase::MixUpsample( int sampleCount, int filtertype )
 {
+	VPROF( "CAudioDeviceBase::MixUpsample" );
+
 	paintbuffer_t *pPaint = MIX_GetCurrentPaintbufferPtr();
 	int ifilter = pPaint->ifilter;
 
@@ -452,6 +612,8 @@ void CAudioDeviceBase::MixUpsample( int sampleCount, int filtertype )
 
 void CAudioDeviceBase::Mix8Mono( channel_t *pChannel, char *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress )
 {
+	VPROF( "CAudioDeviceBase::Mix8Mono" );
+
 	int volume[CCHANVOLUMES];
 
 	paintbuffer_t *pPaint = MIX_GetCurrentPaintbufferPtr();
@@ -482,6 +644,8 @@ void CAudioDeviceBase::Mix8Mono( channel_t *pChannel, char *pData, int outputOff
 
 void CAudioDeviceBase::Mix8Stereo( channel_t *pChannel, char *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress )
 {
+	VPROF( "CAudioDeviceBase::Mix8Stereo" );
+
 	int volume[CCHANVOLUMES];
 
 	paintbuffer_t *pPaint = MIX_GetCurrentPaintbufferPtr();
@@ -512,6 +676,8 @@ void CAudioDeviceBase::Mix8Stereo( channel_t *pChannel, char *pData, int outputO
 
 void CAudioDeviceBase::Mix16Mono( channel_t *pChannel, short *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress )
 {
+	VPROF( "CAudioDeviceBase::Mix16Mono" );
+
 	int volume[CCHANVOLUMES];
 
 	paintbuffer_t *pPaint = MIX_GetCurrentPaintbufferPtr();
@@ -542,6 +708,8 @@ void CAudioDeviceBase::Mix16Mono( channel_t *pChannel, short *pData, int outputO
 
 void CAudioDeviceBase::Mix16Stereo( channel_t *pChannel, short *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress )
 {
+	VPROF( "CAudioDeviceBase::Mix16Stereo" );
+
 	int volume[CCHANVOLUMES];
 
 	paintbuffer_t *pPaint = MIX_GetCurrentPaintbufferPtr();
@@ -583,10 +751,10 @@ public:
 	bool		Should3DMix( void ) { return false; }
 	void		StopAllSounds( void ) {}
 	
-	int			PaintBegin( float, int, int ) { return 0; }
+	int64		PaintBegin( float, int64, int64 ) { return 0; }
 	void		PaintEnd( void ) {}
 
-	void		SpatializeChannel( int volume[CCHANVOLUMES/2], int master_vol, const Vector& sourceDir, float gain, float mono ) {}
+	void		SpatializeChannel( int nSlot, int volume[CCHANVOLUMES/2], int master_vol, const Vector& sourceDir, float gain, float mono, int nWaveType ) {}
 	void		ApplyDSPEffects( int idsp, portable_samplepair_t *pbuffront, portable_samplepair_t *pbufrear, portable_samplepair_t *pbufcenter, int samplecount ) {}
 	int			GetOutputPosition( void ) { return 0; }
 	void		ClearBuffer( void ) {}

@@ -12,10 +12,17 @@
 
 ConVar snd_refdist( "snd_refdist", "36", FCVAR_CHEAT);
 ConVar snd_refdb( "snd_refdb", "60", FCVAR_CHEAT );
+float snd_refdb_dist_mult = pow( 10.0f, 60.0f / 20.0f );
 ConVar snd_foliage_db_loss( "snd_foliage_db_loss", "4", FCVAR_CHEAT ); 
 ConVar snd_gain( "snd_gain", "1", FCVAR_CHEAT );
 ConVar snd_gain_max( "snd_gain_max", "1", FCVAR_CHEAT );
 ConVar snd_gain_min( "snd_gain_min", "0.01", FCVAR_CHEAT );
+
+// precomputed Db multipliers
+void DbReferenceChanged( IConVar *var, const char *pOldValue, float flOldValue )
+{
+	snd_refdb_dist_mult = pow( 10.0f, snd_refdb.GetFloat() / 20.0f );
+}
 
 // calculate gain based on atmospheric attenuation.
 // as gain excedes threshold, round off (compress) towards 1.0 using spline
@@ -31,6 +38,8 @@ ConVar snd_gain_min( "snd_gain_min", "0.01", FCVAR_CHEAT );
 #define SNDLVL_TO_DIST_MULT( sndlvl ) ( sndlvl ? ((pow( 10.0f, snd_refdb.GetFloat() / 20 ) / pow( 10.0f, (float)sndlvl / 20 )) / snd_refdist.GetFloat()) : 0 )
 #define DIST_MULT_TO_SNDLVL( dist_mult ) (soundlevel_t)(int)( dist_mult ? ( 20 * log10( pow( 10.0f, snd_refdb.GetFloat() / 20 ) / (dist_mult * snd_refdist.GetFloat()) ) ) : 0 )
 
+#define SNDLVL_TO_DIST_MULT( sndlvl ) ( sndlvl ? ((snd_refdb_dist_mult / FastPow10( (float)sndlvl / 20 )) / snd_refdist.GetFloat()) : 0 )
+#define DIST_MULT_TO_SNDLVL( dist_mult ) (soundlevel_t)(int)( dist_mult ? ( 20 * log10( (float)(snd_refdb_dist_mult / (dist_mult * snd_refdist.GetFloat()) )) ) : 0 )
 
 
 float SND_GetGainFromMult( float gain, float dist_mult, vec_t dist )
@@ -40,7 +49,7 @@ float SND_GetGainFromMult( float gain, float dist_mult, vec_t dist )
 	// dense foliage is roughly 2dB / 100ft
 
 	float additional_dB_loss = snd_foliage_db_loss.GetFloat() * (dist / 1200);
-	float additional_dist_mult = pow( 10.0f, additional_dB_loss / 20);
+	float additional_dist_mult = FastPow10( additional_dB_loss / 20);
 
 	float relative_dist = dist * dist_mult * additional_dist_mult;
 
@@ -72,11 +81,11 @@ float SND_GetGainFromMult( float gain, float dist_mult, vec_t dist )
 
 		// calculate crossover point
 
-		Y = -1.0 / ( pow(SND_GAIN_COMP_THRESH, snd_gain_comp_power) * (SND_GAIN_COMP_THRESH - 1) );
+		Y = -1.0 / ( FastPow(SND_GAIN_COMP_THRESH, snd_gain_comp_power) * (SND_GAIN_COMP_THRESH - 1) );
 		
 		// calculate compressed gain
 
-		gain = 1.0 - 1.0 / (Y * pow( gain, snd_gain_comp_power ) );
+		gain = 1.0 - 1.0 / (Y * FastPow( gain, snd_gain_comp_power ) );
 
 		gain = gain * snd_gain_max.GetFloat();
 	}
@@ -96,6 +105,10 @@ float SND_GetGainFromMult( float gain, float dist_mult, vec_t dist )
 
 float S_GetGainFromSoundLevel( soundlevel_t soundlevel, vec_t dist )
 {
+
+	// this effecively means that gain is effecting falloff,
+	// which it shouldn't do and should be removed
+	// FIX ME: Morasky
 	float gain = snd_gain.GetFloat();
 
 	float dist_mult = SNDLVL_TO_DIST_MULT( soundlevel );

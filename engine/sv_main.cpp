@@ -73,6 +73,7 @@
 #include "host_state.h"
 #include "voice.h"
 #include "cbenchmark.h"
+#include "toolframework/itoolframework.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -80,17 +81,20 @@
 
 extern CNetworkStringTableContainer *networkStringTableContainerServer;
 extern CNetworkStringTableContainer *networkStringTableContainerClient;
-static void OnHibernateWhenEmptyChanged( IConVar *var, const char *pOldValue, float flOldValue );
-ConVar sv_hibernate_when_empty( "sv_hibernate_when_empty", "1", 0, "Puts the server into extremely low CPU usage mode when no clients connected", OnHibernateWhenEmptyChanged );
-//ConVar sv_hibernate_ms( "sv_hibernate_ms", "20", 0, "# of milliseconds to sleep per frame while hibernating" );
-//ConVar sv_hibernate_ms_vgui( "sv_hibernate_ms_vgui", "20", 0, "# of milliseconds to sleep per frame while hibernating but running the vgui dedicated server frontend" );
-//static ConVar sv_hibernate_postgame_delay( "sv_hibernate_postgame_delay", "5", 0, "# of seconds to wait after final client leaves before hibernating.");
-ConVar sv_shutdown_timeout_minutes( "sv_shutdown_timeout_minutes", "360", FCVAR_REPLICATED, "If sv_shutdown is pending, wait at most N minutes for server to drain before forcing shutdown." );
-
-static double s_timeForceShutdown = 0.0;
-
+extern void Host_EnsureHostNameSet();
+void OnHibernateWhenEmptyChanged( IConVar *var, const char *pOldValue, float flOldValue );
 extern ConVar deathmatch;
 extern ConVar sv_sendtables;
+ConVar sv_hibernate_when_empty( "sv_hibernate_when_empty", "1", 0, "Puts the server into extremely low CPU usage mode when no clients connected", OnHibernateWhenEmptyChanged );
+ConVar sv_hibernate_ms( "sv_hibernate_ms", "20", 0, "# of milliseconds to sleep per frame while hibernating" );
+ConVar sv_hibernate_ms_vgui( "sv_hibernate_ms_vgui", "20", 0, "# of milliseconds to sleep per frame while hibernating but running the vgui dedicated server frontend" );
+static ConVar sv_hibernate_postgame_delay( "sv_hibernate_postgame_delay", "5", 0, "# of seconds to wait after final client leaves before hibernating.");
+
+ConVar	host_flush_threshold( "host_flush_threshold", "12", FCVAR_RELEASE, "Memory threshold below which the host should flush caches between server instances" );
+extern ConVar fps_max;
+
+static ConVar sv_pausable_dev( "sv_pausable_dev", IsGameConsole() ? "0" : "1", FCVAR_DEVELOPMENTONLY, "Whether listen server is pausable when running -dev and playing solo against bots" );
+static ConVar sv_pausable_dev_ds( "sv_pausable_dev_ds", "0", FCVAR_DEVELOPMENTONLY, "Whether dedicated server is pausable when running -dev and playing solo against bots" );
 
 // Server default maxplayers value
 #define DEFAULT_SERVER_CLIENTS	6
@@ -102,9 +106,15 @@ CGameServer	sv;
 CGlobalVars g_ServerGlobalVariables( false );
 
 static int	current_skill;
+extern bool UseCDKeyAuth();
+
+ConVar  sv_cheats_flagged( "sv_cheats_flagged", "0",  FCVAR_REPLICATED | FCVAR_HIDDEN | FCVAR_DEVELOPMENTONLY );
 
 static void SV_CheatsChanged_f( IConVar *pConVar, const char *pOldString, float flOldValue )
 {
+	if ( IsGameConsole() )		// Cheats are always on for console, don't care reverting convars
+		return;
+
 	ConVarRef var( pConVar );
 	if ( var.GetInt() == 0 )
 	{
@@ -113,113 +123,88 @@ static void SV_CheatsChanged_f( IConVar *pConVar, const char *pOldString, float 
 
 		DevMsg( "FCVAR_CHEAT cvars reverted to defaults.\n" );
 	}
+	else
+	{
+		// set that cheats have been flagged this session
+		sv_cheats_flagged.SetValue( 1 );
+	}
 }
 
-static bool g_sv_pure_waiting_on_reload = false;
 static int g_sv_pure_mode = 0;
-int GetSvPureMode()
-{
-	return g_sv_pure_mode;
-}
-
 static void SV_Pure_f( const CCommand &args )
 {
-    int pure_mode = -2;
-    if ( args.ArgC() == 2 )
-    {
-        pure_mode = atoi( args[1] );
-    }
-
-    Msg( "--------------------------------------------------------\n" );
-    if ( pure_mode >= -1 && pure_mode <= 2 )
-    {
-        // Not changing?
-        if ( pure_mode == GetSvPureMode() )
-        {
-            Msg( "sv_pure value unchanged (current value is %d).\n", GetSvPureMode() );
-        }
-        else
-        {
-
-			// Set the value.
-            g_sv_pure_mode = pure_mode;
-            Msg( "sv_pure set to %d.\n", g_sv_pure_mode );
-
-            if ( sv.IsActive() )
-            {
-				g_sv_pure_waiting_on_reload = true;
-            }
-        }
-    }
-    else
-    {
-        Msg( "sv_pure: Only allow client to use certain files.\n"
-			"\n"
-            "  -1 - Do not apply any rules or restrict which files the client may load.\n"
-            "   0 - Apply rules in cfg/pure_server_minimal.txt only.\n"
-            "   1 - Apply rules in cfg/pure_server_full.txt and then cfg/pure_server_whitelist.txt.\n"
-            "   2 - Apply rules in cfg/pure_server_full.txt.\n"
-            "\n"
-            "   See cfg/pure_server_whitelist_example.txt for more details.\n"
-		);
-    }
-
-    if ( pure_mode == -2 )
-    {
-        // If we're a client on a server with sv_pure = 1, display the current whitelist.
-#ifndef DEDICATED
-        if ( cl.IsConnected() )
-        {
-            Msg( "\n\n" );
-            extern void CL_PrintWhitelistInfo(); // from cl_main.cpp
-            CL_PrintWhitelistInfo();
-        }
-        else
-#endif
-        {
-            Msg( "\nCurrent sv_pure value is %d.\n", GetSvPureMode() );
-        }
-    }
-	if ( sv.IsActive() && g_sv_pure_waiting_on_reload )
+	int pure_mode = -1;
+	if ( args.ArgC() == 2 )
 	{
-		Msg( "Note: Waiting for the next changelevel to apply the current value.\n" );
+		pure_mode = atoi( args[1] );
 	}
-    Msg( "--------------------------------------------------------\n" );
+
+	Msg( "--------------------------------------------------------\n" );
+	if ( pure_mode == 0 || pure_mode == 1 || pure_mode == 2 )
+	{
+		// Set the value.
+		if ( pure_mode == g_sv_pure_mode )
+		{
+			Msg( "sv_pure value unchanged (current value is %d).\n", g_sv_pure_mode );
+		}
+		else
+		{
+			g_sv_pure_mode = pure_mode;
+			Msg( "sv_pure set to %d.\n", g_sv_pure_mode );
+
+			if ( sv.IsActive() )
+			{
+				Msg( "Note: Changes to sv_pure take effect when the next map is loaded.\n" );
+			}
+		}
+	}
+	else
+	{
+		Msg( "sv_pure:"
+			"\n\nIf set to 1, the server will force all client files except the whitelisted ones "
+			"(in pure_server_whitelist.txt) to match the server's files. "
+			"\n\nIf set to 2, the server will force all client files to come from Steam (and it will not load pure_server_whitelist.txt).\n" );
+	}
+
+	if ( pure_mode == -1 )
+	{
+		// If we're a client on a server with sv_pure = 1, display the current whitelist.
+#ifndef DEDICATED
+		if ( GetBaseLocalClient().IsConnected() )
+		{
+			Msg( "\n\n" );
+			extern void CL_PrintWhitelistInfo(); // from cl_main.cpp
+			CL_PrintWhitelistInfo();
+		}
+		else
+#endif
+		{
+			Msg( "\nCurrent sv_pure value is %d.\n", g_sv_pure_mode );
+		}
+	}
+	Msg( "--------------------------------------------------------\n" );
 }
 
 static ConCommand sv_pure( "sv_pure", SV_Pure_f, "Show user data." );
 
-ConVar	sv_pure_kick_clients( "sv_pure_kick_clients", "1", 0, "If set to 1, the server will kick clients with mismatching files. Otherwise, it will issue a warning to the client." );
-ConVar	sv_pure_trace( "sv_pure_trace", "0", 0, "If set to 1, the server will print a message whenever a client is verifying a CRC for a file." );
-ConVar	sv_pure_consensus( "sv_pure_consensus", "5", 0, "Minimum number of file hashes to agree to form a consensus." );
-ConVar	sv_pure_retiretime( "sv_pure_retiretime", "900", 0, "Seconds of server idle time to flush the sv_pure file hash cache." );
+ConVar	sv_pure_kick_clients( "sv_pure_kick_clients", "1", FCVAR_RELEASE, "If set to 1, the server will kick clients with mismatching files. Otherwise, it will issue a warning to the client." );
+ConVar	sv_pure_trace( "sv_pure_trace", "0", FCVAR_RELEASE, "If set to 1, the server will print a message whenever a client is verifying a CRC for a file." );
 
-ConVar  sv_cheats( "sv_cheats", "0", FCVAR_NOTIFY|FCVAR_REPLICATED, "Allow cheats on server", SV_CheatsChanged_f );
-ConVar  sv_lan( "sv_lan", "0", 0, "Server is a lan server ( no heartbeat, no authentication, no non-class C addresses )" );
+ConVar  sv_cheats( "sv_cheats", "0", FCVAR_NOTIFY|FCVAR_REPLICATED | FCVAR_RELEASE, "Allow cheats on server", SV_CheatsChanged_f );
+ConVar  sv_lan( "sv_lan", "0", FCVAR_RELEASE, "Server is a lan server ( no heartbeat, no authentication, no non-class C addresses )" );
 
 
+static	ConVar	sv_pausable( "sv_pausable","0", FCVAR_RELEASE, "Is the server pausable." );
+static	ConVar	sv_contact( "sv_contact", "", FCVAR_NOTIFY  | FCVAR_RELEASE, "Contact email for server sysop" );
+static	ConVar	sv_cacheencodedents("sv_cacheencodedents", "1", 0, "If set to 1, does an optimization to prevent extra SendTable_Encode calls.");
+		ConVar	sv_voicecodec("sv_voicecodec", "vaudio_speex", 0, "Specifies which voice codec DLL to use in a game. Set to the name of the DLL without the extension.");
+static	ConVar	sv_voiceenable( "sv_voiceenable", "1", FCVAR_ARCHIVE|FCVAR_NOTIFY  | FCVAR_RELEASE ); // set to 0 to disable all voice forwarding.
+		ConVar  sv_downloadurl( "sv_downloadurl", "", FCVAR_REPLICATED | FCVAR_RELEASE, "Location from which clients can download missing files" );
+		ConVar  sv_consistency( "sv_consistency", "0", FCVAR_REPLICATED | FCVAR_RELEASE, "Whether the server enforces file consistency for critical files" );
+		ConVar	sv_maxreplay("sv_maxreplay", "0", 0, "Maximum replay time in seconds", true, 0, true, 15 );
 
-static	ConVar sv_pausable( "sv_pausable","0", FCVAR_NOTIFY, "Is the server pausable." );
-static	ConVar sv_contact( "sv_contact", "", FCVAR_NOTIFY, "Contact email for server sysop" );
-static	ConVar sv_cacheencodedents("sv_cacheencodedents", "1", 0, "If set to 1, does an optimization to prevent extra SendTable_Encode calls.");
-static	ConVar sv_voiceenable( "sv_voiceenable", "1", FCVAR_ARCHIVE|FCVAR_NOTIFY ); // set to 0 to disable all voice forwarding.
-		ConVar sv_downloadurl( "sv_downloadurl", "", FCVAR_REPLICATED, "Location from which clients can download missing files" );
-		ConVar sv_maxreplay("sv_maxreplay", "0", 0, "Maximum replay time in seconds", true, 0, true, 15 );
-
-static ConVar sv_consistency( "sv_consistency", "1", FCVAR_REPLICATED, "Legacy variable with no effect!  This was deleted and then added as a temporary kludge to prevent players from being banned by servers running old versions of SMAC" );
-
-/// XXX(JohnS): When steam voice gets ugpraded to Opus we will probably default back to steam.  At that time we should
-///             note that Steam voice is the highest quality codec below.
-static ConVar sv_voicecodec( "sv_voicecodec", "vaudio_opus", 0,
-                             "Specifies which voice codec to use. Valid options are:\n"
-                             "vaudio_speex - Legacy Speex codec (lowest quality)\n"
-                             "vaudio_celt - Newer CELT codec\n"
-							 "vaudio_opus - Latest Opus codec (highest quality, comes by default)\n"
-                             "steam - Use Steam voice API" );
-
-
-ConVar  sv_mincmdrate( "sv_mincmdrate", "20", FCVAR_REPLICATED, "This sets the minimum value for cl_cmdrate. 0 == unlimited." );
-ConVar  sv_maxcmdrate( "sv_maxcmdrate", "100", FCVAR_REPLICATED, "(If sv_mincmdrate is > 0), this sets the maximum value for cl_cmdrate." );
+ConVar  sv_mincmdrate( "sv_mincmdrate", "0", FCVAR_REPLICATED | FCVAR_RELEASE, "This sets the minimum value for cl_cmdrate. 0 == unlimited." );
+ConVar  sv_maxcmdrate( "sv_maxcmdrate", "40", FCVAR_REPLICATED  | FCVAR_RELEASE, "(If sv_mincmdrate is > 0), this sets the maximum value for cl_cmdrate." );
 ConVar  sv_client_cmdrate_difference( "sv_client_cmdrate_difference", "20", FCVAR_REPLICATED, 
 	"cl_cmdrate is moved to within sv_client_cmdrate_difference units of cl_updaterate before it "
 	"is clamped between sv_mincmdrate and sv_maxcmdrate." );
@@ -243,28 +228,10 @@ ConVar  sv_client_predict( "sv_client_predict", "-1", FCVAR_REPLICATED,
 	"    1 = force cl_predict to 1"
 	);
 
-ConVar  sv_restrict_aspect_ratio_fov( "sv_restrict_aspect_ratio_fov", "1", FCVAR_REPLICATED, 
-									 "This can be used to limit the effective FOV of users using wide-screen\n"
-									 "resolutions with aspect ratios wider than 1.85:1 (slightly wider than 16:9).\n"
-									 "    0 = do not cap effective FOV\n"
-									 "    1 = limit the effective FOV on windowed mode users using resolutions\n"
-									 "        greater than 1.85:1\n"
-									 "    2 = limit the effective FOV on both windowed mode and full-screen users\n",
-									 true, 0, true, 2);
 
 void OnTVEnablehanged( IConVar *pConVar, const char *pOldString, float flOldValue )
 {
 	ConVarRef var( pConVar );
-
-/*
-	ConVarRef replay_enable( "replay_enable" );
-	if ( var.GetBool() && replay_enable.IsValid() && replay_enable.GetBool() )
-	{
-		var.SetValue( 0 );
-		Warning( "Error: Replay is enabled.  Please disable Replay if you wish to enable SourceTV.\n" );
-		return;
-	}
-*/
 
 	//Let's check maxclients and make sure we have room for SourceTV
 	if ( var.GetBool() == true )
@@ -284,13 +251,142 @@ void SV_ForceSend()
 	s_bForceSend = true;
 }
 
-bool g_FlushMemoryOnNextServer;
+//-----------------------------------------------------------------------------
+// Set the flush trigger.
+//-----------------------------------------------------------------------------
+bool g_bFlushMemoryOnNextServer;
 int g_FlushMemoryOnNextServerCounter;
-
 void SV_FlushMemoryOnNextServer()
 {
-	g_FlushMemoryOnNextServer = true;
+	g_bFlushMemoryOnNextServer = true;
 	g_FlushMemoryOnNextServerCounter++;
+}
+
+//-----------------------------------------------------------------------------
+// Check and possibly set the flush trigger.
+//-----------------------------------------------------------------------------
+void SV_CheckForFlushMemory( const char *pCurrentMapName, const char *pDestMapName )
+{
+#ifdef _GAMECONSOLE
+	if ( host_flush_threshold.GetInt() == 0 )
+		return;
+
+	// There are three cases in which we flush memory
+	//   Case 1: changing from one map to another
+	//          -> flush temp data caches
+	//   Case 2: loading any map (inc. A to A) and free memory is below host_flush_threshold MB
+	//          -> flush everything
+	//   Case 3: loading a 'blacklisted' map (the known biggest memory users, or where texture sets change)
+	//          -> flush everything
+	static const char *mapBlackList[] = 
+	{
+		""
+	};
+
+	char szCurrentMapName[MAX_PATH];
+	char szDestMapName[MAX_PATH];
+	if ( pCurrentMapName )
+	{
+		V_FileBase( pCurrentMapName, szCurrentMapName, sizeof( szCurrentMapName ) );
+	}
+	else
+	{
+		szCurrentMapName[0] = '\0';
+	}
+	pCurrentMapName = szCurrentMapName;
+
+	if ( pDestMapName )
+	{
+		V_FileBase( pDestMapName, szDestMapName, sizeof( szDestMapName ) );
+	}
+	else
+	{
+		szDestMapName[0] = '\0';
+	}
+	pDestMapName = szDestMapName;
+
+	bool bIsMapChanging = pCurrentMapName[0] && V_stricmp( pCurrentMapName, pDestMapName );
+
+	bool bIsDestMapBlacklisted = false;
+	for ( int i = 0; i < ARRAYSIZE( mapBlackList ); i++ )
+	{
+		if ( pDestMapName && !V_stricmp( pDestMapName, mapBlackList[i] ) )
+		{
+			bIsDestMapBlacklisted = true;
+		}
+	}
+
+	size_t dwSizePhysical = 0xffffffff;
+#ifdef _WIN32
+	{
+		MEMORYSTATUS stat;
+		GlobalMemoryStatus( &stat );
+		dwSizePhysical = stat.dwAvailPhys;
+	}
+#elif defined( _PS3 )
+	{
+		sys_memory_info_t smi = {0,0};
+		sys_memory_get_user_memory_size( &smi );
+		dwSizePhysical = smi.available_user_memory;
+	}
+#endif
+	bool bFullFlush = ( ( dwSizePhysical < host_flush_threshold.GetInt() * 1024 * 1024 ) || ( bIsDestMapBlacklisted && bIsMapChanging ) );
+	bool bPartialFlush = !bFullFlush && bIsMapChanging;
+
+	const char *pReason = "No Flush";
+	if ( bFullFlush )
+	{
+		// Flush everything; all map data should get reloaded
+		SV_FlushMemoryOnNextServer();
+		g_pDataCache->Flush();
+		wavedatacache->Flush();
+		pReason = "Full Flush";
+	}
+	else if ( bPartialFlush )
+	{
+		// Flush temporary data (async anim, non-locked async audio)
+		g_pMDLCache->Flush( MDLCACHE_FLUSH_ANIMBLOCK );
+		wavedatacache->Flush();
+		pReason = "Partial Flush";
+	}
+
+	Msg( "Current Map: (%s), Next Map: (%s), %s\n", (pCurrentMapName[0] ? pCurrentMapName : ""), (pDestMapName[0] ? pDestMapName : ""), pReason );
+#endif	// console
+}
+
+//-----------------------------------------------------------------------------
+// Returns true if flush occured, false otherwise.
+//-----------------------------------------------------------------------------
+bool SV_FlushMemoryIfMarked()
+{
+	if ( g_bFlushMemoryOnNextServer )
+	{
+		g_bFlushMemoryOnNextServer = false;
+		if ( IsGameConsole() )
+		{
+			g_pQueuedLoader->PurgeAll();
+		}
+		g_pDataCache->Flush();
+		g_pMaterialSystem->CompactMemory();
+		g_pFileSystem->AsyncFinishAll();
+#if !defined( DEDICATED )
+		extern CThreadMutex g_SndMutex;
+		g_SndMutex.Lock();
+		g_pFileSystem->AsyncSuspend();
+		g_pThreadPool->SuspendExecution();
+		g_pMemAlloc->CompactHeap();
+		g_pThreadPool->ResumeExecution();
+		g_pFileSystem->AsyncResume();
+		g_SndMutex.Unlock();
+#endif // DEDICATED
+
+		return true;
+	}
+	else
+	{
+		g_pMemAlloc->CompactHeap();
+	}
+	return false;
 }
 
 // Prints important entity creation/deletion events to console
@@ -390,6 +486,8 @@ void CGameServer::Clear( void )
 	max_edicts = 0;
 	free_edicts = 0;
 	edicts = NULL;
+	g_ServerGlobalVariables.maxEntities = 0;
+	g_ServerGlobalVariables.pEdicts = NULL;
 	
 	// Clear the instance baseline indices in the ServerClasses.
 	if ( serverGameDLL )
@@ -421,59 +519,42 @@ void CGameServer::CreateEngineStringTables( void )
 
 	m_StringTables->SetTick( m_nTickCount ); // set first tick
 
-	bool bUseFilenameTables = false;	
+	int fileFlags = NSF_DICTIONARY_ENABLED;
 
-	char szDownloadableFileTablename[255] = DOWNLOADABLE_FILE_TABLENAME;
-	char szModelPrecacheTablename[255] = MODEL_PRECACHE_TABLENAME;
-	char szGenericPrecacheTablename[255] = GENERIC_PRECACHE_TABLENAME;
-	char szSoundPrecacheTablename[255] = SOUND_PRECACHE_TABLENAME;
-	char szDecalPrecacheTablename[255] = DECAL_PRECACHE_TABLENAME;
-
-	// This was added into staging at some point and is not enabled in main or rel.
-	if ( 0 )
-	{
-		bUseFilenameTables = true;
-		Q_snprintf( szDownloadableFileTablename, 255, ":%s", DOWNLOADABLE_FILE_TABLENAME );
-		Q_snprintf( szModelPrecacheTablename, 255, ":%s", MODEL_PRECACHE_TABLENAME );
-		Q_snprintf( szGenericPrecacheTablename, 255, ":%s", GENERIC_PRECACHE_TABLENAME );
-		Q_snprintf( szSoundPrecacheTablename, 255, ":%s", SOUND_PRECACHE_TABLENAME );
-		Q_snprintf( szDecalPrecacheTablename, 255, ":%s", DECAL_PRECACHE_TABLENAME );		
-	} 	
-
-	m_pDownloadableFileTable = m_StringTables->CreateStringTableEx( 
-		szDownloadableFileTablename, 
+	m_pDownloadableFileTable = m_StringTables->CreateStringTable( 
+		DOWNLOADABLE_FILE_TABLENAME, 
 		MAX_DOWNLOADABLE_FILES,
 		0,
 		0,
-		bUseFilenameTables );
+		fileFlags );
 
-	m_pModelPrecacheTable = m_StringTables->CreateStringTableEx( 
-		szModelPrecacheTablename, 
+	m_pModelPrecacheTable = m_StringTables->CreateStringTable( 
+		MODEL_PRECACHE_TABLENAME, 
 		MAX_MODELS,
 		sizeof ( CPrecacheUserData ),
 		PRECACHE_USER_DATA_NUMBITS,
-		bUseFilenameTables );
+		fileFlags );
 
-	m_pGenericPrecacheTable = m_StringTables->CreateStringTableEx(
-		szGenericPrecacheTablename,
+	m_pGenericPrecacheTable = m_StringTables->CreateStringTable(
+		GENERIC_PRECACHE_TABLENAME,
 		MAX_GENERIC,
 		sizeof ( CPrecacheUserData ),
 		PRECACHE_USER_DATA_NUMBITS,
-		bUseFilenameTables );
+		fileFlags );
 
-	m_pSoundPrecacheTable = m_StringTables->CreateStringTableEx(
-		szSoundPrecacheTablename,
+	m_pSoundPrecacheTable = m_StringTables->CreateStringTable(
+		SOUND_PRECACHE_TABLENAME,
 		MAX_SOUNDS,
 		sizeof ( CPrecacheUserData ),
 		PRECACHE_USER_DATA_NUMBITS,
-		bUseFilenameTables );
+		fileFlags );
 
-	m_pDecalPrecacheTable = m_StringTables->CreateStringTableEx(
-		szDecalPrecacheTablename,
+	m_pDecalPrecacheTable = m_StringTables->CreateStringTable(
+		DECAL_PRECACHE_TABLENAME,
 		MAX_BASE_DECALS,
 		sizeof ( CPrecacheUserData ),
 		PRECACHE_USER_DATA_NUMBITS,
-		bUseFilenameTables );
+		fileFlags );
 
 	m_pInstanceBaselineTable = m_StringTables->CreateStringTable(
 		INSTANCE_BASELINE_TABLENAME,
@@ -485,10 +566,7 @@ void CGameServer::CreateEngineStringTables( void )
 
 	m_pUserInfoTable = m_StringTables->CreateStringTable(
 		USER_INFO_TABLENAME,
-		1<<ABSOLUTE_PLAYER_LIMIT_DW ); // make it a power of 2
-
-	// Fixed-size user data; bit value of either 0 or 1.
-	m_pDynamicModelsTable = m_StringTables->CreateStringTable( "DynamicModels", 2048, true, 1 );
+		ABSOLUTE_PLAYER_LIMIT );
 
 	// Send the query info..
 	m_pServerStartupTable = m_StringTables->CreateStringTable( 
@@ -505,8 +583,7 @@ void CGameServer::CreateEngineStringTables( void )
 			 m_pLightStyleTable &&
 			 m_pUserInfoTable &&
 			 m_pServerStartupTable &&
-			 m_pDownloadableFileTable &&
-			 m_pDynamicModelsTable );
+			 m_pDownloadableFileTable );
 
 	// create an empty lightstyle table with unique index names
 	for ( i = 0; i<MAX_LIGHTSTYLES; i++ )
@@ -516,7 +593,7 @@ void CGameServer::CreateEngineStringTables( void )
 		Assert( j==i ); // indices must match 
 	}
 
-	for ( i = 0; i<GetMaxClients(); i++ )
+	for ( i = 0; i<ABSOLUTE_PLAYER_LIMIT; i++ )
 	{
 		char name[8]; Q_snprintf( name, 8, "%i", i );
 		j = m_pUserInfoTable->AddString( true, name );
@@ -608,12 +685,12 @@ CON_COMMAND( user, "Show user data." )
 
 	for (i=0 ; i< sv.GetClientCount() ; i++)
 	{
-		IClient *pClient = sv.GetClient( i );
+		IClient *cl = sv.GetClient( i );
 
-		if ( !pClient->IsConnected() )
+		if ( !cl->IsConnected() )
 			continue;
 
-		if ( (pClient->GetPlayerSlot()== uid ) || !Q_strcmp( pClient->GetClientName(), args[1]) )
+		if ( ( cl->GetPlayerSlot()== uid ) || !Q_strcmp( cl->GetClientName(), args[1]) )
 		{
 			ConMsg ("TODO: SV_User_f.\n");
 			return;
@@ -639,11 +716,11 @@ CON_COMMAND( users, "Show user info for players on server." )
 	ConMsg ("<slot:userid:\"name\">\n");
 	for ( int i=0 ; i< sv.GetClientCount() ; i++ )
 	{
-		IClient *pClient = sv.GetClient( i );
+		IClient *cl = sv.GetClient( i );
 
-		if ( pClient->IsConnected() )
+		if ( cl->IsConnected() )
 		{
-			ConMsg ("%i:%i:\"%s\"\n", pClient->GetPlayerSlot(), pClient->GetUserID(), pClient->GetClientName() );
+			ConMsg ("%i:%i:\"%s\"\n", cl->GetPlayerSlot(), cl->GetUserID(), cl->GetClientName() );
 			c++;
 		}
 	}
@@ -657,9 +734,7 @@ CON_COMMAND( users, "Show user info for players on server." )
 bool CL_IsHL2Demo(); // from cl_main.cpp
 bool CL_IsPortalDemo(); // from cl_main.cpp
 
-extern ConVar tv_enable;
-
-void SetupMaxPlayers( int iDesiredMaxPlayers )
+void CGameServer::InitMaxClients( void )
 {
 	int minmaxplayers = 1;
 	int maxmaxplayers = ABSOLUTE_PLAYER_LIMIT;
@@ -690,58 +765,43 @@ void SetupMaxPlayers( int iDesiredMaxPlayers )
 	}
 
 	// Determine absolute limit
-	sv.m_nMaxClientsLimit = maxmaxplayers;
+	m_nMinClientsLimit = minmaxplayers;
+	m_nMaxClientsLimit = maxmaxplayers;
 
 	// Check for command line override
-	int newmaxplayers = iDesiredMaxPlayers;
+	int newmaxplayers = CommandLine()->ParmValue( "-maxplayers", -1 );
+
+#if defined( REPLAY_ENABLED )
+	if ( tv_enable.GetBool() || Replay_IsEnabled() ) 
+#else
+	if ( tv_enable.GetBool() )
+#endif
+	{
+		newmaxplayers += 1;
+		m_nMaxClientsLimit += 1;
+	}
 
 	if ( newmaxplayers >= 1 )
 	{
-		// Never go above what the game .dll can handle
-		newmaxplayers	= min( newmaxplayers, maxmaxplayers );
-		sv.m_nMaxClientsLimit	= newmaxplayers;
+		// Never go above/below what the game .dll can handle
+		newmaxplayers	= MIN( newmaxplayers, maxmaxplayers );
+		m_nMaxClientsLimit	= MAX( m_nMinClientsLimit, newmaxplayers );
 	}
 	else
 	{
 		newmaxplayers	= defaultmaxplayers;
 	}
 
-#if defined( REPLAY_ENABLED )
-	if ( Replay_IsSupportedModAndPlatform() && CommandLine()->CheckParm( "-replay" ) )
-	{
-		newmaxplayers += 1;
-		sv.m_nMaxClientsLimit += 1;
-	}
-#endif
+	newmaxplayers = clamp( newmaxplayers, m_nMinClientsLimit, m_nMaxClientsLimit );
 
-	if ( tv_enable.GetBool() )
-	{
-		newmaxplayers += 1;
-		sv.m_nMaxClientsLimit += 1;
-	}
-
-	newmaxplayers = clamp( newmaxplayers, minmaxplayers, sv.m_nMaxClientsLimit );
-
-	if ( ( CL_IsHL2Demo() || CL_IsPortalDemo() ) && !sv.IsDedicated() )
+	if ( ( CL_IsHL2Demo() || CL_IsPortalDemo() ) && !IsDedicated() )
 	{
 		newmaxplayers = 1;
-		sv.m_nMaxClientsLimit = 1;
+		m_nMinClientsLimit = 1;
+		m_nMaxClientsLimit = 1;
 	}
 
-	if ( sv.GetMaxClients() < newmaxplayers || !tv_enable.GetBool() )
-		sv.SetMaxClients( newmaxplayers );
-
-}
-
-void CGameServer::InitMaxClients( void )
-{
-	int newmaxplayers = CommandLine()->ParmValue( "-maxplayers", -1 );
-	if ( newmaxplayers == -1 )
-	{
-		newmaxplayers = CommandLine()->ParmValue( "+maxplayers", -1 );
-	}
-
-	SetupMaxPlayers( newmaxplayers );
+	SetMaxClients( newmaxplayers );
 }
 
 //-----------------------------------------------------------------------------
@@ -753,6 +813,28 @@ CON_COMMAND( maxplayers, "Change the maximum number of players allowed on this s
 	if ( args.ArgC () != 2 )
 	{
 		ConMsg ("\"maxplayers\" is \"%u\"\n", sv.GetMaxClients() );
+		if ( serverGameClients )
+		{
+			int minmaxplayers = 1;
+			int maxmaxplayers = 1;
+			int defaultmaxplayers = 1;
+
+			serverGameClients->GetPlayerLimits( minmaxplayers, maxmaxplayers, defaultmaxplayers );
+
+			ConMsg ("\"mininum_maxplayers\" is \"%u\"\n", minmaxplayers );
+			ConMsg ("\"absolute_maxplayers\" is \"%u\"\n", maxmaxplayers );
+			ConMsg ("\"default_maxplayers\" is \"%u\"\n", defaultmaxplayers );
+#ifndef DEDICATED
+			if ( toolframework->InToolMode() ) 
+			{
+				ConMsg ("\"max_splitscreen_players\" is \"%u\" (limited by -tools mode)\n", host_state.max_splitscreen_players );
+			}
+			else
+#endif
+			{
+				ConMsg ("\"max_splitscreen_players\" is \"%u\"\n", host_state.max_splitscreen_players );
+			}
+		}
 		return;
 	}
 
@@ -762,7 +844,7 @@ CON_COMMAND( maxplayers, "Change the maximum number of players allowed on this s
 		return;
 	}
 
-	SetupMaxPlayers( Q_atoi( args[ 1 ] ) );
+	sv.SetMaxClients( Q_atoi( args[ 1 ] ) );
 }
 
 int SV_BuildSendTablesArray( ServerClass *pClasses, SendTable **pTables, int nMaxTables )
@@ -817,13 +899,14 @@ static ModDirPermissions_t g_ModDirPermissions[] =
 	{ GetAppSteamAppId( k_App_HL2_EP1 ),    GetAppModName( k_App_HL2_EP1 ) },
 	{ GetAppSteamAppId( k_App_HL2_EP2 ),    GetAppModName( k_App_HL2_EP2 ) },
 	{ GetAppSteamAppId( k_App_TF2 ),        GetAppModName( k_App_TF2 ) },
+	{ GetAppSteamAppId( k_App_L4D ),        GetAppModName( k_App_L4D ) },
 };
 
-bool ServerDLL_Load( bool bIsServerOnly )
+bool ServerDLL_Load()
 {
 	// Load in the game .dll
-	LoadEntityDLLs( GetBaseDirectory(), bIsServerOnly );
-	return true;
+	LoadEntityDLLs( GetBaseDirectory(), true );
+	return g_ServerFactory != NULL;
 }
 
 void ServerDLL_Unload()
@@ -831,18 +914,13 @@ void ServerDLL_Unload()
 	UnloadEntityDLLs();
 }
 
-#if !defined(DEDICATED)
-#if !defined(_X360)
-// Put this function declaration at global scope to avoid the ambiguity of the most vexing parse.
-bool CL_IsHL2Demo();
-#endif
-#endif
-
 //-----------------------------------------------------------------------------
 // Purpose: Loads the game .dll
 //-----------------------------------------------------------------------------
 void SV_InitGameDLL( void )
 {
+	COM_TimestampedLog( "SV_InitGameDLL" );
+
 	// Clear out the command buffer.
 	Cbuf_Execute();
 
@@ -852,8 +930,8 @@ void SV_InitGameDLL( void )
 		return;
 	}
 
-#if !defined(SWDS)
-#if !defined(_X360)
+#if !defined(DEDICATED) && !defined( _GAMECONSOLE )
+	bool CL_IsHL2Demo();
 	if ( CL_IsHL2Demo() && !sv.IsDedicated() && Q_stricmp( COM_GetModDirectory(), "hl2" ) )
 	{
 		Error( "The HL2 demo is unable to run Mods.\n" );
@@ -867,7 +945,8 @@ void SV_InitGameDLL( void )
 	} 
 
 	// check permissions
-	if ( Steam3Client().SteamApps() && !CL_IsHL2Demo() && !CL_IsPortalDemo() )
+
+	if ( Steam3Client().SteamApps() && g_pFileSystem->IsSteam() && !CL_IsHL2Demo() && !CL_IsPortalDemo() )
 	{
 		bool bVerifiedMod = false;
 
@@ -901,11 +980,7 @@ void SV_InitGameDLL( void )
 			}
 		}
 	}
-
-#endif // _X360
 #endif
-
-	COM_TimestampedLog( "SV_InitGameDLL" );
 
 	if ( !serverGameDLL )
 	{
@@ -916,23 +991,22 @@ void SV_InitGameDLL( void )
 	// Flag that we've started the game .dll
 	sv.dll_initialized = true;
 
-	COM_TimestampedLog( "serverGameDLL->DLLInit" );
+	COM_TimestampedLog( "serverGameDLL->DLLInit - Start" );
 
 	// Tell the game DLL to start up
-	if(!serverGameDLL->DLLInit(g_AppSystemFactory, g_AppSystemFactory, g_AppSystemFactory, &g_ServerGlobalVariables))
+	if ( !serverGameDLL->DLLInit( g_GameSystemFactory, g_AppSystemFactory, g_AppSystemFactory, &g_ServerGlobalVariables ) )
 	{
-		Host_Error("IDLLFunctions::DLLInit returned false.\n");
+		Sys_Error( "serverGameDLL->DLLInit() failed.\n");
 	}
+
+	COM_TimestampedLog( "serverGameDLL->DLLInit - Finish" );
 
 	if ( CommandLine()->FindParm( "-NoLoadPluginsForClient" ) == 0 )
 		g_pServerPluginHandler->LoadPlugins(); // load 3rd party plugins
 	
 
 	// let's not have any servers with no name
-	if ( host_name.GetString()[0] == 0 )
-	{
-		host_name.SetValue( serverGameDLL->GetGameDescription() );
-	}
+	Host_EnsureHostNameSet();
 
 	sv_noclipduringpause = ( ConVar * )g_pCVar->FindVar( "sv_noclipduringpause" );
 
@@ -949,27 +1023,26 @@ void SV_InitGameDLL( void )
 			MINIMUM_TICK_INTERVAL, MAXIMUM_TICK_INTERVAL );
 	}
 
+	host_state.max_splitscreen_players_clientdll = clamp( serverGameClients->GetMaxSplitscreenPlayers(), 1, MAX_SPLITSCREEN_CLIENTS );
+	host_state.max_splitscreen_players = host_state.max_splitscreen_players_clientdll;
+	if ( CommandLine()->CheckParm( "-tools" ) )
+	{
+		Msg( "Clamping split screen users to 1 due to -tools mode\n" );
+		host_state.max_splitscreen_players = 1;
+	}
+
+	if ( host_state.max_splitscreen_players > 1 )
+	{
+		Msg( "Game supporting (%d) split screen players\n", host_state.max_splitscreen_players );
+	}
+
+	g_pCVar->SetMaxSplitScreenSlots( host_state.max_splitscreen_players );
+
 	// set maxclients limit based on Mod or commandline settings
 	sv.InitMaxClients();
 
 	// Execute and server commands the game .dll added at startup
 	Cbuf_Execute();
-
-#if defined( REPLAY_ENABLED )
-	extern IReplaySystem *g_pReplay;
-	if ( Replay_IsSupportedModAndPlatform() && sv.IsDedicated() )
-	{
-		if ( !serverGameDLL->ReplayInit( g_fnReplayFactory ) )
-		{
-			Sys_Error( "Server replay init failed" );
-		}
-
-		if ( sv.IsDedicated() && !g_pReplay->SV_Init( g_ServerFactory ) )
-		{
-			Sys_Error( "Replay system server init failed!" ); 
-		}
-	}
-#endif
 }
 
 //
@@ -982,11 +1055,6 @@ void SV_ShutdownGameDLL( void )
 		return;
 	}
 
-	if ( g_pReplay )
-	{
-		g_pReplay->SV_Shutdown();
-	}
-
 	// Delete any extra SendTable copies we've attached to the game DLL's classes, if any.
 	SV_TermSendTables( serverGameDLL->GetAllServerClasses() );
 	g_pServerPluginHandler->UnloadPlugins();
@@ -995,6 +1063,9 @@ void SV_ShutdownGameDLL( void )
 	UnloadEntityDLLs();
 
 	sv.dll_initialized = false;
+
+	// Shutdown the steam interfaces
+	Steam3Server().Shutdown();
 }
 
 
@@ -1031,48 +1102,62 @@ ServerClass* SV_FindServerClass( int index )
 //-----------------------------------------------------------------------------
 void CGameServer::Init (bool isDedicated)
 {
-	CBaseServer::Init( isDedicated );
+	BaseClass::Init( isDedicated );
 
 	m_FullSendTables.SetDebugName( "m_FullSendTables" );
 	
 	dll_initialized = false;
+
+	if ( isDedicated )
+	{
+		// if dedicated server, hibernate until first client connects
+		UpdateHibernationState( );
+	}
 }
 
 bool CGameServer::IsPausable( void ) const
 {
-	// In single-player, they can always pause it. In multiplayer, check the cvar.
-	if ( IsMultiplayer() )
-	{
-		return sv_pausable.GetBool();
-	}
-	else
-	{
+	if ( IsSinglePlayerGame() )
 		return true;
-	}
+
+#if defined (PORTAL2_PUZZLEMAKER)
+	ConVarRef puzzlemaker_active( "puzzlemaker_active" );
+
+	if( puzzlemaker_active.GetBool() )
+		return true;
+#endif
+
+	// In developer mode when there are no remote clients connected
+	// allow the server to be pausable too
+	if ( !NET_IsDedicated() && sv_pausable_dev.GetBool() && developer.GetInt() && IsPlayingSoloAgainstBots() )
+		return true;
+	if ( NET_IsDedicated() && sv_pausable_dev_ds.GetBool() && developer.GetInt() && IsPlayingSoloAgainstBots() )
+		return true;
+
+	// Normally only single player game can be pausable,
+	// but we allow if sv_pausable is set on the server:
+	return sv_pausable.GetBool();
 }
 
 void CGameServer::Shutdown( void )
 {
 	m_bIsLevelMainMenuBackground = false;
 
-	CBaseServer::Shutdown();
-
-	// Actually performs a shutdown.
-	framesnapshotmanager->LevelChanged();
-
-	IGameEvent *event = g_GameEventManager.CreateEvent( "server_shutdown" );
-
-	if ( event )
+	if ( IGameEvent *event = g_GameEventManager.CreateEvent( "server_pre_shutdown" ) )
 	{
 		event->SetString( "reason", "quit" );
 		g_GameEventManager.FireEvent( event );
 	}
 
-	Steam3Server().Shutdown();
+	BaseClass::Shutdown();
 
-	if ( serverGameDLL && g_iServerGameDLLVersion >= 7 )
+	// Actually performs a shutdown.
+	framesnapshotmanager->LevelChanged();
+
+	if ( IGameEvent *event = g_GameEventManager.CreateEvent( "server_shutdown" ) )
 	{
-		serverGameDLL->GameServerSteamAPIShutdown();
+		event->SetString( "reason", "quit" );
+		g_GameEventManager.FireEvent( event );
 	}
 
 	// Log_Printf( "Server shutdown.\n" );
@@ -1088,7 +1173,7 @@ Each entity can have eight independant sound sources, like voice,
 weapon, feet, etc.
 
 Channel 0 is an auto-allocate channel, the others override anything
-allready running on that entity/channel pair.
+already running on that entity/channel pair.
 
 An attenuation of 0 will play full volume everywhere in the level.
 Larger attenuations will drop off.  (max 4 attenuation)
@@ -1098,8 +1183,8 @@ shift pitch higher, values lower than 100 lower the pitch.
 ==================
 */
 void SV_StartSound ( IRecipientFilter& filter, edict_t *pSoundEmittingEntity, int iChannel, 
-	const char *pSample, float flVolume, soundlevel_t iSoundLevel, int iFlags, 
-	int iPitch, int iSpecialDSP, const Vector *pOrigin, float soundtime, int speakerentity, CUtlVector< Vector >* pUtlVecOrigins )
+	const char *pSoundEntry, HSOUNDSCRIPTHASH iSoundEntryHash, const char *pSample, float flVolume, soundlevel_t iSoundLevel, int iFlags, 
+	int iPitch, const Vector *pOrigin, float soundtime, int speakerentity, CUtlVector< Vector >* pUtlVecOrigins, int nSeed )
 {
 
 	SoundInfo_t sound; 
@@ -1111,8 +1196,12 @@ void SV_StartSound ( IRecipientFilter& filter, edict_t *pSoundEmittingEntity, in
 	sound.Soundlevel = iSoundLevel;
 	sound.nFlags = iFlags;
 	sound.nPitch = iPitch;
-	sound.nSpecialDSP = iSpecialDSP;
 	sound.nSpeakerEntity = speakerentity;
+
+	sound.nRandomSeed = nSeed;
+
+	// just for debug spew
+	sound.pszName = pSoundEntry;
 
 	if ( iFlags & SND_STOP )
 	{
@@ -1147,6 +1236,7 @@ void SV_StartSound ( IRecipientFilter& filter, edict_t *pSoundEmittingEntity, in
 		// so add one tick of latency
 		soundtime += sv.GetTickInterval();
 
+		sound.fTickTime = sv.GetFinalTickTime();
 		sound.fDelay = soundtime - sv.GetFinalTickTime();
 		sound.nFlags |= SND_DELAY;
 #if 0
@@ -1172,11 +1262,18 @@ void SV_StartSound ( IRecipientFilter& filter, edict_t *pSoundEmittingEntity, in
 	else
 	{
 		sound.bIsSentence = false;
-		sound.nSoundNum = sv.LookupSoundIndex( pSample );
-		if ( !sound.nSoundNum || !sv.GetSound( sound.nSoundNum ) )
+		if( sound.nFlags & SND_IS_SCRIPTHANDLE )
 		{
-			ConMsg ("SV_StartSound: %s not precached (%d)\n", pSample, sound.nSoundNum );
-			return;
+			sound.nSoundNum = iSoundEntryHash;
+		}
+		else
+		{
+			sound.nSoundNum = sv.LookupSoundIndex( pSample );
+			if ( !sound.nSoundNum || !sv.GetSound( sound.nSoundNum ) )
+			{
+				ConMsg ("SV_StartSound: %s not precached (%d)\n", pSample, sound.nSoundNum );
+				return;
+			}
 		}
     }
 
@@ -1190,7 +1287,7 @@ void SV_StartSound ( IRecipientFilter& filter, edict_t *pSoundEmittingEntity, in
 //			origin - 
 //			playerbits - 
 //-----------------------------------------------------------------------------
-void SV_DetermineMulticastRecipients( bool usepas, const Vector& origin, CBitVec< ABSOLUTE_PLAYER_LIMIT >& playerbits )
+void SV_DetermineMulticastRecipients( bool usepas, const Vector& origin, CPlayerBitVec& playerbits )
 {
 	// determine cluster for origin
 	int cluster = CM_LeafCluster( CM_PointLeafnum( origin ) );
@@ -1212,7 +1309,7 @@ void SV_DetermineMulticastRecipients( bool usepas, const Vector& origin, CBitVec
 		if ( !pClient->edict || pClient->edict->IsFree() || pClient->edict->GetUnknown() == NULL )
 			continue;
 		
-		// Always add the  or Replay client
+		// Always add the HLTV or Replay client
 #if defined( REPLAY_ENABLED )
 		if ( pClient->IsHLTV() || pClient->IsReplay() )
 #else
@@ -1227,9 +1324,14 @@ void SV_DetermineMulticastRecipients( bool usepas, const Vector& origin, CBitVec
 		serverGameClients->ClientEarPosition( pClient->edict, &vecEarPosition );
 
 		int iBitNumber = CM_LeafCluster( CM_PointLeafnum( vecEarPosition ) );
-		if ( iBitNumber < 0 || !(pMask[iBitNumber>>3] & (1<<(iBitNumber&7)) ) )
+		if ( !(pMask[iBitNumber>>3] & (1<<(iBitNumber&7)) ) )
 			continue;
 
+		if ( pClient->IsSplitScreenUser() )
+		{
+			playerbits.Set( pClient->m_pAttachedTo->GetPlayerSlot() );
+			continue;
+		}
 		playerbits.Set( i );
 	}
 }
@@ -1289,19 +1391,20 @@ CLIENT SPAWNING
 
 CGameServer::CGameServer()
 {
+	m_nMinClientsLimit = 0;
 	m_nMaxClientsLimit = 0;
 	m_pPureServerWhitelist = NULL;
 	m_bHibernating = false;
 	m_bLoadedPlugins = false;
-	V_memset( m_szMapname, 0, sizeof( m_szMapname ) );
-	V_memset( m_szMapFilename, 0, sizeof( m_szMapFilename ) );
 }
 
 
 CGameServer::~CGameServer()
 {
 	if ( m_pPureServerWhitelist )
+	{
 		m_pPureServerWhitelist->Release();
+	}
 }
 
 
@@ -1311,55 +1414,31 @@ CGameServer::~CGameServer()
 //-----------------------------------------------------------------------------
 void CGameServer::RemoveClientFromGame( CBaseClient *client )
 {
-	CGameClient *pClient = (CGameClient*)client;
+	CGameClient *cl = (CGameClient*)client;
 
 	// we must have an active server and a spawned client 
-	// If we are a local server and we're disconnecting just return
-	if ( !pClient->edict || !pClient->IsSpawned() || !IsActive() || (pClient->GetNetChannel() && pClient->GetNetChannel()->IsLoopback() ) )
+	if ( !cl->edict || !cl->IsSpawned() || !IsActive() )
 		return;
 
 	Assert( g_pServerPluginHandler );
 
-	g_pServerPluginHandler->ClientDisconnect( pClient->edict );
+	g_pServerPluginHandler->ClientDisconnect( cl->edict );
 	// release the DLL entity that's attached to this edict, if any
-	serverGameEnts->FreeContainingEntity( pClient->edict );
-
+	serverGameEnts->FreeContainingEntity( cl->edict );
 }
-
-static int s_iNetSpikeValue = -1;
-
-int GetNetSpikeValue()
-{
-	// Read from the command line the first time
-	if ( s_iNetSpikeValue < 0 )
-		s_iNetSpikeValue = Max( V_atoi( CommandLine()->ParmValue( "-netspike", "0" ) ), 0 );
-	return s_iNetSpikeValue;
-}
-
-const char szSvNetSpikeUsageText[] = 
-	"Write network trace if amount of data sent to client exceeds N bytes.  Use zero to disable tracing.\n"
-	"Note that having this enabled, even if never triggered, impacts performance.  Set to zero when not in use.\n"
-	"For compatibility reasons, this command can be initialized on the command line with the -netspike option.";
-
-static void sv_netspike_f( const CCommand &args )
-{
-    if ( args.ArgC() != 2 )
-    {
-		Msg( "%s\n\n", szSvNetSpikeUsageText );
-		Msg( "sv_netspike value is currently %d\n", GetNetSpikeValue() );
-		return;
-    }
-
-	s_iNetSpikeValue = Max( V_atoi( args.Arg( 1 ) ), 0 );
-}
-
-static ConCommand sv_netspike( "sv_netspike", sv_netspike_f, szSvNetSpikeUsageText
-);
 
 CBaseClient *CGameServer::CreateNewClient(int slot )
 {
-	CBaseClient *pClient = new CGameClient( slot, this );
-	return pClient;
+	CBaseClient *cl = new CGameClient( slot, this );
+
+	const char *pszValue = NULL;
+	if ( cl && CommandLine()->CheckParm( "-netspike", &pszValue ) && 
+		pszValue )
+	{
+		cl->SetTraceThreshold( Q_atoi( pszValue ) );
+	}
+
+	return cl;
 }
 
 
@@ -1380,7 +1459,7 @@ bool CGameServer::FinishCertificateCheck( netadr_t &adr, int nAuthProtocol, cons
 	{
 	default:
 	case PROTOCOL_AUTHCERTIFICATE:
-		RejectConnection( adr, clientChallenge, "#GameUI_ServerAuthDisabled");
+		RejectConnection( adr, clientChallenge, "Authentication disabled!!!\n");
 		return false;
 
 	case PROTOCOL_STEAM:
@@ -1409,12 +1488,12 @@ bool CGameServer::FinishCertificateCheck( netadr_t &adr, int nAuthProtocol, cons
 		// Now make sure that this hash isn't "overused"
 		for ( int i=0; i< GetClientCount(); i++ )
 		{
-			CBaseClient *pClient = Client(i);
+			CBaseClient *cl = Client(i);
 
-			if ( !pClient->IsConnected() )
+			if ( !cl->IsConnected() )
 				continue;
 
-			if ( Q_strnicmp ( szRawCertificate, pClient->m_GUID, SIGNED_GUID_LEN ) )
+			if ( Q_strnicmp ( szRawCertificate, cl->m_GUID, SIGNED_GUID_LEN ) )
 				continue;
 
 			nHashCount++;
@@ -1446,14 +1525,22 @@ static int		s_FatBytes;
 static byte*	s_pFatPVS = 0;
 
 CUtlVector<int> g_AreasNetworked;
+CUtlVector<int> g_ClustersNetworked;
 
-static void SV_AddToFatPVS( const Vector& org )
+static void SV_AddToFatPVS( int nClusterIndex )
 {
 	int		i;
 	byte	pvs[MAX_MAP_LEAFS/8];
 
-	CM_Vis( pvs, sizeof(pvs), CM_LeafCluster( CM_PointLeafnum( org ) ), DVIS_PVS );
-	for (i=0 ; i<s_FatBytes ; i++)
+	CM_Vis( pvs, sizeof(pvs), nClusterIndex, DVIS_PVS );
+	int nLastInt = s_FatBytes & (~3);
+	for ( i = 0; i < nLastInt; i +=4 )
+	{
+		uint *pOut = (uint *)(s_pFatPVS + i);
+		uint *pIn = (uint *)(pvs + i);
+		*pOut |= *pIn;
+	}
+	for (; i<s_FatBytes ; i++)
 	{
 		s_pFatPVS[i] |= pvs[i];
 	}
@@ -1462,17 +1549,18 @@ static void SV_AddToFatPVS( const Vector& org )
 //-----------------------------------------------------------------------------
 // Purpose: Zeroes out pvs, this way we can or together multiple pvs's for a player
 //-----------------------------------------------------------------------------
-void SV_ResetPVS( byte* pvs, int pvssize )
+void SV_ResetPVS( byte* pvs, int nPVSSize )
 {
 	s_pFatPVS = pvs;
 	s_FatBytes = Bits2Bytes(CM_NumClusters());
 
-	if ( s_FatBytes > pvssize )
+	if ( s_FatBytes > nPVSSize )
 	{
-		Sys_Error( "SV_ResetPVS:  Size %i too big for buffer %i\n", s_FatBytes, pvssize );
+		Sys_Error( "SV_ResetPVS:  Size %i too big for buffer %i\n", s_FatBytes, nPVSSize );
 	}
 
 	Q_memset (s_pFatPVS, 0, s_FatBytes);
+	g_ClustersNetworked.RemoveAll();
 	g_AreasNetworked.RemoveAll();
 }
 
@@ -1482,19 +1570,22 @@ Calculates a PVS that is the inclusive or of all leafs within 8 pixels of the
 given point.
 =============
 */
-void SV_AddOriginToPVS( const Vector& origin )
+void SV_AddOriginToPVS( const Vector& vOrigin )
 {
-	SV_AddToFatPVS( origin );
-	int area = CM_LeafArea( CM_PointLeafnum( origin ) );
-	int i;
-	for( i = 0; i < g_AreasNetworked.Count(); i++ )
-	{
-		if( g_AreasNetworked[i] == area )
-		{
-			return;
-		}
-	}
-	g_AreasNetworked.AddToTail( area );
+	int nLeafIndex = CM_PointLeafnum( vOrigin );
+	int nClusterIndex = CM_LeafCluster( nLeafIndex );
+	// already included this cluster in the PVS?
+	if ( g_ClustersNetworked.Find( nClusterIndex ) != -1 )
+		return;
+
+	// mark as included
+	g_ClustersNetworked.AddToTail( nClusterIndex );
+	SV_AddToFatPVS( nClusterIndex );
+
+	int nArea = CM_LeafArea( nLeafIndex );
+	if ( g_AreasNetworked.Find( nArea ) != -1 )
+		return;
+	g_AreasNetworked.AddToTail( nArea );
 }
 
 void CGameServer::BroadcastSound( SoundInfo_t &sound, IRecipientFilter &filter )
@@ -1519,15 +1610,15 @@ void CGameServer::BroadcastSound( SoundInfo_t &sound, IRecipientFilter &filter )
 			continue;
 		}
 
-		CGameClient *pClient = Client( index - 1 );
+		CGameClient *cl = Client( index - 1 );
 
 		// client must be fully connect to hear sounds
-		if ( !pClient->IsActive() )
+		if ( !cl->IsActive() )
 		{
 			continue;
 		}
 
-		pClient->SendSound( sound, filter.IsReliable() );
+		cl->SendSound( sound, filter.IsReliable() );
 	}
 }
 
@@ -1536,29 +1627,28 @@ bool CGameServer::IsInPureServerMode() const
 	return (m_pPureServerWhitelist != NULL);
 }
 
-CPureServerWhitelist * CGameServer::GetPureServerWhitelist() const
-{
-	return m_pPureServerWhitelist;
-}
-
-static void OnHibernateWhenEmptyChanged( IConVar *var, const char *pOldValue, float flOldValue )
+void OnHibernateWhenEmptyChanged( IConVar *var, const char *pOldValue, float flOldValue )
 {
 	// We only need to do something special if we were preventing hibernation
 	// with sv_hibernate_when_empty but we would otherwise have been hibernating.
 	// In that case, punt all connected clients.
-	sv.UpdateHibernationState( );
+	sv.UpdateHibernationState( ); 
 }
 
+bool CGameServer::IsHibernating() const
+{
+	return m_bHibernating;
+}
+
+void Heartbeat_f();
+
+
+
 static bool s_bExitWhenEmpty = false;
-static ConVar sv_memlimit(  "sv_memlimit", "0", 0, 
-	"If set, whenever a game ends, if the total memory used by the server is "
-	"greater than this # of megabytes, the server will exit."	);
-static ConVar sv_minuptimelimit(  "sv_minuptimelimit", "0", 0, 
-	"If set, whenever a game ends, if the server uptime is less than "
-	"this number of hours, the server will continue running regardless of sv_memlimit."	);
-static ConVar sv_maxuptimelimit(  "sv_maxuptimelimit", "0", 0, 
-	"If set, whenever a game ends, if the server uptime exceeds "
-	"this number of hours, the server will exit."	);
+static ConVar sv_memlimit(  "sv_memlimit", "0", FCVAR_CHEAT, 
+							"If set, whenever a game ends, if the total memory used by the server is "
+							"greater than this # of megabytes, the server will exit."	);
+
 
 #if 0
 static void sv_WasteMemory( void )
@@ -1572,72 +1662,24 @@ static ConCommand sv_wastememory( "sv_wastememory", sv_WasteMemory, "Causes the 
 #endif
 
 
-static void sv_ShutDownCancel( void )
-{
-	if ( s_bExitWhenEmpty || ( s_timeForceShutdown > 0.0 ) )
-	{
-		ConMsg( "sv_shutdown canceled.\n" );
-	}
-	else
-	{
-		ConMsg( "sv_shutdown not pending.\n" );
-	}
-
-	s_bExitWhenEmpty = false;
-	s_timeForceShutdown = 0.0;
-}
-
-static ConCommand sv_shutdown_cancel( "sv_shutdown_cancel", sv_ShutDownCancel, "Cancels pending sv_shutdown command" );
-
 
 static void sv_ShutDown( void )
 {
-	if ( !sv.IsDedicated() )
-	{
-		Warning( "sv_shutdown only works on dedicated servers.\n" );
-		return;
-	}
-
 	s_bExitWhenEmpty = true;
-	Warning( "sv_shutdown command received.\n" );
-
-	double timeCurrent = Plat_FloatTime();
-	if ( sv.IsHibernating() || !sv.IsActive() )
+	if ( sv.IsHibernating() )
 	{
-		Warning( "Server is inactive or hibernating. Shutting down right now\n" );
-		s_timeForceShutdown = timeCurrent + 5.0; // don't forget!
+		Warning( "Server is hibernating. Shutting down right now\n" );
 		HostState_Shutdown();
 	}
-	else
-	{
-		// Check if we should update shutdown timeout
-		if ( s_timeForceShutdown == 0.0 && sv_shutdown_timeout_minutes.GetInt() > 0 )
-			s_timeForceShutdown = timeCurrent + sv_shutdown_timeout_minutes.GetInt() * 60.0;
-
-		// Print appropriate message
-		if ( s_timeForceShutdown > 0.0 )
-		{
-			Warning( "Server will shut down in %d seconds, or when it becomes empty.\n", (int)(s_timeForceShutdown - timeCurrent) );
-		}
-		else
-		{
-			Warning( "Server will shut down when it becomes empty.\n" );
-		}
-	}
 }
 
-static ConCommand sv_shutdown( "sv_shutdown", sv_ShutDown, "Sets the server to shutdown next time it's empty" );
+static ConCommand sv_shutdown( "sv_shutdown", sv_ShutDown, "Sets the server to shutdown when all games have completed", FCVAR_CHEAT );
 
 
-bool CGameServer::IsHibernating() const
-{
-	return m_bHibernating;
-}
+
 
 void CGameServer::SetHibernating( bool bHibernating )
 {
-	static double s_flPlatFloatTimeBeginUptime = Plat_FloatTime();
-
 	if ( m_bHibernating != bHibernating )
 	{
 		m_bHibernating = bHibernating;
@@ -1648,21 +1690,17 @@ void CGameServer::SetHibernating( bool bHibernating )
 			for ( int iClient = 0; iClient < m_Clients.Count(); iClient++ )
 			{			
 				CBaseClient *pClient = m_Clients[iClient];
-				if ( pClient->IsFakeClient() && pClient->IsConnected() && !pClient->IsSplitScreenUser() && !pClient->IsReplay() && !pClient->IsHLTV() )
+				if ( pClient->IsFakeClient() && pClient->IsConnected() && !pClient->IsSplitScreenUser() )
 				{
 					pClient->Disconnect( "Punting bot, server is hibernating" );
 				}
 			}
-
-			// A solo player using the game menu to return to lobby can leave the server paused
-			SetPaused( false );
-
 			// if we are hibernating, and we want to quit, quit
 			bool bExit = false;
 			if ( s_bExitWhenEmpty )
 			{
 				bExit = true;
-				Warning( "Server shutting down because sv_shutdown was requested and a server is empty.\n" );
+				Warning( "Server shutting down because sv_shutdown was done and a game has ended.\n" );
 			}
 			else
 			{
@@ -1670,62 +1708,44 @@ void CGameServer::SetHibernating( bool bHibernating )
 				{
 					if ( ApproximateProcessMemoryUsage() > 1024 * 1024 * sv_memlimit.GetInt() )
 					{
-						if ( ( sv_minuptimelimit.GetFloat() > 0 ) &&
-							( ( Plat_FloatTime() - s_flPlatFloatTimeBeginUptime ) / 3600.0 < sv_minuptimelimit.GetFloat() ) )
-						{
-							Warning( "Server is using %dMB with an sv_memory_limit of %dMB, but will not shutdown because sv_minuptimelimit is %.3f hr while current uptime is %.3f\n",
-								ApproximateProcessMemoryUsage() / ( 1024 * 1024 ), sv_memlimit.GetInt(),
-								sv_minuptimelimit.GetFloat(), ( Plat_FloatTime() - s_flPlatFloatTimeBeginUptime ) / 3600.0 );
-						}
-						else
-						{
-							Warning( "Server shutting down because of using %dMB with an sv_memory_limit of %dMB\n", ApproximateProcessMemoryUsage() / ( 1024 * 1024 ), sv_memlimit.GetInt() );
-							bExit = true;
-						}
+						Warning( "Server shutting down because of using %dMB with an sv_memory_limit of %dMB\n", ApproximateProcessMemoryUsage() / ( 1024 * 1024 ), sv_memlimit.GetInt() );
+						bExit = true;
 					}
-				}
-
-				if ( ( sv_maxuptimelimit.GetFloat() > 0 ) &&
-					( ( Plat_FloatTime() - s_flPlatFloatTimeBeginUptime ) / 3600.0 > sv_maxuptimelimit.GetFloat() ) )
-				{
-					Warning( "Server will shutdown because sv_maxuptimelimit is %.3f hr while current uptime is %.3f, using %dMB with an sv_memory_limit of %dMB\n",
-						sv_maxuptimelimit.GetFloat(), ( Plat_FloatTime() - s_flPlatFloatTimeBeginUptime ) / 3600.0,
-						ApproximateProcessMemoryUsage() / ( 1024 * 1024 ), sv_memlimit.GetInt() );
-					bExit = true;
 				}
 			}
 			
-//#ifdef _LINUX
-//			// if we are a child process running forked, we want to exit now. We want to "really" exit. no destructors, no nothing
-//			if ( IsChildProcess() )							// are we a subprocess?
-//			{
-//				syscall( SYS_exit_group, 0 );	// we are not going to perform a normal c++ exit. We _dont_ want to run destructors, etc.
-//			}
-//#endif
+#ifdef _LINUX
+			// if we are a child process running forked, we want to exit now. We want to "really" exit. no destructors, no nothing
+			if ( IsChildProcess() )							// are we a subprocess?
+			{
+				syscall( SYS_exit, 0 );	// we are not going to perform a normal c++ exit. We _dont_ want to run destructors, etc.
+			}
+#endif
 			if ( bExit )
 			{
 				HostState_Shutdown();
 			}
-//			ResetGameConVarsToDefaults();
+			ResetGameConVarsToDefaults();
+
+			// Reset gametype based on map
+			ExecGameTypeCfg( m_szMapname );
+
+			SetReservationCookie( 0u, "SetHibernating(true)" );
+			m_flReservationExpiryTime = 0.0f;
 		}
 
-		if ( g_iServerGameDLLVersion >= 8 )
-		{
-			serverGameDLL->SetServerHibernation( m_bHibernating );
-		}
+		UpdateGameType();
 
-		// Heartbeat ASAP
-		Steam3Server().SendUpdatedServerDetails();
-		if ( Steam3Server().SteamGameServer() )
-		{
-			Steam3Server().SteamGameServer()->ForceHeartbeat();
-		}
+		// Force a heartbeat to update the master servers
+		Heartbeat_f();
+
+		serverGameDLL->ServerHibernationUpdate( m_bHibernating );
 	}
 }
 
 void CGameServer::UpdateHibernationState()
 {
-	if ( !IsDedicated() || sv.m_State == ss_dead )
+	if ( !IsDedicated() )
 		return;
 
 	// is this the last client disconnecting?
@@ -1743,22 +1763,49 @@ void CGameServer::UpdateHibernationState()
 		}
 	}
 
-	bool hibernateFromGCServer = ( g_iServerGameDLLVersion < 8 ) || !serverGameDLL->GetServerGCLobby() || serverGameDLL->GetServerGCLobby()->ShouldHibernate();
+	bool bSufficientTimeWithoutClients = false;
 
-	// If a restart was requested and we're supposed to reboot after XX amount of time, reboot the server.
-	if ( !bHaveAnyClients && ( sv_maxuptimelimit.GetFloat() > 0.0f ) &&
-		 Steam3Server().SteamGameServer() && Steam3Server().SteamGameServer()->WasRestartRequested() )
+	if ( bHaveAnyClients )
 	{
-		hibernateFromGCServer = true;
-		s_bExitWhenEmpty = true;
+		// Clear timer
+		m_flTimeLastClientLeft = -1.0f;
+	}
+	else
+	{
+		if ( IsReserved() )
+		{
+			if ( m_flTimeLastClientLeft == -1.0f )
+			{
+				// Start timer
+				m_flTimeLastClientLeft = Plat_FloatTime();
+			}
+
+			// Check timer
+			float flElapsed = Plat_FloatTime() - m_flTimeLastClientLeft;
+			if ( flElapsed > sv_hibernate_postgame_delay.GetFloat() )
+			{
+				// Act like we still have some clients
+				bSufficientTimeWithoutClients = true;
+			}
+		}
 	}
 
-	SetHibernating( sv_hibernate_when_empty.GetBool() && hibernateFromGCServer && !bHaveAnyClients );
+	// If we had some clients and now don't, unreserve right away.
+	if ( IsReserved() && 
+		!bHaveAnyClients &&
+		bSufficientTimeWithoutClients &&
+		( m_flReservationExpiryTime == 0.0f || m_flReservationExpiryTime < net_time ) )
+	{
+		SetReservationCookie( 0ull, "reserved(%s), clients(%s), reservationexpires(%.2f)",
+			IsReserved() ? "yes" : "no", bHaveAnyClients ? "yes" : "no", m_flReservationExpiryTime );
+	}
+	
+	SetHibernating( sv_hibernate_when_empty.GetBool() && !IsReserved() && !bHaveAnyClients );
 }
 
 void CGameServer::FinishRestore()
 {
-#ifndef SWDS
+#ifndef DEDICATED
 	CSaveRestoreData currentLevelData;
 	char			name[MAX_OSPATH];
 
@@ -1818,36 +1865,15 @@ void CGameServer::CopyTempEntities( CFrameSnapshot* pSnapshot )
 	}
 }
 
-// If enabled, random crashes start to appear in WriteTempEntities, etc. It looks like
-// one thread can be in WriteDeltaEntities while another is in WriteTempEntities, and both are
-// partying on g_FrameSnapshotManager.m_FrameSnapshots. Bruce sent e-mail from a customer
-// that stated these crashes don't occur when parallel_sendsnapshot is disabled. Zoid said:
-//
-//   Easiest is just turn off parallel snapshots, it's not much of a win on servers where we
-//   are running many instances anyway. It's off in Dota and CSGO dedicated servers.
-//
-// Bruce also had a patch to disable this in //ValveGames/staging/game/tf/cfg/unencrypted/print_instance_config.py
-static ConVar sv_parallel_sendsnapshot( "sv_parallel_sendsnapshot", "0" );
+static ConVar sv_parallel_sendsnapshot( "sv_parallel_sendsnapshot", "1" );
 
-static void SV_ParallelSendSnapshot( CGameClient *& pClient )
+void SV_ParallelSendSnapshot( CGameClient *& pClient )
 {
-	// HLTV and replay clients must be handled on the main thread
-	// because they access and modify global state. Skip them.
-	if ( pClient->IsHLTV() )
-		return;
-#if defined( REPLAY_ENABLED )
-	if ( pClient->IsReplay() )
-		return;
-#endif
 	CClientFrame *pFrame = pClient->GetSendFrame();
-	if ( pFrame )
-	{
-		pClient->SendSnapshot( pFrame );
-		pClient->UpdateSendState();
-	}
-	// Replace this parallel processing array entry with NULL so
-	// that the calling code knows that this entry was handled.
-	pClient = NULL;
+	if ( !pFrame )
+		return;
+	pClient->SendSnapshot( pFrame );
+	pClient->UpdateSendState();
 }
 
 void CGameServer::SendClientMessages ( bool bSendSnapshots )
@@ -1863,7 +1889,16 @@ void CGameServer::SendClientMessages ( bool bSendSnapshots )
 		
 		// Update Host client send state...
 		if ( !client->ShouldSendMessages() )
+		{
+			// For split screen users, adds this into parent stream
+			// This works since this user is always "ready" to receive data since they don't
+			// exist while the parent entity isn't good for receiving data
+			if ( client->IsSplitScreenUser() )
+			{
+				client->WriteViewAngleUpdate();
+			}
 			continue;
+		}
 		
 		// Append the unreliable data (player updates and packet entities)
 		if ( bSendSnapshots && client->IsActive() )
@@ -1907,31 +1942,35 @@ void CGameServer::SendClientMessages ( bool bSendSnapshots )
 
 		if ( receivingClientCount > 1 && sv_parallel_sendsnapshot.GetBool() )
 		{
-			// SV_ParallelSendSnapshot will not process HLTV or Replay clients as they
-			// must be run on the main thread due to un-threadsafe global state access.
-			// It will replace anything that it does process with a NULL pointer.
 			ParallelProcess( "SV_ParallelSendSnapshot", pReceivingClients, receivingClientCount, &SV_ParallelSendSnapshot );
 		}
-		
-		for (int i = 0; i < receivingClientCount; ++i)
+		else
 		{
-			CGameClient *pClient = pReceivingClients[i];
-			if ( !pClient )
-				continue;
-			CClientFrame *pFrame = pClient->GetSendFrame();
-			if ( !pFrame )
-				continue;
-			pClient->SendSnapshot( pFrame );
-			pClient->UpdateSendState();
+			for (int i = 0; i < receivingClientCount; ++i)
+			{
+				CGameClient *pClient = pReceivingClients[i];
+				CClientFrame *pFrame = pClient->GetSendFrame();
+
+				if ( !pFrame )
+					continue;
+								
+				pClient->SendSnapshot( pFrame );
+				pClient->UpdateSendState();
+
+			}
 		}
 	
 		pSnapshot->ReleaseReference();
 	}
+
+	// Allow game .dll to run code, including unsetting EF_MUZZLEFLASH and EF_NOINTERP on effects fields
+	// etc.
+	serverGameClients->PostClientMessagesSent();
 }
 
 void CGameServer::SetMaxClients( int number )
 {
-	m_nMaxclients = clamp( number, 1, m_nMaxClientsLimit );
+	m_nMaxclients = clamp( number, m_nMinClientsLimit, m_nMaxClientsLimit );
 
 	if ( tv_enable.GetBool() == false )
 	{
@@ -1964,18 +2003,17 @@ SERVER SPAWNING
 
 void SV_WriteVoiceCodec(bf_write &pBuf)
 {
-	// Only send in multiplayer. Otherwise, we don't want voice.
+	// Only send the voice codec in multiplayer. Otherwise, we don't want voice.
 
-	const char *pCodec = sv.IsMultiplayer() ? sv_voicecodec.GetString() : NULL;
-	int nSampleRate = pCodec ? Voice_GetDefaultSampleRate( pCodec ) : 0;
-	SVC_VoiceInit voiceinit( pCodec, nSampleRate );
+	SVC_VoiceInit voiceinit( sv.IsMultiplayer() ? sv_voicecodec.GetString() : "", 5 );
+
 	voiceinit.WriteToBuffer( pBuf );
 }
 
 // Gets voice data from a client and forwards it to anyone who can hear this client.
 ConVar voice_debugfeedbackfrom( "voice_debugfeedbackfrom", "0" );
 
-void SV_BroadcastVoiceData(IClient * pClient, int nBytes, char * data, int64 xuid )
+void SV_BroadcastVoiceData(IClient * cl, int nBytes, char * data, int64 xuid )
 {
 	// Disable voice?
 	if( !sv_voiceenable.GetInt() )
@@ -1983,32 +2021,54 @@ void SV_BroadcastVoiceData(IClient * pClient, int nBytes, char * data, int64 xui
 
 	// Build voice message once
 	SVC_VoiceData voiceData;
-	voiceData.m_nFromClient = pClient->GetPlayerSlot();
+	voiceData.m_nFromClient = cl->GetPlayerSlot();
 	voiceData.m_nLength = nBytes * 8;	// length in bits
 	voiceData.m_DataOut = data;
 	voiceData.m_xuid = xuid;
 
 	if ( voice_debugfeedbackfrom.GetBool() )
 	{
-		Msg( "Sending voice from: %s - playerslot: %d\n", pClient->GetClientName(), pClient->GetPlayerSlot() + 1 );
+		Msg( "Sending voice from: %s - playerslot: %d\n", cl->GetClientName(), cl->GetPlayerSlot() + 1 );
 	}
 
 	for(int i=0; i < sv.GetClientCount(); i++)
 	{
-		IClient *pDestClient = sv.GetClient(i);
+		CBaseClient *pDestClient = static_cast< CBaseClient * >( sv.GetClient(i) );
 
-		bool bSelf = (pDestClient == pClient);
+		bool bSelf = (pDestClient == cl);
 
 		// Only send voice to active clients
 		if( !pDestClient->IsActive() )
 			continue;
 
-		// Does the game code want cl sending to this client?
+		// We'll check these guys later when we're on the host of them
+		if ( pDestClient->IsSplitScreenUser() )
+		{
+			continue;
+		}
 
+		// Does the game code want cl sending to this client?
 		bool bHearsPlayer = pDestClient->IsHearingClient( voiceData.m_nFromClient );
+		voiceData.m_bAudible[0] = bHearsPlayer;
 		voiceData.m_bProximity = pDestClient->IsProximityHearingClient( voiceData.m_nFromClient );
 
-		if ( IsX360() && bSelf == true )			
+		// If any of the parasites of the host can hear it, send it to the host
+		for ( int i = 1; i < ARRAYSIZE( pDestClient->m_SplitScreenUsers ); ++i )
+		{
+			voiceData.m_bAudible[i] = true;
+			CBaseClient *splitUser = pDestClient->m_SplitScreenUsers[ i ];
+			if ( splitUser )
+			{
+				// Set which splitscreen players can hear this voice packet
+				bool bSplitUserHearsPlayer = splitUser->IsHearingClient( voiceData.m_nFromClient );
+
+				bHearsPlayer |= bSplitUserHearsPlayer;
+				voiceData.m_bAudible[i] = bSplitUserHearsPlayer;
+				voiceData.m_bProximity |= splitUser->IsProximityHearingClient( voiceData.m_nFromClient );
+			}
+		}
+
+		if ( IsGameConsole() && bSelf == true )			
 			continue;
 			
 		if ( !bHearsPlayer && !bSelf )
@@ -2024,7 +2084,7 @@ void SV_BroadcastVoiceData(IClient * pClient, int nBytes, char * data, int64 xui
 			voiceData.m_nLength = 0;	
 		}
 
-		pDestClient->SendNetMsg( voiceData );
+		pDestClient->SendNetMsg( voiceData, false );
 	}
 }
 
@@ -2045,9 +2105,6 @@ void SV_CreateBaseline (void)
 	// Send SendTable info.
 	if ( sv_sendtables.GetInt() )
 	{
-#ifdef _XBOX
-		Error( "sv_sendtables not allowed on XBOX." );
-#endif
 		sv.m_FullSendTablesBuffer.EnsureCapacity( NET_MAX_PAYLOAD );
 		sv.m_FullSendTables.StartWriting( sv.m_FullSendTablesBuffer.Base(), sv.m_FullSendTablesBuffer.Count() );
 		
@@ -2100,7 +2157,7 @@ void SV_CreateBaseline (void)
 			// create entity baseline
 			//
 			
-			ALIGN4 char packedData[MAX_PACKEDENTITY_DATA] ALIGN4_POST;
+			char packedData[MAX_PACKEDENTITY_DATA];
 			bf_write writeBuf( "SV_CreateBaseline->writeBuf", packedData, sizeof( packedData ) );
 
 
@@ -2137,43 +2194,17 @@ void SV_CreateBaseline (void)
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Ensure steam context is initialized for multiplayer gameservers. Idempotent.
-//-----------------------------------------------------------------------------
-void SV_InitGameServerSteam()
-{
-	if ( sv.IsMultiplayer() )
-	{
-		Steam3Server().Activate( CSteam3Server::eServerTypeNormal );
-		sv.SetQueryPortFromSteamServer();
-		if ( serverGameDLL && g_iServerGameDLLVersion >= 6 )
-		{
-			serverGameDLL->GameServerSteamAPIActivated();
-		}
-	}
-}
-
-//-----------------------------------------------------------------------------
 // Purpose:
 // Input  : runPhysics -
 //-----------------------------------------------------------------------------
 bool SV_ActivateServer()
 {
 	COM_TimestampedLog( "SV_ActivateServer" );
-#ifndef SWDS
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_ACTIVATESERVER);
 #endif
 
 	COM_TimestampedLog( "serverGameDLL->ServerActivate" );
-
-	host_state.interval_per_tick = serverGameDLL->GetTickInterval();
-	if ( host_state.interval_per_tick < MINIMUM_TICK_INTERVAL ||
-		host_state.interval_per_tick > MAXIMUM_TICK_INTERVAL )
-	{
-		Sys_Error( "GetTickInterval returned bogus tick interval (%f)[%f to %f is valid range]", host_state.interval_per_tick,
-			MINIMUM_TICK_INTERVAL, MAXIMUM_TICK_INTERVAL );
-	}
-
-	Msg( "SV_ActivateServer: setting tickrate to %.1f\n", 1.0f / host_state.interval_per_tick );
 
 	bool bPrevState = networkStringTableContainerServer->Lock( false );
 	// Activate the DLL server code
@@ -2218,36 +2249,55 @@ bool SV_ActivateServer()
 
 	// Replay setup
 #if defined( REPLAY_ENABLED )
-	if ( g_pReplay && g_pReplay->IsReplayEnabled() )
+	if ( !g_pServerReplayHistoryManager )
 	{
-		if ( !replay )
-		{
-			replay = new CReplayServer;
-			replay->Init( NET_IsDedicated() );
-		}
+		g_pServerReplayHistoryManager = CreateServerReplayHistoryManager();
+		g_pServerReplayHistoryManager->Init();
+	}
 
-		if ( replay->IsActive() )
+	if ( Replay_IsEnabled() )
+	{
+		if ( CommandLine()->FindParm("-noreplay") )
 		{
-			// replay master already running, just activate client
-			replay->m_MasterClient->ActivatePlayer();
-			replay->StartMaster( replay->m_MasterClient );
+			// let user know that Replay will not work
+			ConMsg ("Replay is disabled on this server.\n");
 		}
 		else
 		{
-			// create new replay client
-			ConVarRef replay_name( "replay_name" );
-			CGameClient *pClient = (CGameClient*)sv.CreateFakeClient( replay_name.GetString() );
-			replay->StartMaster( pClient );
+			if ( !replay )
+			{
+				replay = new CReplayServer;
+				replay->Init( NET_IsDedicated() );
+			}
+
+#if !defined( NO_STEAM )
+			Steam3Server().UpdateSpectatorPort( NET_GetUDPPort( NS_REPLAY ) );
+#endif
+
+			if ( replay->IsActive() )
+			{
+				// replay master already running, just activate client
+				replay->m_MasterClient->ActivatePlayer();
+				replay->StartMaster( replay->m_MasterClient );
+			}
+			else
+			{
+				// create new replay client
+				CGameClient *cl = (CGameClient*)sv.CreateFakeClient( "Replay" );
+				replay->StartMaster( cl );
+			}
 		}
 	}
 	else
 	{
-
+#if !defined( NO_STEAM )
+		Steam3Server().UpdateSpectatorPort( 0 );
+#endif		
 		// make sure replay is disabled
 		if ( replay )
 			replay->Shutdown();
 	}
-#endif	// #if defined( REPLAY_ENABLED )
+#endif
 
 	// HLTV setup
 	if ( tv_enable.GetBool() )
@@ -2265,7 +2315,9 @@ bool SV_ActivateServer()
 				hltv = new CHLTVServer;
 				hltv->Init( NET_IsDedicated() );
 			}
-
+#if !defined( NO_STEAM )
+			Steam3Server().UpdateSpectatorPort( NET_GetUDPPort( NS_HLTV ) );
+#endif
 			if ( hltv->IsActive() && hltv->IsMasterProxy() )
 			{
 				// HLTV master already running, just activate client
@@ -2275,14 +2327,16 @@ bool SV_ActivateServer()
 			else
 			{
 				// create new HLTV client
-				CGameClient *pClient = (CGameClient*)sv.CreateFakeClient( tv_name.GetString() );
-				hltv->StartMaster( pClient );
+				CGameClient *cl = (CGameClient*)sv.CreateFakeClient( "SourceTV" );
+				hltv->StartMaster( cl );
 			}
 		}
 	}
 	else
 	{
-
+#if !defined( NO_STEAM )
+		Steam3Server().UpdateSpectatorPort( 0 );
+#endif		
 		// make sure HLTV is disabled
 		if ( hltv )
 			hltv->Shutdown();
@@ -2294,15 +2348,27 @@ bool SV_ActivateServer()
 		modelloader->PurgeUnusedModels();
 	}
 
-	SV_InitGameServerSteam();
+	if ( sv.IsMultiplayer() || serverGameDLL->ShouldPreferSteamAuth() )
+	{
+		// We always need to activate the Steam3Server
+		// it will have different auth modes for SP and MP
+		Steam3Server().Activate( CSteam3Server::eServerTypeNormal );
+		sv.SetQueryPortFromSteamServer();
+		if ( serverGameDLL )
+		{
+			serverGameDLL->GameServerSteamAPIActivated();
+		}
+	}
 	networkStringTableContainerServer->Lock( bPrevState );
 
+#if !defined( NO_STEAM )
 	// Heartbeat the master server in case we turned SrcTV on or off.
 	Steam3Server().SendUpdatedServerDetails();
 	if ( Steam3Server().SteamGameServer() )
 	{
 		Steam3Server().SteamGameServer()->ForceHeartbeat();
 	}
+#endif
 
 	COM_TimestampedLog( "SV_ActivateServer(finished)" );
 
@@ -2315,15 +2381,13 @@ static void SV_AllocateEdicts()
 {
 	sv.edicts = (edict_t *)Hunk_AllocName( sv.max_edicts*sizeof(edict_t), "edicts" );
 
-	COMPILE_TIME_ASSERT( MAX_EDICT_BITS+1 <= 8*sizeof(sv.edicts[0].m_EdictIndex) );
-
 	// Invoke the constructor so the vtable is set correctly..
 	for (int i = 0; i < sv.max_edicts; ++i)
 	{
 		new( &sv.edicts[i] ) edict_t;
 		sv.edicts[i].m_EdictIndex = i;
-		sv.edicts[i].freetime = 0;
 	}
+
 	ED_ClearFreeEdictList();
 
 	sv.edictchangeinfo = (IChangeInfoAccessor *)Hunk_AllocName( sv.max_edicts * sizeof( IChangeInfoAccessor ), "edictchangeinfo" );
@@ -2331,55 +2395,62 @@ static void SV_AllocateEdicts()
 
 #include "tier0/memdbgon.h"
 
+
 void CGameServer::ReloadWhitelist( const char *pMapName )
 {
-	// Always return - until we get the whitelist stuff resolved for TF2.
 	if ( m_pPureServerWhitelist )
 	{
 		m_pPureServerWhitelist->Release();
 		m_pPureServerWhitelist = NULL;
 	}
 
-	g_sv_pure_waiting_on_reload = false;
 
-	// Don't do sv_pure stuff in SP games.
 	if ( GetMaxClients() <= 1 )
 		return;
 
-	// Don't use the whitelist if sv_pure is not set.
-	if ( GetSvPureMode() < 0 )
+	if ( g_sv_pure_mode < 0 )
 		return;
 
-	// There's a magic number we use in the steam.inf in P4 that we don't update.
-	// We can use this to detect if they are running out of P4, and if so, don't use the whitelist
 	const char *pszVersionInP4 = "2000";
 	if ( !Q_strcmp( GetSteamInfIDVersionInfo().szVersionString, pszVersionInP4 ) )
 		return;
 
 	m_pPureServerWhitelist = CPureServerWhitelist::Create( g_pFileSystem );
+	m_pPureServerWhitelist->Load( g_sv_pure_mode );
 
-	// Load it
-	m_pPureServerWhitelist->Load( GetSvPureMode() );
-
-	// Load user whitelists, if allowed
-	if ( GetSvPureMode() == 1 )
+	if ( g_sv_pure_mode == 1 )
 	{
-		
-		// Load the per-map whitelist.
 		const char *pMapWhitelistSuffix = "_whitelist.txt";
 		char testFilename[MAX_PATH] = "maps";
 		V_AppendSlash( testFilename, sizeof( testFilename ) );
 		V_strncat( testFilename, pMapName, sizeof( testFilename ) );
 		V_strncat( testFilename, pMapWhitelistSuffix, sizeof( testFilename ) );
-		
 		KeyValues *kv = new KeyValues( "" );
 		if ( kv->LoadFromFile( g_pFileSystem, testFilename ) )
 			m_pPureServerWhitelist->LoadCommandsFromKeyValues( kv );
 		kv->deleteThis();
 	}
-
 }
 
+void CGameServer::ExecGameTypeCfg( const char *mapname )
+{
+	MEM_ALLOC_CREDIT();
+	KeyValues *pGameSettings = new KeyValues( "::ExecGameTypeCfg" );
+	KeyValues::AutoDelete autodelete( pGameSettings );
+
+	pGameSettings->SetString( "map/mapname", mapname );
+
+	serverGameDLL->ApplyGameSettings( pGameSettings );
+
+	int numSlots = pGameSettings->GetInt( "members/numSlots", -1 );
+	if ( numSlots >= 0 )
+	{
+		m_numGameSlots = numSlots;
+#ifdef PORTAL2	// HACK: PORTAL2 uses maxclients instead of GAMERULES
+		SetMaxClients( numSlots );
+#endif
+	}
+}
 
 /*
 ================
@@ -2404,14 +2475,21 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 		}
 	}
 
-	// Reset the last used count on all models before beginning the new load -- The nServerCount value on models could
-	// be from a client load connecting to a different server, and we know we're at the beginning of a new load now.
-	modelloader->ResetModelServerCounts();
+	if ( IsGameConsole() && g_pQueuedLoader->IsMapLoading() )
+	{
+		Msg( "Spawning a new server - loading map %s. Forcing current map load to end.\n", szMapName );
+		g_pQueuedLoader->EndMapLoading( true );
+	}
+
+	if ( IsDedicated() )
+	{
+		fps_max.SetValue( 30 );
+	}
 
 	ReloadWhitelist( szMapName );
 
 	COM_TimestampedLog( "SV_SpawnServer(%s)", szMapName );
-#ifndef SWDS
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_SPAWNSERVER);
 #endif
 	COM_SetupLogDir( szMapName );
@@ -2419,10 +2497,6 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 	g_Log.Open();
 	g_Log.Printf( "Loading map \"%s\"\n", szMapName );
 	g_Log.PrintServerVars();
-
-#ifndef SWDS
-	SCR_CenterStringOff();
-#endif
 
 	if ( startspot )
 	{
@@ -2445,17 +2519,19 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 		deathmatch.SetValue( 0 );
 	}
 
-	current_skill = (int)(skill.GetFloat() + 0.5);
-	current_skill = max( current_skill, 0 );
-	current_skill = min( current_skill, 3 );
+	current_skill = MAX( current_skill, 0 );
+	current_skill = MIN( current_skill, 3 );
 
 	skill.SetValue( (float)current_skill );
 
+	// Setup gamemode based on the settings the map was started with
+	// ExecGameTypeCfg( mapname );
+
 	COM_TimestampedLog( "StaticPropMgr()->LevelShutdown()" );
 
-#if !defined( SWDS )
+#if !defined( DEDICATED )
 	g_pShadowMgr->LevelShutdown();
-#endif // SWDS
+#endif // DEDICATED
 	StaticPropMgr()->LevelShutdown();
 
 	// if we have an hltv relay proxy running, stop it now
@@ -2463,8 +2539,6 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 	{
 		hltv->Shutdown();
 	}
-	
-	// NOTE: Replay system does not deal with relay proxies.
 
 	COM_TimestampedLog( "Host_FreeToLowMark" );
 
@@ -2486,7 +2560,6 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 
 	// set map name
 	Q_strncpy( m_szMapname, szMapName, sizeof( m_szMapname ) );
-	Q_strncpy( m_szMapFilename, szMapFile, sizeof( m_szMapFilename ) );
 
 	// set startspot
 	if (startspot)
@@ -2498,27 +2571,7 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 		m_szStartspot[0] = 0;
 	}
 
-	if ( g_FlushMemoryOnNextServer )
-	{
-		g_FlushMemoryOnNextServer = false;
-		if ( IsX360() )
-		{
-			g_pQueuedLoader->PurgeAll();
-		}
-		g_pDataCache->Flush();
-		g_pMaterialSystem->CompactMemory();
-		g_pFileSystem->AsyncFinishAll();
-#if !defined( SWDS )
-		extern CThreadMutex g_SndMutex;
-		g_SndMutex.Lock();
-		g_pFileSystem->AsyncSuspend();
-		g_pThreadPool->SuspendExecution();
-		MemAlloc_CompactHeap();
-		g_pThreadPool->ResumeExecution();
-		g_pFileSystem->AsyncResume();
-		g_SndMutex.Unlock();
-#endif // SWDS
-	}
+	SV_FlushMemoryIfMarked();
 
 	// Preload any necessary data from the xzps:
 	g_pFileSystem->SetupPreloadData();
@@ -2527,11 +2580,10 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 	// Allocate server memory
 	max_edicts = MAX_EDICTS;
 
-
 	g_ServerGlobalVariables.maxEntities = max_edicts;
 	g_ServerGlobalVariables.maxClients = GetMaxClients();
-#ifndef SWDS
-	g_ClientGlobalVariables.network_protocol = PROTOCOL_VERSION;
+#ifndef DEDICATED
+	g_ClientGlobalVariables.network_protocol = GetHostVersion();
 #endif
 
 	// Assume no entities beyond world and client slots
@@ -2540,8 +2592,7 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 	COM_TimestampedLog( "SV_AllocateEdicts" );
 
 	SV_AllocateEdicts();
-
-	serverGameEnts->SetDebugEdictBase( edicts );
+	g_ServerGlobalVariables.pEdicts = edicts;
 
 	allowsignonwrites = true;
 
@@ -2557,23 +2608,30 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 	// allocate player data, and assign the values into the edicts
 	for ( i=0 ; i< GetClientCount() ; i++ )
 	{
-		CGameClient * pClient = Client(i);
+		CGameClient * cl = Client(i);
 
 		// edict for a player is slot + 1, world = 0
-		pClient->edict = edicts + i + 1;
+		cl->edict = edicts + i + 1;
 	
 		// Setup up the edict
-		InitializeEntityDLLFields( pClient->edict );
+		InitializeEntityDLLFields( cl->edict );
 	}
 
 	COM_TimestampedLog( "Set up players(done)" );
 
 	m_State = ss_loading;
 	
+
 	// Set initial time values.
 	m_flTickInterval = host_state.interval_per_tick;
 	m_nTickCount = (int)( 1.0 / host_state.interval_per_tick ) + 1; // Start at appropriate 1
 
+	float flStartTimeOverride = -1.0f;
+	flStartTimeOverride = CommandLine()->ParmValue( "-servertime", flStartTimeOverride );
+	if ( flStartTimeOverride != -1.0f )
+	{
+		m_nTickCount = MAX( (int)( flStartTimeOverride / host_state.interval_per_tick ) + 1, 1 );
+	}
 	g_ServerGlobalVariables.tickcount = m_nTickCount;
 	g_ServerGlobalVariables.curtime = GetTime();
 
@@ -2602,12 +2660,11 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 
 	COM_TimestampedLog( "modelloader->GetModelForName(%s) -- Finished", szMapFile );
 
-	if ( IsMultiplayer() && !IsX360() )
+	if ( IsMultiplayer() && !IsGameConsole() )
 	{
-#ifndef SWDS
+#ifndef DEDICATED
 		EngineVGui()->UpdateProgressBar(PROGRESS_CRCMAP);
 #endif
-		// Server map CRC check.
 		V_memset( worldmapMD5.bits, 0, MD5_DIGEST_LENGTH );
 		if ( !MD5_MapFile( &worldmapMD5, szMapFile ) )
 		{
@@ -2616,8 +2673,7 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 			g_pFileSystem->EndMapAccess();
 			return false;
 		}
-
-#ifndef SWDS
+#ifndef DEDICATED
 		EngineVGui()->UpdateProgressBar(PROGRESS_CRCCLIENTDLL);
 #endif
 	}
@@ -2630,7 +2686,7 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 
 	COM_TimestampedLog( "SV_CreateNetworkStringTables" );
 
-#ifndef SWDS
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_CREATENETWORKSTRINGTABLES);
 #endif
 
@@ -2644,7 +2700,7 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 
 	COM_TimestampedLog( "Precache world model (%s)", szMapFile );
 
-#ifndef SWDS
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_PRECACHEWORLD);
 #endif
 	// Add in world
@@ -2662,7 +2718,7 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 		PrecacheModel( localmodel, RES_FATALIFMISSING | RES_PRELOAD, modelloader->GetModelForName( localmodel, IModelLoader::FMODELLOADER_SERVER ) );
 	}
 
-#ifndef SWDS
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_CLEARWORLD);
 #endif
 	COM_TimestampedLog( "SV_ClearWorld" );
@@ -2678,18 +2734,10 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 	COM_TimestampedLog( "InitializeEntityDLLFields" );
 
 	InitializeEntityDLLFields( edicts );
+	edicts->ClearFree();
 
-	// Clear the free bit on the world edict (entindex: 0).
-	ED_ClearFreeFlag( &edicts[0] );
-
-	if (coop.GetFloat())
-	{
-		g_ServerGlobalVariables.coop = (coop.GetInt() != 0);
-	}
-	else
-	{
-		g_ServerGlobalVariables.deathmatch = (deathmatch.GetInt() != 0);
-	}
+	g_ServerGlobalVariables.coop = ( coop.GetInt() != 0 );
+	g_ServerGlobalVariables.deathmatch = ( !g_ServerGlobalVariables.coop && ( deathmatch.GetInt() != 0 ) );
 
 	g_ServerGlobalVariables.mapname   = MAKE_STRING( m_szMapname );
 	g_ServerGlobalVariables.startspot = MAKE_STRING( m_szStartspot );
@@ -2727,6 +2775,13 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 #error
 #endif
 		event->SetInt( "dedicated", IsDedicated() ? 1 : 0 );
+		
+#if !defined( NO_STEAM ) && !defined( _PS3 ) 
+		if ( GetCommunityMapID() != 0 )
+		{
+			event->SetInt( "communitymap_id", GetCommunityMapID() );
+		}
+#endif // !NO_STEAM
 
 		g_GameEventManager.FireEvent( event );
 	}
@@ -2770,7 +2825,7 @@ bool SV_IsSimulating( void )
 	if ( sv.IsPaused() )
 		return false;
 
-#ifndef SWDS
+#ifndef DEDICATED
 	// Don't simulate in single player if console is down or the bug UI is active and we're in a game 
 	if ( !sv.IsMultiplayer() )
 	{
@@ -2778,33 +2833,20 @@ bool SV_IsSimulating( void )
 			return false;
 
 		// Don't simulate in single player if console is down or the bug UI is active and we're in a game 
-		if ( cl.IsActive() && ( Con_IsVisible() || EngineVGui()->ShouldPause() ) )
+		if ( GetBaseLocalClient().IsActive() && ( Con_IsVisible() || EngineVGui()->ShouldPause() ) )
 			return false;
 	}
-#endif //SWDS
+#endif //DEDICATED
 	
 	return true;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: 
-// Output : Returns true on success, false on failure.
-//-----------------------------------------------------------------------------
-bool SV_HasPlayers()
+namespace CDebugOverlay
 {
-	/*int i;
-	for ( i = 0; i < sv.clients.Count(); i++ )
-	{
-		if ( sv.clients[ i ]->active )
-		{
-			return true;
-		}
-	}
-
-	return false; */
-
-	return sv.GetClientCount() > 0;
+	extern void PurgeServerOverlays( void );
 }
+
+extern bool g_bIsVGuiBasedDedicatedServer;
 
 //-----------------------------------------------------------------------------
 // Purpose: Run physics code (simulating == false means we're paused, but we'll still
@@ -2813,51 +2855,41 @@ bool SV_HasPlayers()
 void SV_Think( bool bIsSimulating )
 {
 	VPROF( "SV_Physics" );
-	tmZone( TELEMETRY_LEVEL1, TMZF_NONE, "SV_Think(%s)", bIsSimulating ? "simulating" : "not simulating" );
-	
-// @FD The staging branch already did away with "frames" and wakes on tick
-// optimally.  Currently the hibernating flag essentially means "is empty
-// and available to host a game," which is used for the GC matchmaking.
-	sv.UpdateHibernationState();
-
-	if ( s_timeForceShutdown > 0.0 )
+		
+	if ( sv.IsDedicated() )
 	{
-		if ( s_timeForceShutdown < Plat_FloatTime() )
+		if ( sv.IsHibernating() )
 		{
-			Warning( "Server shutting down because sv_shutdown was requested and timeout has expired.\n" );
-			HostState_Shutdown();
+			// if we're hibernating, just sleep for a while and do not call server.dll to run a frame
+			int nMilliseconds = sv_hibernate_ms.GetInt();
+#ifndef DEDICATED // Non-Linux
+			if ( g_bIsVGuiBasedDedicatedServer )
+			{
+				// Keep VGUi happy
+				nMilliseconds = sv_hibernate_ms_vgui.GetInt();
+			}
+#endif
+			ThreadSleep( nMilliseconds );
+			return;
 		}
 	}
-//	if ( sv.IsDedicated() )
-//	{
-//		sv.UpdateReservedState();
-//		if ( sv.IsHibernating() )
-//		{
-//			// if we're hibernating, just sleep for a while and do not call server.dll to run a frame
-//			int nMilliseconds = sv_hibernate_ms.GetInt();
-//#ifndef DEDICATED // Non-Linux
-//			if ( g_bIsVGuiBasedDedicatedServer )
-//			{
-//				// Keep VGUi happy
-//				nMilliseconds = sv_hibernate_ms_vgui.GetInt();
-//			}
-//#endif
-//			g_pNetworkSystem->SleepUntilMessages( NS_SERVER, nMilliseconds );
-//			return;
-//		}
-//	}
 
 	g_ServerGlobalVariables.tickcount   = sv.m_nTickCount;
 	g_ServerGlobalVariables.curtime		= sv.GetTime();
 	g_ServerGlobalVariables.frametime	= bIsSimulating ? host_state.interval_per_tick : 0;
 
 	// in singleplayer only run think/simulation if localplayer is connected
-	bIsSimulating =  bIsSimulating && ( sv.IsMultiplayer() || cl.IsActive() );
+#ifdef DEDICATED
+	bIsSimulating =  bIsSimulating && sv.IsMultiplayer();
+#else
+	bIsSimulating =  bIsSimulating && ( sv.IsMultiplayer() || GetBaseLocalClient().IsActive() );
+#endif
+
+#ifndef DEDICATED
+	CDebugOverlay::PurgeServerOverlays();
+#endif
 
 	g_pServerPluginHandler->GameFrame( bIsSimulating );
-
-	if( bIsSimulating )
-		GetBenchResultsMgr()->Frame();
 }
 
 //-----------------------------------------------------------------------------
@@ -2911,6 +2943,12 @@ void SV_SendClientUpdates( bool bIsSimulating, bool bSendDuringPause )
 	networkStringTableContainerServer->SetTick( sv.m_nTickCount + 1 );
 }
 
+void SV_ProcessVoice( void )
+{
+	VPROF( "SV_ProcessVoice" );
+
+}
+
 void SV_Frame( bool finalTick )
 {
 	VPROF( "SV_Frame" );
@@ -2922,6 +2960,8 @@ void SV_Frame( bool finalTick )
 
 	if ( !sv.IsActive() || !Host_ShouldRun() )
 	{
+		// Need to process LAN searches
+		NET_ProcessSocket( NS_SERVER, &sv );
 		return;
 	}
 
@@ -2933,18 +2973,15 @@ void SV_Frame( bool finalTick )
 	// unlock sting tables to allow changes, helps to find unwanted changes (bebug build only)
 	networkStringTableContainerServer->Lock( false );
 	
-
 	// Run any commands from client and play client Think functions if it is time.
 	sv.RunFrame(); // read network input etc
 
-	bool simulated = false;
-	if ( SV_HasPlayers() )
+	if ( sv.GetClientCount() > 0 )
 	{	
 		bool serverCanSimulate = ( serverGameDLL && !serverGameDLL->IsRestoring() ) ? true : false;
 
 		if ( serverCanSimulate && ( bIsSimulating || bSendDuringPause ) )
 		{
-			simulated = true;
 			sv.m_nTickCount++;
 
 			networkStringTableContainerServer->SetTick( sv.m_nTickCount );
@@ -2956,9 +2993,6 @@ void SV_Frame( bool finalTick )
 	{
 		SV_Think( false );	// let the game.dll systems think
 	}
-
-	// This value is read on another thread, so this needs to only happen once per frame and be atomic.
-	sv.m_bSimulatingTicks = simulated;
 
 	// Send the results of movement and physics to the clients
 	if ( finalTick )
@@ -2974,9 +3008,30 @@ void SV_Frame( bool finalTick )
 	networkStringTableContainerServer->Lock( true );
 
 	// let the steam auth server process new connections
-	if ( IsPC() && sv.IsMultiplayer() )
+	if ( IsPC() && ( sv.IsMultiplayer() || serverGameDLL->ShouldPreferSteamAuth() ) )
 	{
 		Steam3Server().RunFrame();
 	}
 }
 
+
+int GetSvPureMode()
+{
+	return g_sv_pure_mode;
+}
+
+ConVar sv_pure_consensus( "sv_pure_consensus", "5", 0, "Minimum number of file hashes to agree to form a consensus." );
+
+bool ServerDLL_Load( bool bIsServerOnly )
+{
+	LoadEntityDLLs( GetBaseDirectory(), bIsServerOnly );
+	return true;
+}
+
+static int s_iNetSpikeValue = -1;
+int GetNetSpikeValue()
+{
+	if ( s_iNetSpikeValue < 0 )
+		s_iNetSpikeValue = Max( V_atoi( CommandLine()->ParmValue( "-netspike", "0" ) ), 0 );
+	return s_iNetSpikeValue;
+}

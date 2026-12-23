@@ -93,7 +93,8 @@ public:
 	// Get the resource file name used
 	virtual const char *GetResourceName(void) { return m_pResourceName; }
 
-	virtual void PanelAdded(Panel* panel);
+	void PanelAdded(Panel* panel);
+	void PanelRemoved(Panel *panel);
 
 	virtual bool MousePressed(MouseCode code,Panel* panel);
 	virtual bool MouseReleased(MouseCode code,Panel* panel);
@@ -126,9 +127,6 @@ public:
 
 	// conditional keys for selectively reading keyvalues
 	void ProcessConditionalKeys( KeyValues *pDat, KeyValues *pConditions );
-
-	static bool PrecacheResFile( const char* pszResFileName );
-	static void ClearResFileCache();
 
 protected:
 	virtual bool CursorMoved(int x, int y, Panel *panel);
@@ -174,8 +172,6 @@ private:
 	CUtlVector<CUtlSymbol> m_RegisteredControlSettingsFiles;
 
 	friend class Panel;
-
-	static CUtlDict< KeyValues* > m_dictCachedResFiles;
 };
 
 

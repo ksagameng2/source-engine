@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -35,6 +35,13 @@ enum
 	HL2COLLISION_GROUP_ANTLION,
 	HL2COLLISION_GROUP_LAST_NPC,
 	HL2COLLISION_GROUP_COMBINE_BALL_NPC,
+	 
+#ifdef HL2_EP3
+	HL2COLLISION_GROUP_BLOB,
+	HL2COLLISION_GROUP_BLOB_TINY,
+	HL2COLLISION_GROUP_FIRE,
+	HL2COLLISION_GROUP_FUEL,
+#endif
 };
 
 

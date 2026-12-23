@@ -209,6 +209,23 @@ IVoiceRecord* CreateVoiceRecord_OpenAL(int sampleRate)
 		return NULL;
 	}
 }
+
+
+IVoiceRecord* CreateVoiceRecord_DSound(int sampleRate)
+{
+	VoiceRecord_OpenAL *pRecord = new VoiceRecord_OpenAL;
+	if(pRecord && pRecord->Init(sampleRate))
+	{
+		return pRecord;
+	}
+	else
+	{
+		if(pRecord)
+			pRecord->Release();
+		
+		return NULL;
+	}
+}
 #endif
 
 #endif

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -13,7 +13,7 @@
 #define _FISH_H_
 
 #include "baseanimating.h"
-#include "GameEventListener.h"
+#include "gameeventlistener.h"
 
 class CFishPool;
 
@@ -63,7 +63,7 @@ private:
 	Vector m_forward;
 	Vector m_perp;
 
-	CNetworkVar( Vector, m_poolOrigin );				///< used to efficiently network our relative position
+	CNetworkVector( m_poolOrigin );				///< used to efficiently network our relative position
 	CNetworkVar( float, m_waterLevel );
 
 	float m_speed;

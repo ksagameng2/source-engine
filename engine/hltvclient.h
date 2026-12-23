@@ -23,6 +23,7 @@ public:
 	// INetMsgHandler interface
 	void ConnectionClosing( const char *reason );
 	void ConnectionCrashed(const char *reason);
+	bool	CheckConnect( void ) { return true; }
 
 	void PacketStart(int incoming_sequence, int outgoing_acknowledged);
 	void PacketEnd( void );

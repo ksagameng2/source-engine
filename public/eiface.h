@@ -23,6 +23,8 @@
 #include "bitvec.h"
 #include "engine/iserverplugin.h"
 #include "tier1/bitbuf.h"
+#include "iclient.h"
+#include "ispsharedmemory.h"
 
 //-----------------------------------------------------------------------------
 // forward declarations
@@ -90,6 +92,7 @@ struct bbox_t
 abstract_class IVEngineServer
 {
 public:
+	void SetNoClipEnabled( bool bEnabled ) {}
 	// Tell engine to change level ( "changelevel s1\n" or "changelevel2 s1 s2\n" )
 	virtual void		ChangeLevel( const char *s1, const char *s2 ) = 0;
 
@@ -151,6 +154,8 @@ public:
 	virtual edict_t		*CreateEdict( int iForceEdictIndex = -1 ) = 0;
 	// Remove the specified edict and place back into the free edict list
 	virtual void		RemoveEdict( edict_t *e ) = 0;
+	virtual void		ForceFlushEntity( int iEntity ) {}
+	virtual edict_t *GetSplitScreenPlayerAttachToEdict( int ent_num ) { return NULL; }
 	
 	// Memory allocation for entity class data
 	virtual void		*PvAllocEntPrivateData( long cb ) = 0;
@@ -386,6 +391,18 @@ public:
 	// i.e. it does the same thing timedemo does.
 	virtual void SetDedicatedServerBenchmarkMode( bool bBenchmarkMode ) = 0;
 
+	// Non-virtual Portal 2 compatibility stubs (preserve IVEngineServer vtable)
+	edict_t *GetSplitScreenPlayerForEdict( int ent_num, int nSlot ) { return NULL; }
+	bool IsCreatingXboxReslist() { return false; }
+	void RemovePaint( const model_t *pModel ) {}
+	uint64 GetClientXUID( edict_t const *pPlayerEdict ) { return 0; }
+	void RefreshScreenIfNecessary() {}
+	bool IsLogEnabled() { return false; }
+	bool IsOverrideLoadGameEntsOn() { return false; }
+	KeyValues *GetLaunchOptions( void ) { return NULL; }
+	CrossPlayPlatform_t GetClientCrossPlayPlatform( int ent_num ) { return CROSSPLAYPLATFORM_UNKNOWN; }
+	bf_write *UserMessageBegin( IRecipientFilter *filter, int msg_type, const char *pszName ) { return UserMessageBegin( filter, msg_type ); }
+
 	// Methods to set/get a gamestats data container so client & server running in same process can send combined data
 	virtual void SetGamestatsData( CGamestatsData *pGamestatsData ) = 0;
 	virtual CGamestatsData *GetGamestatsData() = 0;
@@ -445,6 +462,25 @@ public:
 	virtual eFindMapResult FindMap( /* in/out */ char *pMapName, int nMapNameMax ) = 0;
 	
 	virtual void SetPausedForced( bool bPaused, float flDuration = -1.f ) = 0;
+
+	// Portal 2 paintmap access.
+	virtual bool HasPaintmap() { return false; }
+	virtual void GetPaintmapDataRLE( CUtlVector< uint32 > &data ) { data.RemoveAll(); }
+	virtual void LoadPaintmapDataRLE( const CUtlVector< uint32 > &data ) {}
+	virtual void SendPaintmapDataToClient( edict_t *pPlayerEdict ) {}
+	virtual void RemoveAllPaint() = 0;
+	virtual bool SpherePaintSurface( const model_t *model, const Vector &position, BYTE color, float radius, float coat ) = 0;
+	virtual void SphereTracePaintSurface( const model_t *model, const Vector &position, const Vector &normal, float radius, CUtlVector<BYTE> &colors ) = 0;
+
+	//Finds or Creates a shared memory space, the returned pointer will automatically be AddRef()ed
+	virtual ISPSharedMemory *GetSinglePlayerSharedMemorySpace( const char *szName, int ent_num = MAX_EDICTS ) = 0;
+	virtual float GetTimescale( void ) const = 0;
+	virtual bool IsSplitScreenPlayer( int ent_num ) = 0;
+	virtual bool IsDedicatedServerForXbox() = 0;
+	virtual void Pause( bool bPause, bool bForce = false ) = 0;
+	virtual void SetTimescale( float flTimescale ) = 0;
+	virtual float GetLatencyForChoreoSounds() = 0;
+
 };
 
 // These only differ in new items added to the end
@@ -565,72 +601,21 @@ public:
 	// Added with version 2 of the interface.
 	virtual void			OnQueryCvarValueFinished( QueryCvarCookie_t iCookie, edict_t *pPlayerEntity, EQueryCvarValueStatus eStatus, const char *pCvarName, const char *pCvarValue ) = 0;
 
+	// Called after tools are initialized (i.e. when Foundry is initialized so we can get IServerFoundry).
+	virtual void			PostToolsInit() = 0;
+
 	// Called after the steam API has been activated post-level startup
 	virtual void			GameServerSteamAPIActivated( void ) = 0;
+	
+	// Called to apply lobby settings to a dedicated server
+	virtual void			ApplyGameSettings( KeyValues *pKV ) = 0;
 
-	// Called after the steam API has been shutdown post-level startup
-	virtual void			GameServerSteamAPIShutdown( void ) = 0;
+	// 
+	virtual void			GetMatchmakingTags( char *buf, size_t bufSize ) = 0;
 
-	virtual void			SetServerHibernation( bool bHibernating ) = 0;
+	virtual void			ServerHibernationUpdate( bool bHibernating ) = 0;
 
-	// interface to the new GC based lobby system
-	virtual IServerGCLobby *GetServerGCLobby() = 0;
-
-	// Return override string to show in the server browser
-	// "map" column, or NULL to just use the default value
-	// (the map name)
-	virtual const char *GetServerBrowserMapOverride() = 0;
-
-	// Get gamedata string to send to the master serer updater.
-	virtual const char *GetServerBrowserGameData() = 0;
-
-	// Called to add output to the status command
-	virtual void 			Status( void (*print) (const char *fmt, ...) ) = 0;
-
-	// Informs the game we would like to load this level, giving it a chance to prepare dynamic resources.
-	//
-	// - pszMapName is the name of the map we're looking for, and may be overridden to e.g. the canonical name of the
-	//   map.
-	//
-	// - pszMapFile is the file we intend to use for this map ( e.g. maps/<mapname>.bsp ), and may be overridden to the
-	//   file representing this map name. ( e.g. /path/to/steamapps/workshop/cp_mymap.ugc12345.bsp )
-	//
-	// This call is blocking, and may block for extended periods. See AsyncPrepareLevelResources below.
-	virtual void PrepareLevelResources( /* in/out */ char *pszMapName, size_t nMapNameSize,
-	                                    /* in/out */ char *pszMapFile, size_t nMapFileSize ) = 0;
-
-	// Asynchronous version of PrepareLevelResources. Returns preparation status of map when called.
-	// If passed, flProgress is filled with the current progress percentage [ 0.f to 1.f ] for the InProgress
-	// result
-	enum ePrepareLevelResourcesResult
-	{
-		// Good to go
-		ePrepareLevelResources_Prepared,
-		// Game DLL is async preparing (e.g. streaming resources). flProgress will be filled if passed.
-		ePrepareLevelResources_InProgress
-	};
-	virtual ePrepareLevelResourcesResult AsyncPrepareLevelResources( /* in/out */ char *pszMapName, size_t nMapNameSize,
-	                                                                 /* in/out */ char *pszMapFile, size_t nMapFileSize,
-	                                                                 float *flProgress = NULL ) = 0;
-
-	// Ask the game DLL to evaluate what it would do with this map name were it passed to PrepareLevelResources.
-	// NOTE That this is this is syncronous and non-blocking, so it is possible that async PrepareLevelResources call
-	//      may be able to pull a better match than is immediately available to this call (e.g. blocking lookups of
-	//      cloud maps)
-	enum eCanProvideLevelResult {
-		// Have no knowledge of this level name, it will be up to the engine to provide. (e.g. as maps/levelname.bsp)
-		eCanProvideLevel_CannotProvide,
-		// Can provide resources for this level, and pMapName has been updated to the canonical name we would provide it
-		// under (as with PrepareLevelResources)
-		eCanProvideLevel_CanProvide,
-		// We recognize this level name as something we might be able to prepare, but without a blocking/async call to
-		// PrepareLevelResources, it is not possible to say whether it is available.
-		eCanProvideLevel_Possibly
-	};
-	virtual eCanProvideLevelResult CanProvideLevel( /* in/out */ char *pMapName, int nMapNameMax ) = 0;
-
-	// Called to see if the game server is okay with a manual changelevel or map command
-	virtual bool			IsManualMapChangeOkay( const char **pszReason ) = 0;
+	virtual bool			ShouldPreferSteamAuth() = 0;
 };
 
 typedef IServerGameDLL IServerGameDLL008;
@@ -650,9 +635,6 @@ abstract_class IServerGameEnts
 {
 public:
 	virtual					~IServerGameEnts()	{}
-
-	// Only for debugging. Set the edict base so you can get an edict's index in the debugger while debugging the game .dll
-	virtual void			SetDebugEdictBase(edict_t *base) = 0;
 	
 	// The engine wants to mark two entities as touching
 	virtual void			MarkEntitiesAsTouching( edict_t *e1, edict_t *e2 ) = 0;
@@ -715,7 +697,7 @@ public:
 								int dropped_packets, bool ignore, bool paused ) = 0;
 	
 	// Let the game .dll do stuff after messages have been sent to all of the clients once the server frame is complete
-	virtual void			PostClientMessagesSent_DEPRECIATED( void ) = 0;
+	virtual void			PostClientMessagesSent( void ) = 0;
 
 	// For players, looks up the CPlayerState structure corresponding to the player
 	virtual CPlayerState	*GetPlayerState( edict_t *player ) = 0;
@@ -732,6 +714,12 @@ public:
 
 	// A user has had their network id setup and validated 
 	virtual void			NetworkIDValidated( const char *pszUserName, const char *pszNetworkID ) = 0;
+
+	// Returns max splitscreen slot count ( 1 == no splits, 2 for 2-player split screen )
+	virtual int				GetMaxSplitscreenPlayers() = 0;
+
+	// Return # of human slots, -1 if can't determine or don't care (engine will assume it's == maxplayers )
+	virtual int				GetMaxHumanPlayers() = 0;
 
 	// The client has submitted a keyvalues command
 	virtual void			ClientCommandKeyValues( edict_t *pEntity, KeyValues *pKeyValues ) = 0;

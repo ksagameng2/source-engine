@@ -6,7 +6,7 @@
 //=============================================================================
 
 #include "BaseVSShader.h"
-#include "commandbuilder.h"
+#include "shaderlib/commandbuilder.h"
 
 #include "pyro_vision_ps20.inc"
 #include "pyro_vision_ps20b.inc"
@@ -415,7 +415,7 @@ BEGIN_VS_SHADER( pyro_vision, "Help for pyro vision" )
 					break;
 			}
 
-			pContextData->m_SemiStaticCmdsOut.SetAmbientCubeDynamicStateVertexShader();
+			// SetAmbientCubeDynamicStateVertexShader removed in Portal 2 IShaderAPI (moved to PI_ command buffer)
 			pContextData->m_SemiStaticCmdsOut.End();
 		}
 

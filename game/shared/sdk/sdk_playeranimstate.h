@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -16,7 +16,7 @@
 #include "base_playeranimstate.h"
 
 
-#ifdef CLIENT_DLL
+#ifdef SDK_CLIENT_DLL
 	class C_BaseAnimatingOverlay;
 	class C_WeaponSDKBase;
 	#define CBaseAnimatingOverlay C_BaseAnimatingOverlay

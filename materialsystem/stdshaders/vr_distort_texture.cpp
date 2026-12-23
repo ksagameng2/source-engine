@@ -6,7 +6,7 @@
 //=============================================================================
 
 #include "BaseVSShader.h"
-#include "commandbuilder.h"
+#include "shaderlib/commandbuilder.h"
 
 #include "vr_distort_texture_ps20.inc"
 #include "vr_distort_texture_ps20b.inc"
@@ -113,7 +113,7 @@ BEGIN_VS_SHADER( vr_distort_texture, "Help for warp" )
 			pContextData->m_SemiStaticCmdsOut.Reset();
 			pContextData->m_bMaterialVarsChanged = false;
 
-			pContextData->m_SemiStaticCmdsOut.SetAmbientCubeDynamicStateVertexShader();
+			// SetAmbientCubeDynamicStateVertexShader removed in Portal 2 IShaderAPI (moved to PI_ command buffer)
 			pContextData->m_SemiStaticCmdsOut.End();
 		}
 

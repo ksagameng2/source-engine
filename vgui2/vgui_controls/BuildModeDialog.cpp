@@ -734,11 +734,13 @@ void BuildModeDialog::SetActiveControl(Panel *controlToEdit)
 		else if (datat == TYPE_CORNER)
 		{
 			// drop-down combo box
-			editCombo = new ComboBox(this, NULL, 4, false);
+			editCombo = new ComboBox(this, NULL, 5, false);
 			editCombo->AddItem("0 - top-left", NULL);
 			editCombo->AddItem("1 - top-right", NULL);
 			editCombo->AddItem("2 - bottom-left", NULL);
 			editCombo->AddItem("3 - bottom-right", NULL);
+			editCombo->AddItem("4 - no pin", NULL);
+			editCombo->ActivateItemByRow( 4 );
 		
 			edit = editCombo;
 		}

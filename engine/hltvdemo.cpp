@@ -192,7 +192,7 @@ void CHLTVDemoRecorder::WriteServerInfo()
 	{
 		// for SourceTV server demos write set "tv_transmitall 1" even
 		// if it's off for the real broadcast
-		NET_SetConVar::cvar_t acvar;
+		cvar_t acvar;
 		Q_strncpy( acvar.name, "tv_transmitall", MAX_OSPATH );
 		Q_strncpy( acvar.value, "1", MAX_OSPATH );
 		convars.m_ConVars.AddToTail( acvar );

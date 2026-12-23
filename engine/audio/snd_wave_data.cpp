@@ -1,75 +1,121 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright � 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
 // $NoKeywords: $
 //
-//=============================================================================//
+//===========================================================================//
 
 #include "audio_pch.h"
-#include "datacache/idatacache.h"
 #include "utllinkedlist.h"
 #include "utldict.h"
-#include "filesystem/IQueuedLoader.h"
+#include "filesystem/iqueuedloader.h"
 #include "cdll_int.h"
+#include "mempool.h"
+#include "memstack.h"
+#include "ienginetoolinternal.h"
+#include "tier3/tier3.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
 extern IVEngineClient *engineClient;
 extern IFileSystem *g_pFileSystem;
-extern IDataCache *g_pDataCache;
-extern double realtime;
+extern float realtime;
 
 // console streaming buffer implementation, appropriate for high latency and low memory
 // shift this many buffers through the wave
-#define STREAM_BUFFER_COUNT		2
-// duration of audio samples per buffer, 200ms is 2x the worst frame rate (10Hz)
-// the engine then has at least 400ms to deliver a new buffer or pop (assuming 2 buffers)
-#define STREAM_BUFFER_TIME		0.200f
-// force a single buffer when streaming waves smaller than this
-#define STREAM_BUFFER_DATASIZE	XBOX_DVD_ECC_SIZE
+
+// We need to be careful with these settings as depending of the values, this may reduce the number we can play simultaneously.
+//	If per sound, 2 buffers of 32 Kb are allocated, then we can have 64 different sounds simultaneously.
+//  If per sound, 4 buffers of 64 Kb are allocated, then we can have 16 different sounds simultaneously.
+
+// For non-looped sounds, only 2 buffers are needed for streaming.
+// For looped sounds, we may need up to 4 buffers. (assuming that the last sound frame is at the beginning of the buffer, and the first loop sound frame is at the end of a buffer).
+
+#if IsX360()
+# define STREAM_BUFFER_COUNT				2
+# define STREAM_BUFFER_DATASIZE				( 2 * XBOX_DVD_ECC_SIZE )		// On X360 DVD, to reduce the number of seeks we actually read 64 Kb at a time instead of 32 Kb
+																			// This increases the memory in term of temp buffer, it reduces the number of different sounds stored in the cache
+																			// However bigger sounds are streamed faster (as we pay the seek for the first 32 Kb, and reading the next 32 Kb is almost free).
+
+// XBox has enough memory, and needs to lighten the i/o for the DVD (not using the HDD on this product)
+// NOTE: in the case of asian languages, we need to spend an extra 7MB loading a large font file - this is taken from the audio cache.
+# define CONSOLE_STREAMING_AUDIO_PORTAL2	( 20 * 1024 * 1024 )
+# define ASIAN_FONT_MEMORY_USAGE			(  7 * 1024 * 1024 )
+#elif IsPS3()
+# define STREAM_BUFFER_COUNT				4				// Don't use memory for 4 buffers but 3, as in most case it is enough. In rare cases, we may have a latency issue.
+															// However due to the latency introduced by the saving mechanism (also using the HHD), let's use a bit more for looped sounds.
+															// Note that looped sounds on PS3 are not MP3 encoded but WAV encoded, so they are much bigger, we'll use 4 instead of 3 due to the save latency.
+# define STREAM_BUFFER_DATASIZE				( 32 * 1024 )	// Blu-Ray has a block size of 64 Kb. We could reduce this to 32 Kb to allow more different sounds, but this would make the loading less optimal.
+															// We actually reduced it to 32 Kb (like for X360) as we are now using FIOS for caching on the HDD. 32 Kb is a good size for the HDD.
+// We should be good in term of memory on PS3 now.
+# define CONSOLE_STREAMING_AUDIO_PORTAL2	( 4 * 1024 * 1024 )
+# define ASIAN_FONT_MEMORY_USAGE			( 0 )
+#else
+# define STREAM_BUFFER_COUNT				4
+# define STREAM_BUFFER_DATASIZE				( 64 * 1024 )
+# define CONSOLE_STREAMING_AUDIO_PORTAL2	( 4 * 1024 * 1024 )
+# define ASIAN_FONT_MEMORY_USAGE			( 0 )
+#endif
 
 // PC single buffering implementation
 // UNDONE: Allocate this in cache instead?
-#define SINGLE_BUFFER_SIZE 16384
+#define SINGLE_BUFFER_SIZE		( 16 * 1024 )
 
-// Force a small cache for debugging cache issues.
-// #define FORCE_SMALL_MEMORY_CACHE_SIZE	( 6 * 1024 * 1024 )
+// console streaming pool
+#define CONSOLE_STREAMING_AUDIO_DEFAULT			( 4 * 1024 * 1024 )
+#define CONSOLE_STREAMING_AUDIO_TF				( 12 * 1024 * 1024 )
+#define CONSOLE_STREAMING_AUDIO_LEFT4DEAD		( 10 * 1024 * 1024 )
+#define CONSOLE_STREAMING_AUDIO_LEFT4DEAD_DVD	( 12 * 1024 * 1024 )
 
-#define DEFAULT_WAV_MEMORY_CACHE ( 16 * 1024 * 1024 )
-#define DEFAULT_XBOX_WAV_MEMORY_CACHE ( 16 * 1024 * 1024 )
-#define TF_XBOX_WAV_MEMORY_CACHE ( 24 * 1024 * 1024 ) // Team Fortress uses a larger cache
+// console static pool
+#define CONSOLE_STATIC_AUDIO_DEFAULT			( 8.7 * 1024 * 1024 )
+#define CONSOLE_STATIC_AUDIO_PORTAL2			( 2 * 1024 * 1024 )
 
-// Dev builds will be missing soundcaches and hitch sometimes, we only care if its being properly launched from steam where sound caches should be complete.
-ConVar snd_async_spew_blocking( "snd_async_spew_blocking", "1", 0, "Spew message to console any time async sound loading blocks on file i/o. ( 0=Off, 1=With -steam only, 2=Always" );
-ConVar snd_async_spew( "snd_async_spew", "0", 0, "Spew all async sound reads, including success" );
-ConVar snd_async_fullyasync( "snd_async_fullyasync", "0", 0, "All playback is fully async (sound doesn't play until data arrives)." );
+#define DEFAULT_WAV_MEMORY_CACHE				( 20 * 1024 * 1024 )
+
+ConVar snd_async_spew_blocking( "snd_async_spew_blocking", "0", 0, "Spew message to console any time async sound loading blocks on file i/o." );
+ConVar snd_async_fullyasync( "snd_async_fullyasync", "1", 0, "All playback is fully async (sound doesn't play until data arrives)." );
 ConVar snd_async_stream_spew( "snd_async_stream_spew", "0", 0, "Spew streaming info ( 0=Off, 1=streams, 2=buffers" );
-
-static bool SndAsyncSpewBlocking()
-{
-	int pref = snd_async_spew_blocking.GetInt();
-	return ( pref >= 2 ) || ( pref == 1 && CommandLine()->FindParm( "-steam" ) != 0 );
-}
+ConVar snd_async_stream_fail( "snd_async_stream_fail", "0", 0, "Spew stream pool failures." );
+ConVar snd_async_stream_purges( "snd_async_stream_purges", "0", 0, "Spew stream pool purges." );
+ConVar snd_async_stream_static_alloc( "snd_async_stream_static_alloc", "0", 0, "If 1, spews allocations on the static alloc pool. Set to 0 for no spew." );
+ConVar snd_async_stream_recover_from_exhausted_stream( "snd_async_stream_recover_from_exhausted_stream", "1", 0, "If 1, recovers when the stream is exhausted when playing PCM sounds (prevents music or ambiance sounds to stop if too many sounds are played). Set to 0, to stop the sound otherwise." );
+ConVar snd_async_stream_spew_exhausted_buffer( "snd_async_stream_spew_exhausted_buffer", "0", 0, "If 1, spews warnings when the buffer is exhausted (recommended). Set to 0 for no spew (for debugging purpose only)." );
+ConVar snd_async_stream_spew_exhausted_buffer_time( "snd_async_stream_spew_exhausted_buffer_time", "1000", 0, "Number of milliseconds between each exhausted buffer spew." );
+ConVar snd_async_stream_spew_delayed_start_time( "snd_async_stream_spew_delayed_start_time", "500", 0, "Spew any asynchronous sound that starts with more than N milliseconds delay. By default spew when there is more than 500 ms delay." );
+ConVar snd_async_stream_spew_delayed_start_filter( "snd_async_stream_spew_delayed_start_filter", "vo", 0, "Filter used to spew sounds that starts late. Use an empty string \"\" to display all sounds. By default only the VO are displayed.");
+extern ConVar snd_report_loop_sound;
 
 #define SndAlignReads() 1
 
 void MaybeReportMissingWav( char const *wav );
+
+// xbox pools its transient fixed sized streaming buffers
+static CUtlMemoryPool *g_pAudioStreamPool;
+static CMemoryStack *g_pAudioStaticPool;
 
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
 struct asyncwaveparams_t
 {
-	asyncwaveparams_t() : bPrefetch( false ), bCanBeQueued( false ) {}
+	asyncwaveparams_t() : 
+		bPrefetch( false ), 
+		bCanBeQueued( false ),
+		bIsTransient( false ),
+		bIsStaticPooled( false )
+	{}
 
 	FileNameHandle_t	hFilename;	// handle to sound item name (i.e. not with sound\ prefix)
 	int					datasize;
 	int					seekpos;
 	int					alignment;
-	bool				bPrefetch;
-	bool				bCanBeQueued;
+	unsigned int		bPrefetch : 1;
+	unsigned int		bCanBeQueued : 1;
+	unsigned int		bIsTransient : 1;
+	unsigned int		bIsStaticPooled : 1;
 };
 
 //-----------------------------------------------------------------------------
@@ -80,7 +126,6 @@ class CAsyncWaveData
 public:
 	explicit CAsyncWaveData();
 
-	// APIS required by CManagedDataCacheClient
 	void DestroyResource();
 	CAsyncWaveData *GetData();
 	unsigned int Size();
@@ -106,7 +151,7 @@ public:
 	int					m_nDataSize;		// bytes requested
 	int					m_nReadSize;		// bytes actually read
 	void				*m_pvData;			// target buffer
-	byte				*m_pAlloc;			// memory of buffer (base may not match)
+	void				*m_pAlloc;			// memory of buffer (base may not match)
 	FileAsyncRequest_t	m_async;
 	FSAsyncControl_t	m_hAsyncControl;
 	float				m_start;			// time at request invocation
@@ -117,7 +162,402 @@ public:
 	unsigned int		m_bLoaded : 1;
 	unsigned int		m_bMissing : 1;
 	unsigned int		m_bPostProcessed : 1;
+	unsigned int		m_bIsTransient : 1;
+	unsigned int		m_bIsStaticPooled : 1;
 };
+
+enum WaveCacheAddFlags_t
+{
+	WCAF_LOCK		= ( 1 << 0 ),
+	WCAF_DEFAULT	= 0,
+};
+
+struct WaveCacheStatus_t
+{
+	int nBytes;
+};
+
+struct WaveCacheLimits_t
+{
+	int nMaxBytes;
+};
+
+struct WaveCache_t
+{
+	CAsyncWaveData *m_pWaveData;
+	unsigned int	m_nDataSize;
+	unsigned int	m_nAgeStamp;
+	unsigned int	m_nLockCount;
+	int				m_hUnlock;
+};
+
+// Replacement for wavedata hosted by datacache which had some costlier aspects. When small purges needed
+// to occur for the console streaming solution, the datacache's global lru list would need to be iterated.
+// This replacement class attempts to provide the minimal necessary thread safe behavior to provide just
+// the service that the wavedatacache uses. The lru list (only unlocked resources) is maintained by an age
+// count, not link order.
+class CWaveCache
+{
+public:
+	CWaveCache()
+	{
+		m_nCurrentMemorySize = 0;
+		m_nMaxMemorySize = UINT_MAX;
+		m_nAgeStamp = 1;
+
+		// reserve the 0 entry, want to use 0 as invalid to remain compliant to datacache code
+		// which used 0 as an invalid handle
+		WaveCacheHandle_t hData = m_HandleTable.AddHandle();
+		Assert( hData == 0 );
+		hData;
+	}
+
+	void Init( unsigned int nMemorySize )
+	{
+		// can be -1 (i.e. unlimited, no implicit purge occurs via create)
+		m_nMaxMemorySize = nMemorySize;
+	}
+
+	void Shutdown()
+	{
+	}
+
+	CAsyncWaveData *CacheGet( WaveCacheHandle_t hData )
+	{
+		if ( hData == INVALID_WAVECACHE_HANDLE )
+		{
+			// must trap, the 0 entry is a valid index
+			return NULL;
+		}
+
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		WaveCache_t *pCacheData = m_HandleTable.GetHandle( hData );
+		if ( !pCacheData )
+			return NULL;
+
+		pCacheData->m_nAgeStamp = m_nAgeStamp++;
+
+		return pCacheData->m_pWaveData;
+	}
+
+	CAsyncWaveData *CacheGetNoTouch( WaveCacheHandle_t hData )
+	{
+		if ( hData == INVALID_WAVECACHE_HANDLE )
+		{
+			// must trap, the 0 entry is a valid index
+			return NULL;
+		}
+
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		WaveCache_t *pCacheData = m_HandleTable.GetHandle( hData );
+		if ( !pCacheData )
+			return NULL;
+
+		return pCacheData->m_pWaveData;
+	}
+
+	CAsyncWaveData *CacheLock( WaveCacheHandle_t hData )
+	{
+		if ( hData == INVALID_WAVECACHE_HANDLE )
+		{
+			// must trap, the 0 entry is a valid index
+			return NULL;
+		}
+
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		WaveCache_t *pCacheData = m_HandleTable.GetHandle( hData );
+		if ( !pCacheData )
+			return NULL;
+
+		pCacheData->m_nAgeStamp = m_nAgeStamp++;
+
+		pCacheData->m_nLockCount++;
+		if ( pCacheData->m_nLockCount == 1 && pCacheData->m_hUnlock != m_UnlockedList.InvalidIndex() )
+		{
+			// remove from unlocked list
+			m_UnlockedList.Remove( pCacheData->m_hUnlock );
+			pCacheData->m_hUnlock = m_UnlockedList.InvalidIndex();
+		}
+
+		return pCacheData->m_pWaveData;
+	}
+
+	int CacheUnlock( WaveCacheHandle_t hData )
+	{
+		if ( hData == INVALID_WAVECACHE_HANDLE )
+		{
+			// must trap, the 0 entry is a valid index
+			return 0;
+		}
+
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		WaveCache_t *pCacheData = m_HandleTable.GetHandle( hData );
+		if ( !pCacheData )
+			return 0;
+
+		if ( pCacheData->m_nLockCount > 0 )
+		{
+			pCacheData->m_nLockCount--;
+			if ( pCacheData->m_nLockCount == 0 )
+			{
+				// add to unlocked list
+				pCacheData->m_hUnlock = m_UnlockedList.AddToTail( hData );
+			}
+		}
+
+		return pCacheData->m_nLockCount;
+	}
+
+	WaveCacheHandle_t CacheCreate( asyncwaveparams_t params, WaveCacheAddFlags_t flags = WCAF_DEFAULT )
+	{
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		if ( m_nMaxMemorySize != UINT_MAX )
+		{
+			unsigned int nBytesToPurge = CAsyncWaveData::EstimatedSize( params );
+
+			if ( m_nCurrentMemorySize + nBytesToPurge > m_nMaxMemorySize )
+			{
+				Purge( nBytesToPurge );
+
+				if ( m_nCurrentMemorySize + nBytesToPurge > m_nMaxMemorySize )
+				{
+					// not enough memory
+					return INVALID_WAVECACHE_HANDLE;
+				}
+			}
+		}
+
+		CAsyncWaveData *pWaveData = CAsyncWaveData::CreateResource( params );
+		if ( !pWaveData )
+		{
+			return INVALID_WAVECACHE_HANDLE;
+		}
+
+		WaveCache_t *pCacheData = new WaveCache_t;
+
+		pCacheData->m_pWaveData = pWaveData;
+		pCacheData->m_nDataSize = pWaveData->Size();
+		pCacheData->m_nAgeStamp = m_nAgeStamp++;
+
+		m_nCurrentMemorySize += pCacheData->m_nDataSize;
+
+		WaveCacheHandle_t hData = m_HandleTable.AddHandle();
+
+		if ( flags & WCAF_LOCK )
+		{
+			pCacheData->m_nLockCount = 1;
+			pCacheData->m_hUnlock = m_UnlockedList.InvalidIndex();
+		}
+		else
+		{
+			pCacheData->m_nLockCount = 0;
+			pCacheData->m_hUnlock = m_UnlockedList.AddToTail( hData );
+		}
+
+		m_HandleTable.SetHandle( hData, pCacheData );
+
+		return hData;
+	}
+
+	bool CacheRemove( WaveCacheHandle_t hData )
+	{
+		if ( hData == INVALID_WAVECACHE_HANDLE )
+		{
+			// must trap, the 0 entry is a valid index
+			return false;
+		}
+
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		WaveCache_t *pCacheData = m_HandleTable.GetHandle( hData );
+		if ( !pCacheData || pCacheData->m_nLockCount != 0 )
+			return false;
+
+		if ( snd_async_stream_purges.GetBool() )
+		{
+			Msg( "CacheRemove: Age:%d %s\n", pCacheData->m_nAgeStamp, pCacheData->m_pWaveData->GetFileName() );
+		}
+
+		pCacheData->m_pWaveData->DestroyResource();
+
+		m_nCurrentMemorySize -= pCacheData->m_nDataSize;
+		
+		if ( pCacheData->m_hUnlock != m_UnlockedList.InvalidIndex() )
+		{
+			m_UnlockedList.Remove( pCacheData->m_hUnlock );
+		}
+
+		m_HandleTable.RemoveHandle(	hData );
+
+		delete pCacheData;
+
+		return true;
+	}
+
+	void BreakLock( WaveCacheHandle_t hData ) 
+	{
+		if ( hData == INVALID_WAVECACHE_HANDLE )
+		{
+			// must trap, the 0 entry is a valid index
+			return;
+		}
+
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		WaveCache_t *pCacheData = m_HandleTable.GetHandle( hData );
+		if ( !pCacheData )
+			return;
+
+		if ( pCacheData->m_nLockCount != 0 )
+		{
+			pCacheData->m_nLockCount = 0;
+
+			// add to unlocked list
+			pCacheData->m_hUnlock = m_UnlockedList.AddToTail( hData );
+		}
+	}
+
+	void Age( WaveCacheHandle_t hData )
+	{
+		if ( hData == INVALID_WAVECACHE_HANDLE )
+		{
+			// must trap, the 0 entry is a valid index
+			return;
+		}
+
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		WaveCache_t *pCacheData = m_HandleTable.GetHandle( hData );
+		if ( !pCacheData )
+			return;
+
+		// the oldest sounds are ones that have not been touched
+		pCacheData->m_nAgeStamp = 0;
+	}
+
+	int GetLockCount( WaveCacheHandle_t hData )
+	{
+		if ( hData == INVALID_WAVECACHE_HANDLE )
+		{
+			// must trap, the 0 entry is a valid index
+			return 0;
+		}
+
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		WaveCache_t *pCacheData = m_HandleTable.GetHandle( hData );
+		if ( !pCacheData )
+			return 0;
+
+		return pCacheData->m_nLockCount;
+	}
+
+	unsigned int GetAgeStamp( WaveCacheHandle_t hData )
+	{
+		if ( hData == INVALID_WAVECACHE_HANDLE )
+		{
+			// must trap, the 0 entry is a valid index
+			return 0;
+		}
+
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		WaveCache_t *pCacheData = m_HandleTable.GetHandle( hData );
+		if ( !pCacheData )
+			return 0;
+
+		return pCacheData->m_nAgeStamp;
+	}
+
+	void Purge( unsigned int nBytesToPurge )
+	{
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		// keep purging the oldest unlocked until desired memory is available
+		// trying to keep this as cheap as possible, so no sorting, just an iteration to find oldest
+		unsigned int nBytesPurged = 0;
+		while ( nBytesPurged < nBytesToPurge )
+		{
+			unsigned int nCandidateSize = 0;
+			unsigned int nCandidateAge = UINT_MAX;
+			WaveCacheHandle_t hCandidate = INVALID_WAVECACHE_HANDLE;
+			for ( int hUnlock = m_UnlockedList.Head(); hUnlock != m_UnlockedList.InvalidIndex(); hUnlock = m_UnlockedList.Next( hUnlock ) )
+			{
+				WaveCacheHandle_t hData = m_UnlockedList[hUnlock];
+				WaveCache_t *pCacheData = m_HandleTable.GetHandle( hData );
+				if ( pCacheData && pCacheData->m_nAgeStamp < nCandidateAge )
+				{
+					nCandidateAge = pCacheData->m_nAgeStamp;
+					nCandidateSize = pCacheData->m_nDataSize;
+					hCandidate = hData;
+				}
+			}
+
+			if ( hCandidate != INVALID_WAVECACHE_HANDLE && CacheRemove( hCandidate ) )
+			{
+				nBytesPurged += nCandidateSize;
+			}
+			else
+			{
+				// there are no unlocked candidates
+				// or the qualified remove failed
+				break;
+			}
+		}
+	}
+
+	void Flush()
+	{
+		AUTO_LOCK_FM( m_WaveCacheMutex );
+
+		CUtlVector< WaveCacheHandle_t > purgeList( 0, m_UnlockedList.Count() );
+		for ( int hUnlock = m_UnlockedList.Head(); hUnlock != m_UnlockedList.InvalidIndex(); hUnlock = m_UnlockedList.Next( hUnlock ) )
+		{
+			purgeList.AddToTail( m_UnlockedList[hUnlock] );
+		}
+
+		// remove all unlocked resources
+		for ( int i = 0; i < purgeList.Count(); i++ )
+		{
+			CacheRemove( purgeList[i] );
+		}
+	}
+
+	void CacheLockMutex()
+	{
+		m_WaveCacheMutex.Lock();
+	}
+
+	void CacheUnlockMutex()
+	{
+		m_WaveCacheMutex.Unlock();
+	}
+
+	void GetStatus( WaveCacheStatus_t *pStatus, WaveCacheLimits_t *pLimits )
+	{
+		pStatus->nBytes = m_nCurrentMemorySize;
+		pLimits->nMaxBytes = m_nMaxMemorySize;
+	}
+
+private:
+	unsigned int m_nCurrentMemorySize;
+	unsigned int m_nMaxMemorySize;
+
+	unsigned int m_nAgeStamp;
+
+	CThreadFastMutex m_WaveCacheMutex;
+
+	// 2048 simultaneous sound handles in the cache
+	CUtlHandleTable< WaveCache_t, 11 > m_HandleTable;
+
+	CUtlLinkedList< WaveCacheHandle_t > m_UnlockedList;
+};
+CWaveCache s_WaveCache;
 
 //-----------------------------------------------------------------------------
 // Purpose: C'tor
@@ -135,6 +575,8 @@ CAsyncWaveData::CAsyncWaveData() :
 	m_start( 0.0 ),
 	m_arrival( 0.0 ),
 	m_bPostProcessed( false ),
+	m_bIsTransient( false ),
+	m_bIsStaticPooled( false ),
 	m_hFileNameHandle( 0 )
 {
 }
@@ -162,7 +604,7 @@ void CAsyncWaveData::DestroyResource()
 		}
 	}
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		if ( m_hAsyncControl )
 		{
@@ -187,13 +629,25 @@ void CAsyncWaveData::DestroyResource()
 	}
 
 	// delete buffers
-	if ( IsPC() || !IsX360() )
+	if ( IsPC() )
 	{
 		g_pFileSystem->FreeOptimalReadBuffer( m_pAlloc );
 	}
-	else
+
+	if ( IsGameConsole() )
 	{
-		delete [] m_pAlloc;
+		if ( m_bIsTransient )
+		{
+			g_pAudioStreamPool->Free( m_pAlloc );
+		}
+		else if ( m_bIsStaticPooled )
+		{
+			// freed as part of pool purge
+		}
+		else
+		{
+			delete [] m_pAlloc;
+		}
 	}
 
 	delete this;
@@ -234,18 +688,18 @@ CAsyncWaveData *CAsyncWaveData::GetData()
 //-----------------------------------------------------------------------------
 unsigned int CAsyncWaveData::Size()
 { 
-	int size = sizeof( *this );
-	
+	int size;
+
 	if ( IsPC() )
 	{
-		size += m_nDataSize;
+		size = sizeof( *this ) + m_nDataSize;
 	}
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
-		// the data size can shrink during streaming near end of file
-		// need the real contant size of this object's allocations
-		size += m_nBufferBytes;
+		// the data size is volatile and shrinks during streaming near end of file
+		// report the real constant size of this object's allocation
+		size = m_nBufferBytes;
 	}
 
 	return size;
@@ -258,17 +712,69 @@ unsigned int CAsyncWaveData::Size()
 //-----------------------------------------------------------------------------
 CAsyncWaveData *CAsyncWaveData::CreateResource( const asyncwaveparams_t &params )
 {
-	CAsyncWaveData *pData = new CAsyncWaveData;
-	Assert( pData );
+	MEM_ALLOC_CREDIT_( "CAsyncWaveData::CreateResource" );
+
+	CAsyncWaveData *pData = NULL;
+
+	if ( IsGameConsole() )
+	{
+		// create buffers now for re-use during streaming process
+		void *pBuffer = NULL;
+		int bufferSize;
+		bool bIsStaticPooled = params.bIsStaticPooled;
+		if ( params.bIsTransient )
+		{
+			// streaming transient sounds pool their fixed size dynamic buffers to lighten fragmentation
+			bufferSize = STREAM_BUFFER_DATASIZE;
+			pBuffer = g_pAudioStreamPool->Alloc();
+			if ( !pBuffer )
+			{
+				// pool is empty, purge required
+				// failure case detected by create logic, will drive purge and retry
+				return NULL;
+			}
+		}
+		else
+		{
+			// non-streaming sounds have buffers that are only transient during map transitions
+			bufferSize = AlignValue( params.datasize, params.alignment );
+			if ( bIsStaticPooled )
+			{
+				// pool these sounds
+				pBuffer = g_pAudioStaticPool->Alloc( bufferSize );
+				if ( snd_async_stream_static_alloc.GetBool() )
+				{
+					Msg( "CAsyncWavDataCache: Static Pool: %.2f MB used of %.2f MB\n", g_pAudioStaticPool->GetUsed() / ( 1024.0f * 1024.0f ), g_pAudioStaticPool->GetSize() / ( 1024.0f * 1024.0f ) );
+				}
+				if ( !pBuffer )
+				{
+					Warning( "CAsyncWaveData:: Static Pool OVERFLOW, failing to standard heap!\n" );
+					// flip and fail to other heap
+					bIsStaticPooled = false;
+				}
+			}
+
+			if ( !bIsStaticPooled )
+			{
+				// use the standard heap for non-streaming non-pooled buffers
+				pBuffer = new byte[bufferSize];
+			}
+		}
+
+		pData = new CAsyncWaveData;
+		pData->m_nBufferBytes = bufferSize;
+		pData->m_pAlloc = pData->m_pvData = pBuffer;
+		pData->m_bIsTransient = params.bIsTransient;
+		pData->m_bIsStaticPooled = bIsStaticPooled;
+	}
+	else
+	{
+		pData = new CAsyncWaveData;
+		Assert( pData );
+	}
+
 	if ( pData )
 	{
-		if ( IsX360() )
-		{
-			// create buffer now for re-use during streaming process
-			pData->m_nBufferBytes = AlignValue( params.datasize, params.alignment );
-			pData->m_pAlloc = new byte[pData->m_nBufferBytes];
-			pData->m_pvData = pData->m_pAlloc;
-		}
 		pData->StartAsyncLoading( params );
 	}
 
@@ -282,16 +788,24 @@ CAsyncWaveData *CAsyncWaveData::CreateResource( const asyncwaveparams_t &params 
 //-----------------------------------------------------------------------------
 unsigned int CAsyncWaveData::EstimatedSize( const asyncwaveparams_t &params )
 {
-	int size = sizeof( CAsyncWaveData );
+	int size;
 
 	if ( IsPC() )
 	{
-		size += params.datasize;
+		size = 	sizeof( CAsyncWaveData ) + params.datasize;
 	}
-	if ( IsX360() )
+
+	if ( IsGameConsole() )
 	{
 		// the expected size of this object's allocations
-		size += AlignValue( params.datasize, params.alignment );
+		if ( params.bIsTransient )
+		{
+			size = STREAM_BUFFER_DATASIZE;
+		}
+		else
+		{
+			size = AlignValue( params.datasize, params.alignment );
+		}
 	}
 
 	return size;
@@ -341,7 +855,7 @@ void CAsyncWaveData::OnAsyncCompleted( const FileAsyncRequest_t *asyncFilePtr, i
 			m_arrival = ( float )Plat_FloatTime();
 
 			// Take over ptr
-			m_pAlloc = ( byte * )asyncFilePtr->pData;
+			m_pAlloc = asyncFilePtr->pData;
 			if ( SndAlignReads() )
 			{
 				m_async.nOffset = ( m_async.nBytes - m_nDataSize );
@@ -371,7 +885,7 @@ void CAsyncWaveData::OnAsyncCompleted( const FileAsyncRequest_t *asyncFilePtr, i
 		}
 	}
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		m_arrival = (float)Plat_FloatTime();
 
@@ -412,13 +926,13 @@ bool CAsyncWaveData::BlockingCopyData( void *destbuffer, int destbufsize, int st
 		Assert( m_hAsyncControl );
 		// Force it to finish
 		// It could finish between the above line and here, but the AsyncFinish call will just have a bogus id, not a big deal
-		if ( SndAsyncSpewBlocking() )
+		if ( snd_async_spew_blocking.GetBool() )
 		{
 			// Force it to finish
 			float st = ( float )Plat_FloatTime();
 			g_pFileSystem->AsyncFinish( m_hAsyncControl, true );
 			float ed = ( float )Plat_FloatTime();
-			Warning( "%f BCD:  Async I/O Force %s (%8.2f msec / %8.2f msec total)\n", realtime, GetFileName(), 1000.0f * (float)( ed - st ), 1000.0f * (float)( m_arrival - m_start ) );
+			DevMsg( "%f BCD:  Async I/O Force %s (%8.2f msec / %8.2f msec total)\n", realtime, GetFileName(), 1000.0f * (float)( ed - st ), 1000.0f * (float)( m_arrival - m_start ) );
 		}
 		else
 		{
@@ -443,7 +957,7 @@ bool CAsyncWaveData::BlockingCopyData( void *destbuffer, int destbufsize, int st
 	{
 		return false;
 	}
-	else if ( m_arrival != 0 && snd_async_spew.GetBool() )
+	else if ( m_arrival != 0 && snd_async_spew_blocking.GetInt() >= 2 )
 	{
 		DevMsg( "%f Async I/O Read successful %s (%8.2f msec)\n", realtime, GetFileName(), 1000.0f * (float)( m_arrival - m_start ) );
 		m_arrival = 0;
@@ -473,6 +987,8 @@ bool CAsyncWaveData::IsCurrentlyLoading()
 {
 	if ( m_bLoaded )
 		return true;
+	if ( m_bMissing )
+		return false;
 	FSAsyncStatus_t status = g_pFileSystem->AsyncStatus( m_hAsyncControl );
 	if ( status == FSASYNC_STATUS_INPROGRESS || status == FSASYNC_OK )
 		return true;
@@ -491,12 +1007,12 @@ bool CAsyncWaveData::BlockingGetDataPointer( void **ppData )
 	{
 		// Force it to finish
 		// It could finish between the above line and here, but the AsyncFinish call will just have a bogus id, not a big deal
-		if ( SndAsyncSpewBlocking() )
+		if ( snd_async_spew_blocking.GetBool() )
 		{
 			float st = ( float )Plat_FloatTime();
 			g_pFileSystem->AsyncFinish( m_hAsyncControl, true );
 			float ed = ( float )Plat_FloatTime();
-			Warning( "%f BlockingGetDataPointer:  Async I/O Force %s (%8.2f msec / %8.2f msec total )\n", realtime, GetFileName(), 1000.0f * (float)( ed - st ), 1000.0f * (float)( m_arrival - m_start ) );
+			DevMsg( "%f BlockingGetDataPointer:  Async I/O Force %s (%8.2f msec / %8.2f msec total )\n", realtime, GetFileName(), 1000.0f * (float)( ed - st ), 1000.0f * (float)( m_arrival - m_start ) );
 		}
 		else
 		{
@@ -521,7 +1037,7 @@ bool CAsyncWaveData::BlockingGetDataPointer( void **ppData )
 	{
 		return false;
 	}
-	else if ( m_arrival != 0 && snd_async_spew.GetBool() )
+	else if ( m_arrival != 0 && snd_async_spew_blocking.GetInt() >= 2 )
 	{
 		DevMsg( "%f Async I/O Read successful %s (%8.2f msec)\n", realtime, GetFileName(), 1000.0f * (float)( m_arrival - m_start ) );
 		m_arrival = 0;
@@ -541,7 +1057,7 @@ void CAsyncWaveData::SetAsyncPriority( int priority )
 	{
 		m_async.priority = priority;
 		g_pFileSystem->AsyncSetPriority( m_hAsyncControl, m_async.priority );
-		if ( snd_async_spew.GetBool() )
+		if ( snd_async_spew_blocking.GetInt() >= 2 ) 
 		{
 			DevMsg( "%f Async I/O Bumped priority for %s (%8.2f msec)\n", realtime, GetFileName(), 1000.0f * (float)( Plat_FloatTime() - m_start ) );
 		}
@@ -554,7 +1070,7 @@ void CAsyncWaveData::SetAsyncPriority( int priority )
 //-----------------------------------------------------------------------------
 void CAsyncWaveData::StartAsyncLoading( const asyncwaveparams_t& params )
 {
-	Assert( IsX360() || ( IsPC() && !m_bLoaded ) );
+	Assert( IsGameConsole() || ( IsPC() && !m_bLoaded ) );
 
 	// expected to be relative to the sound\ dir
 	m_hFileNameHandle = params.hFilename;
@@ -570,7 +1086,7 @@ void CAsyncWaveData::StartAsyncLoading( const asyncwaveparams_t& params )
 		nPriority = 0;
 	}
 
-	if ( !IsX360() )
+	if ( !IsGameConsole() )
 	{
 		m_async.pData = NULL;
 		if ( SndAlignReads() )
@@ -597,7 +1113,7 @@ void CAsyncWaveData::StartAsyncLoading( const asyncwaveparams_t& params )
 	m_async.pfnCallback	= AsyncCallback;	// optional completion callback
 	m_async.pContext = (void *)this;		// caller's unique context
 	m_async.priority = nPriority;			// inter list priority, 0=lowest
-	m_async.flags = IsX360() ? 0 : FSASYNC_FLAGS_ALLOCNOFREE;
+	m_async.flags = IsGameConsole() ? 0 : FSASYNC_FLAGS_ALLOCNOFREE;
 	m_async.pszPathID = "GAME";
 
 	m_bLoaded = false;
@@ -612,13 +1128,13 @@ void CAsyncWaveData::StartAsyncLoading( const asyncwaveparams_t& params )
 	m_async.pszFilename	= szFilename;
 
 	char szFullName[MAX_PATH];
-	if ( IsX360() && ( g_pFileSystem->GetDVDMode() == DVDMODE_STRICT ) )
+	if ( IsGameConsole() )
 	{
 		// all audio is expected be in zips
 		// resolve to absolute name now, where path can be filtered to just the zips (fast find, no real i/o)
 		// otherwise the dvd will do a costly seek for each zip miss due to search path fall through
 		PathTypeQuery_t pathType;
-		if ( !g_pFileSystem->RelativePathToFullPath( m_async.pszFilename, m_async.pszPathID, szFullName, sizeof( szFullName ), FILTER_CULLNONPACK, &pathType ) )
+		if ( !g_pFileSystem->RelativePathToFullPath( m_async.pszFilename, m_async.pszPathID, szFullName, sizeof( szFullName ), GetAudioPathFilter(), &pathType ) )
 		{
 			// not found, do callback now to handle error
 			m_async.pfnCallback( m_async, 0, FSASYNC_ERR_FILEOPEN );
@@ -627,7 +1143,7 @@ void CAsyncWaveData::StartAsyncLoading( const asyncwaveparams_t& params )
 		m_async.pszFilename	= szFullName;
 	}
 
-	if ( IsX360() && params.bCanBeQueued )
+	if ( IsGameConsole() && params.bCanBeQueued )
 	{
 		// queued loader takes over
 		LoaderJob_t loaderJob;
@@ -671,8 +1187,7 @@ void CAsyncWaveData::SetPostProcessed( bool proc )
 //-----------------------------------------------------------------------------
 // Purpose: Implements a cache of .wav / .mp3 data based on filename
 //-----------------------------------------------------------------------------
-class CAsyncWavDataCache : public IAsyncWavDataCache, 
-						   public CManagedDataCacheClient<CAsyncWaveData, asyncwaveparams_t>
+class CAsyncWavDataCache : public IAsyncWavDataCache
 {
 public:
 	CAsyncWavDataCache();
@@ -682,31 +1197,37 @@ public:
 	virtual void			Shutdown();
 
 	// implementation that treats file as monolithic
-	virtual memhandle_t		AsyncLoadCache( char const *filename, int datasize, int startpos, bool bIsPrefetch = false );
+	virtual WaveCacheHandle_t	AsyncLoadCache( char const *filename, int datasize, int startpos, bool bIsPrefetch = false );
 	virtual void			PrefetchCache( char const *filename, int datasize, int startpos );
 	virtual bool			CopyDataIntoMemory( char const *filename, int datasize, int startpos, void *buffer, int bufsize, int copystartpos, int bytestocopy, bool *pbPostProcessed );
-	virtual bool			CopyDataIntoMemory( memhandle_t& handle, char const *filename, int datasize, int startpos, void *buffer, int bufsize, int copystartpos, int bytestocopy, bool *pbPostProcessed );
-	virtual void			SetPostProcessed( memhandle_t handle, bool proc );
-	virtual void			Unload( memhandle_t handle );
-	virtual bool			GetDataPointer( memhandle_t& handle, char const *filename, int datasize, int startpos, void **pData, int copystartpos, bool *pbPostProcessed );
-	virtual bool			IsDataLoadCompleted( memhandle_t handle, bool *pIsValid );
-	virtual void			RestartDataLoad( memhandle_t* handle, char const *filename, int datasize, int startpos );
-	virtual bool			IsDataLoadInProgress( memhandle_t handle );
+	virtual bool			CopyDataIntoMemory( WaveCacheHandle_t& handle, char const *filename, int datasize, int startpos, void *buffer, int bufsize, int copystartpos, int bytestocopy, bool *pbPostProcessed );
+	virtual void			SetPostProcessed( WaveCacheHandle_t handle, bool proc );
+	virtual void			Unload( WaveCacheHandle_t handle );
+	virtual bool			GetDataPointer( WaveCacheHandle_t& handle, char const *filename, int datasize, int startpos, void **pData, int copystartpos, bool *pbPostProcessed );
+	virtual bool			IsDataLoadCompleted( WaveCacheHandle_t handle, bool *pIsValid, bool *pIsMissing );
+	virtual void			RestartDataLoad( WaveCacheHandle_t* handle, char const *filename, int datasize, int startpos );
+	virtual bool			IsDataLoadInProgress( WaveCacheHandle_t handle );
 
 	// Xbox: alternate multi-buffer streaming implementation
-	virtual StreamHandle_t	OpenStreamedLoad( char const *pFileName, int dataSize, int dataStart, int startPos, int loopPos, int bufferSize, int numBuffers, streamFlags_t flags );
+	virtual StreamHandle_t	OpenStreamedLoad( char const *pFileName, int dataSize, int dataStart, int startPos, int loopPos, int bufferSize, int numBuffers, streamFlags_t flags, SoundError &soundError );
 	virtual void			CloseStreamedLoad( StreamHandle_t hStream );
 	virtual int				CopyStreamedDataIntoMemory( StreamHandle_t hStream, void *pBuffer, int bufferSize, int copyStartPos, int bytesToCopy );
 	virtual bool			IsStreamedDataReady( StreamHandle_t hStream );
 	virtual void			MarkBufferDiscarded( BufferHandle_t hBuffer );
 	virtual void			*GetStreamedDataPointer( StreamHandle_t hStream, bool bSync );
 
-	virtual	void			Flush();
-	virtual void			OnMixBegin();
-	virtual void			OnMixEnd();
+	virtual	void			Flush( bool bTearDownStaticPool = false );
 
-	void					QueueUnlock( const memhandle_t &handle );
-	void					SpewMemoryUsage( int level );
+	virtual void			UpdateLoopPosition( StreamHandle_t hStream, int nLoopPosition );
+
+	enum MemoryUsageType
+	{
+		SPEW_BASIC = 0,
+		SPEW_MUSIC_NONSTREAMING,
+		SPEW_NONSTREAMING,
+		SPEW_ALL,
+	};
+	void					SpewMemoryUsage( MemoryUsageType level );
 
 	// Cache helpers
 	bool					GetItemName( DataCacheClientID_t clientId, const void *pItem, char *pDest, unsigned nMaxLen  );
@@ -722,20 +1243,26 @@ private:
 		{
 		}
 		FileNameHandle_t	name;
-		memhandle_t			handle;
+		WaveCacheHandle_t	handle;
 	};
 
 	// tags the signature of a buffer inside a rb tree for faster than linear find
 	struct BufferEntry_t
 	{
 		FileNameHandle_t	m_hName;
-		memhandle_t			m_hWaveData;
+		WaveCacheHandle_t	m_hWaveData;
 		int					m_StartPos;
-		bool				m_bCanBeShared;
+		unsigned int		m_bIsTransient : 1;
+		unsigned int		m_bCanBeShared : 1;
 	};
 
 	static bool BufferHandleLessFunc( const BufferEntry_t& lhs, const BufferEntry_t& rhs )
 	{
+		if ( lhs.m_bIsTransient != rhs.m_bIsTransient )
+		{
+			return lhs.m_bIsTransient < rhs.m_bIsTransient;
+		}
+
 		if ( lhs.m_hName != rhs.m_hName )
 		{
 			return lhs.m_hName < rhs.m_hName;
@@ -755,7 +1282,7 @@ private:
 	struct StreamedEntry_t
 	{
 		FileNameHandle_t	m_hName;
-		memhandle_t			m_hWaveData[STREAM_BUFFER_COUNT];
+		WaveCacheHandle_t	m_hWaveData[STREAM_BUFFER_COUNT];
 		int					m_Front;			// buffer index, forever incrementing
 		int					m_NextStartPos;		// predicted offset if mixing linearly
 		int					m_DataSize;			// length of the data set in bytes
@@ -765,6 +1292,7 @@ private:
 		int					m_numBuffers;		// number of buffers (1 or 2) to march through
 		int					m_SectorSize;		// size of sector on stream device
 		bool				m_bSinglePlay;		// hint to keep same buffers
+		bool				m_bIsTransient;		// hint for buffer lifetime
 	};
 	CUtlLinkedList< StreamedEntry_t, StreamHandle_t >	m_StreamedHandles;
 
@@ -774,10 +1302,32 @@ private:
 	}
 	CUtlRBTree< CacheEntry_t, int >	m_CacheHandles;
 
-	memhandle_t				FindOrCreateBuffer( asyncwaveparams_t &params, bool bFind );		
+	// these are buffers that were still in-flight at time of stream closure
+	// we track these until we can remove an outstanding lock
+	// some of these buffers are allowed to be reclaimed
+	struct DeadBufferEntry_t
+	{
+		WaveCacheHandle_t	hWaveData;
+		bool				bSinglePlay;
+	};
+	CUtlVector< DeadBufferEntry_t >	m_DeadBuffers;
+
+	WaveCacheHandle_t		FindOrCreateBuffer( asyncwaveparams_t &params, bool bFind );		
+	void					CleanupDeadBuffers( bool bSync );
 	bool					m_bInitialized;
-	bool					m_bQueueCacheUnlocks;
-	CUtlVector<memhandle_t> m_unlockQueue;
+
+	struct  StreamData_t
+	{
+		int				actualCopied;
+		CAsyncWaveData	*pWaveData[STREAM_BUFFER_COUNT];
+		int				index;
+		bool			bWaiting;
+		int				copyStartPos;
+	};
+
+	bool InitializeStreamData( const StreamedEntry_t &streamedEntry, StreamData_t & streamData, int copyStartPos );
+	void CopyFromCurrentBuffers( StreamedEntry_t &streamedEntry, StreamData_t & streamData, StreamHandle_t hStream, void *pBuffer, int bufferSize, int bytesToCopy );
+	void PrefetchNextBuffers( StreamedEntry_t &streamedEntry, StreamData_t & streamData );
 };
 
 //-----------------------------------------------------------------------------
@@ -786,8 +1336,7 @@ private:
 CAsyncWavDataCache::CAsyncWavDataCache() :  
 	m_CacheHandles( 0, 0, CacheHandleLessFunc ),
 	m_BufferList( 0, 0, BufferHandleLessFunc ),
-	m_bInitialized( false ),
-	m_bQueueCacheUnlocks( false )
+	m_bInitialized( false )
 {
 }
 
@@ -800,17 +1349,52 @@ bool CAsyncWavDataCache::Init( unsigned int memSize )
 	if ( m_bInitialized )
 		return true;
 	
-	if ( IsX360() )
-	{			
+	if ( IsGameConsole() )
+	{	
+		// xbox non-streaming audio is uncapped, all these sounds allocate as required
+		// streaming audio is constrained, explicitly managed, and pooled
+		unsigned int nStaticPoolSize = CONSOLE_STATIC_AUDIO_DEFAULT;
+
 		const char *pGame = engineClient->GetGameDirectory();
 		if ( !Q_stricmp( Q_UnqualifiedFileName( pGame ), "tf" ) )
 		{
-			memSize = TF_XBOX_WAV_MEMORY_CACHE;
+			memSize = CONSOLE_STREAMING_AUDIO_TF;
+		}
+		else if ( StringHasPrefix( Q_UnqualifiedFileName( pGame ), "left4dead2") )
+		{
+			{
+				memSize = CONSOLE_STREAMING_AUDIO_LEFT4DEAD;
+			}
+		}
+		else if ( StringHasPrefix( Q_UnqualifiedFileName( pGame ), "portal2") )
+		{
+			nStaticPoolSize = CONSOLE_STATIC_AUDIO_PORTAL2;
+			memSize = CONSOLE_STREAMING_AUDIO_PORTAL2;
+			if ( IsX360() )
+			{
+				COMPILE_TIME_ASSERT( !IsX360() || ( CONSOLE_STREAMING_AUDIO_PORTAL2 == 20*1024*1024 ) ); // Might want to revisit this tradeoff if this changes
+				memSize -= ASIAN_FONT_MEMORY_USAGE;
+			}
 		}
 		else
 		{
-			memSize = DEFAULT_XBOX_WAV_MEMORY_CACHE;
+			memSize = CONSOLE_STREAMING_AUDIO_DEFAULT;
 		}
+		
+		// needs to be integral
+		Assert( memSize % STREAM_BUFFER_DATASIZE == 0 );
+		g_pAudioStreamPool = new CUtlMemoryPool( STREAM_BUFFER_DATASIZE, memSize/STREAM_BUFFER_DATASIZE, CUtlMemoryPool::GROW_NONE, "CAsyncWavDataCache::AudioStreamPool" );
+		// force the actual pool allocation to occur on first alloc
+		g_pAudioStreamPool->Clear();
+	
+		// create a pool to hold the non-streaming static data
+		g_pAudioStaticPool = new CMemoryStack;
+		g_pAudioStaticPool->Init( "g_pAudioStaticPool", nStaticPoolSize, 0, nStaticPoolSize );
+
+		// NOTE!!!!
+		// console audio section is unlimited, purges are *explicitly* invoked via FindOrCreateBuffer()
+		// the create will cause the resource to be created which checks the pools, fails, and then the explicit purge occurs
+		memSize = (unsigned int)-1;
 	}
 	else
 	{
@@ -820,12 +1404,7 @@ bool CAsyncWavDataCache::Init( unsigned int memSize )
 		}
 	}
 
-#if FORCE_SMALL_MEMORY_CACHE_SIZE
-	memSize = FORCE_SMALL_MEMORY_CACHE_SIZE;
-	Msg( "WARNING CAsyncWavDataCache::Init() forcing small memory cache size: %u\n", memSize );
-#endif
-
-	CCacheClientBaseClass::Init( g_pDataCache, "WaveData", memSize );
+	s_WaveCache.Init( memSize );
 
 	m_bInitialized = true;
 	return true;
@@ -843,7 +1422,9 @@ void CAsyncWavDataCache::Shutdown()
 
 	Clear();
 
-	CCacheClientBaseClass::Shutdown();
+	s_WaveCache.Shutdown();
+
+	delete g_pAudioStreamPool;
 
 	m_bInitialized = false;
 }
@@ -854,9 +1435,9 @@ void CAsyncWavDataCache::Shutdown()
 // Input  : *filename - 
 //			datasize - 
 //			startpos - 
-// Output : memhandle_t
+// Output : WaveCacheHandle_t
 //-----------------------------------------------------------------------------
-memhandle_t CAsyncWavDataCache::AsyncLoadCache( char const *filename, int datasize, int startpos, bool bIsPrefetch )
+WaveCacheHandle_t CAsyncWavDataCache::AsyncLoadCache( char const *filename, int datasize, int startpos, bool bIsPrefetch )
 {
 	VPROF( "CAsyncWavDataCache::AsyncLoadCache" );
 
@@ -877,7 +1458,7 @@ memhandle_t CAsyncWavDataCache::AsyncLoadCache( char const *filename, int datasi
 	CacheEntry_t &entry = m_CacheHandles[idx];
 
 	// Try and pull it into cache
-	CAsyncWaveData *data = CacheGet( entry.handle );
+	CAsyncWaveData *data = s_WaveCache.CacheGet( entry.handle );
 	if ( !data )
 	{
 		// Try and reload it
@@ -886,7 +1467,7 @@ memhandle_t CAsyncWavDataCache::AsyncLoadCache( char const *filename, int datasi
 		params.datasize = datasize;
 		params.seekpos = startpos;
 		params.bPrefetch = bIsPrefetch;
-		entry.handle = CacheCreate( params );
+		entry.handle = s_WaveCache.CacheCreate( params );
 	}
 
 	return entry.handle;
@@ -896,7 +1477,7 @@ memhandle_t CAsyncWavDataCache::AsyncLoadCache( char const *filename, int datasi
 //-----------------------------------------------------------------------------
 // Purpose: Reclaim a buffer. A reclaimed resident buffer is ready for play.
 //-----------------------------------------------------------------------------
-memhandle_t CAsyncWavDataCache::FindOrCreateBuffer( asyncwaveparams_t &params, bool bFind )
+WaveCacheHandle_t CAsyncWavDataCache::FindOrCreateBuffer( asyncwaveparams_t &params, bool bFind )
 {
 	CAsyncWaveData *pWaveData;
 	BufferEntry_t	search;
@@ -904,17 +1485,18 @@ memhandle_t CAsyncWavDataCache::FindOrCreateBuffer( asyncwaveparams_t &params, b
 
 	search.m_hName = params.hFilename;
 	search.m_StartPos = params.seekpos;
+	search.m_bIsTransient = params.bIsTransient;
 	search.m_bCanBeShared = bFind;
-	search.m_hWaveData = 0;
+	search.m_hWaveData = INVALID_WAVECACHE_HANDLE;
 
 	if ( bFind )
 	{
-		// look for an existing buffer that matches exactly (same file, offset, and share)
-		int iBuffer = m_BufferList.Find( search );
-		if ( iBuffer != m_BufferList.InvalidIndex() )
+		// look for an existing buffer that matches signature (same file, offset, etc)
+		int hBuffer = m_BufferList.Find( search );
+		if ( hBuffer != m_BufferList.InvalidIndex() )
 		{
 			// found
-			search.m_hWaveData = m_BufferList[iBuffer].m_hWaveData;
+			search.m_hWaveData = m_BufferList[hBuffer].m_hWaveData;
 			if ( snd_async_stream_spew.GetInt() >= 2 )
 			{
 				char tempBuff[MAX_PATH];
@@ -927,12 +1509,51 @@ memhandle_t CAsyncWavDataCache::FindOrCreateBuffer( asyncwaveparams_t &params, b
 	// each resource buffer stays locked (valid) while in use
 	// a buffering stream is not subject to lru and can rely on it's buffers
 	// a buffering stream may obsolete it's buffers by reducing the lock count, allowing for lru
-	pWaveData = CacheLock( search.m_hWaveData );
+	pWaveData = s_WaveCache.CacheLock( search.m_hWaveData );
 	if ( !pWaveData )
 	{
 		// not in cache, create and lock
 		// not found, create buffer and fill with data
-		search.m_hWaveData = CacheCreate( params, DCAF_LOCK );
+		int numFails = 0;
+		while ( 1 ) 
+		{
+			search.m_hWaveData = s_WaveCache.CacheCreate( params, WCAF_LOCK );
+			if ( search.m_hWaveData != INVALID_WAVECACHE_HANDLE )
+			{
+				break;
+			}
+
+			if ( !params.bIsTransient )
+			{
+				// yikes!, creation can fail if out of system memory or the stream memory pool was full
+				// only transient streams would fail if the stream pool was full
+				Assert( 0 );
+				return INVALID_WAVECACHE_HANDLE;
+			}
+
+			numFails++;
+			if ( numFails >= 2 )
+			{
+				// second attempt
+				// yikes!, stream pool isn't getting purged, all must be locked
+				Assert( 0 );
+				if ( snd_async_stream_fail.GetBool() )
+				{
+					Warning( "Stream pool: No buffers available! (dead:%d)\n", m_DeadBuffers.Count() );
+				}
+				return INVALID_WAVECACHE_HANDLE;
+			}
+			
+			if ( numFails == 1 )
+			{
+				// first time failure
+				// try and reclaim dead buffers before the purge
+				CleanupDeadBuffers( false );
+			}
+
+			// lru purge the stream pool and retry
+			s_WaveCache.Purge( STREAM_BUFFER_DATASIZE );
+		}
 
 		// add the buffer to our managed list
 		hBuffer = m_BufferList.Insert( search );
@@ -940,7 +1561,7 @@ memhandle_t CAsyncWavDataCache::FindOrCreateBuffer( asyncwaveparams_t &params, b
 
 		// store the handle into our managed list
 		// used during a lru discard as a means to keep the list in-sync
-		pWaveData = CacheGet( search.m_hWaveData );
+		pWaveData = s_WaveCache.CacheGet( search.m_hWaveData );
 		pWaveData->m_hBuffer = hBuffer;
 	}
 	else
@@ -953,23 +1574,51 @@ memhandle_t CAsyncWavDataCache::FindOrCreateBuffer( asyncwaveparams_t &params, b
 	return search.m_hWaveData;
 }
 
-
 //-----------------------------------------------------------------------------
 // Purpose: Load data asynchronously via multi-buffers, returns specialized handle
 //-----------------------------------------------------------------------------
-StreamHandle_t CAsyncWavDataCache::OpenStreamedLoad( char const *pFileName, int dataSize, int dataStart, int startPos, int loopPos, int bufferSize, int numBuffers, streamFlags_t flags )
+StreamHandle_t CAsyncWavDataCache::OpenStreamedLoad( char const *pFileName, int dataSize, int dataStart, int startPos, int loopPos, int bufferSize, int numBuffers, streamFlags_t flags, SoundError &soundError )
 {
 	VPROF( "CAsyncWavDataCache::OpenStreamedLoad" );
 
 	StreamedEntry_t			streamedEntry;
 	StreamHandle_t			hStream;
 	asyncwaveparams_t		params;
-	int						i;
 
 	Assert( numBuffers > 0 && numBuffers <= STREAM_BUFFER_COUNT );
 
-	// queued load mandates one buffer
-	Assert( !( flags & STREAMED_QUEUEDLOAD ) || numBuffers == 1 );
+	if ( flags & STREAMED_QUEUEDLOAD )
+	{
+		if ( numBuffers != 1 )
+		{
+			// queued load mandates one buffer, caller has violated code expectations
+			Assert( 0 );
+			numBuffers = 1;
+		}
+
+		if ( flags & STREAMED_TRANSIENT )
+		{
+			// not allowed, queued loads are for static resident sounds
+			Assert( 0 );
+			flags &= ~STREAMED_TRANSIENT;
+		}
+	}
+
+	if ( ( flags & STREAMED_TRANSIENT ) && ( bufferSize != STREAM_BUFFER_DATASIZE ) )
+	{
+		// stream pool mandates the pool block size, caller has violated code expectations
+		Assert( 0 );
+		bufferSize = STREAM_BUFFER_DATASIZE;
+	}
+
+	if ( !( flags & STREAMED_TRANSIENT ) && ( flags & STREAMED_SINGLEPLAY ) )
+	{
+		// singleplay is a streaming concept requiring transient buffers
+		// nonsense concept if used by memory resident wavs
+		// caller has violated code expectations
+		Assert( 0 );
+		flags &= ~STREAMED_SINGLEPLAY;
+	}
 
 	streamedEntry.m_hName = g_pFileSystem->FindOrAddFileName( pFileName );
 	streamedEntry.m_Front = 0;
@@ -980,12 +1629,24 @@ StreamHandle_t CAsyncWavDataCache::OpenStreamedLoad( char const *pFileName, int 
 	streamedEntry.m_BufferSize = bufferSize;
 	streamedEntry.m_numBuffers = numBuffers;
 	streamedEntry.m_bSinglePlay = ( flags & STREAMED_SINGLEPLAY ) != 0;
-	streamedEntry.m_SectorSize = ( IsX360() && ( flags & STREAMED_FROMDVD ) ) ? XBOX_DVD_SECTORSIZE : 1;
+	streamedEntry.m_SectorSize = ( IsGameConsole() && ( flags & STREAMED_FROMDVD ) ) ? XBOX_DVD_SECTORSIZE : 1;
+	streamedEntry.m_bIsTransient = IsGameConsole() && ( flags & STREAMED_TRANSIENT ) != 0;
 
-	// single play streams expect to uniquely own and thus recycle their buffers though the data
-	// single play streams are guaranteed that their buffers are private and cannot be shared
-	// a non-single play stream wants persisting buffers and attempts to reclaim a matching buffer
-	bool bFindBuffer = ( streamedEntry.m_bSinglePlay == false );
+	bool bFindBuffer;
+	if ( !( flags & STREAMED_TRANSIENT ) && !( flags & STREAMED_QUEUEDLOAD ) )
+	{
+		// static sounds created outside the queued loader end up in the standard heap
+		// these would be UI sounds or other engine startup sounds
+		// for simplicity and stability, they don't alias
+		bFindBuffer = false;
+	}
+	else
+	{
+		// single play streams expect to uniquely own and thus recycle their buffers though the data
+		// single play streams are guaranteed that their buffers are private and cannot be shared
+		// a non-single play stream wants persisting buffers and attempts to reclaim a matching buffer
+		bFindBuffer = ( streamedEntry.m_bSinglePlay == false );
+	}
 
 	// initial load populates buffers
 	// mixing starts after front buffer viable
@@ -995,15 +1656,42 @@ StreamHandle_t CAsyncWavDataCache::OpenStreamedLoad( char const *pFileName, int 
 	params.datasize = bufferSize;
 	params.alignment = streamedEntry.m_SectorSize;
 	params.bCanBeQueued = ( flags & STREAMED_QUEUEDLOAD ) != 0;
-	for ( i=0; i<numBuffers; ++i )
+	params.bIsTransient = streamedEntry.m_bIsTransient;
+	params.bIsStaticPooled = ( flags & STREAMED_QUEUEDLOAD ) != 0;
+
+	bool bFailed = false;
+	for ( int i = 0; i < numBuffers; ++i )
 	{
-		params.seekpos = dataStart + startPos + i * bufferSize;
-		streamedEntry.m_hWaveData[i] = FindOrCreateBuffer( params, bFindBuffer );
+		int nOffset = streamedEntry.m_SectorSize * ( ( startPos + i * bufferSize ) / streamedEntry.m_SectorSize );		// So it matches the alignment of the streamer after
+		params.seekpos = dataStart + nOffset;
+		WaveCacheHandle_t hWaveData = INVALID_WAVECACHE_HANDLE;
+		if ( !bFailed )
+		{
+			hWaveData = FindOrCreateBuffer( params, bFindBuffer );
+			bFailed = ( hWaveData == INVALID_WAVECACHE_HANDLE );
+		}
+		streamedEntry.m_hWaveData[i] = hWaveData;
 	}
 
 	// get a unique handle for each stream request
 	hStream = m_StreamedHandles.AddToTail( streamedEntry );
 	Assert( hStream != m_StreamedHandles.InvalidIndex() );
+
+	if ( bFailed )
+	{
+		// partial failure, didn't get all the buffers required
+		// have to do cleanup, cannot leave dangling buffers
+		CloseStreamedLoad( hStream );
+
+		// sorry, this sound will not play, system is unable to provide streaming buffers
+		// streaming buffers are should have been available
+		hStream = INVALID_STREAM_HANDLE;
+		soundError = SE_NO_STREAM_BUFFER;
+	}
+	else
+	{
+		soundError = SE_OK;
+	}
 
 	return hStream;
 }
@@ -1025,25 +1713,124 @@ void CAsyncWavDataCache::CloseStreamedLoad( StreamHandle_t hStream )
 	StreamedEntry_t	&streamedEntry = m_StreamedHandles[hStream];
 	for ( int i=0; i<streamedEntry.m_numBuffers; ++i )
 	{
-		// multiple streams could be using the same buffer, keeping the lock count nonzero
-		lockCount = GetCacheSection()->GetLockCount( streamedEntry.m_hWaveData[i] );
-		Assert( lockCount >= 1 );
-		if ( lockCount > 0 )
+		WaveCacheHandle_t hWaveData = streamedEntry.m_hWaveData[i];
+		if ( hWaveData == INVALID_WAVECACHE_HANDLE )
 		{
-			lockCount = CacheUnlock( streamedEntry.m_hWaveData[i] );
+			// cleaning up unexpected bad entry
+			// skip over logic that would otherwise assert
+			continue;
 		}
 
+		// multiple streams could be using the same buffer, keeping the lock count nonzero
+		lockCount = s_WaveCache.GetLockCount( hWaveData );
+		Assert( lockCount >= 1 );
+		if ( lockCount > 1 )
+		{
+			// just remove our lock, it will eventuall free when the last consumer releases
+			s_WaveCache.CacheUnlock( hWaveData );
+			continue;
+		}
+	
+		CAsyncWaveData *pBuffer = s_WaveCache.CacheGetNoTouch( hWaveData );
+		if ( pBuffer )
+		{
+			// going to a zero lock count with an async operation in flight would cause memory corruption	
+			if ( !pBuffer->m_bMissing && !pBuffer->m_bLoaded )
+			{
+				// still in flight, add to list of dead buffers
+				// have to now track these to remove our lock when they async-finish
+				int iEntryIndex = m_DeadBuffers.AddToTail();
+				m_DeadBuffers[iEntryIndex].hWaveData = hWaveData;
+				m_DeadBuffers[iEntryIndex].bSinglePlay =  streamedEntry.m_bSinglePlay;
+				continue;
+			}
+		}
+
+		lockCount = s_WaveCache.CacheUnlock( hWaveData );
 		if ( streamedEntry.m_bSinglePlay )
 		{
 			// a buffering single play stream has no reason to reuse its own buffers and destroys them
+			// these buffers are uniquely owned, so the lock count can/should only be 0 at this point
+			// if !=0 the remove will respect the lock and do nothing and the buffer becomes a zombie
 			Assert( lockCount == 0 );
-			CacheRemove( streamedEntry.m_hWaveData[i] );
+			s_WaveCache.CacheRemove( hWaveData );
 		}
 	}
 
 	m_StreamedHandles.Remove( hStream );
 }
 
+//-----------------------------------------------------------------------------
+// Cleanup any streaming buffers that could not be released during the close
+// because they had async data in-flight. These buffers may have become owned
+// by another stream. We do this polling to avoid having to sync stop the
+// buffers which would cause the game to hitch.
+//-----------------------------------------------------------------------------
+void CAsyncWavDataCache::CleanupDeadBuffers( bool bSync )
+{
+	if ( !IsGameConsole() )
+	{
+		return;
+	}
+
+	for ( int iEntryIndex = 0; iEntryIndex < m_DeadBuffers.Count(); )
+	{
+		WaveCacheHandle_t hWaveData = m_DeadBuffers[iEntryIndex].hWaveData;
+		bool bSinglePlay = m_DeadBuffers[iEntryIndex].bSinglePlay;
+
+		int lockCount = s_WaveCache.GetLockCount( hWaveData );
+		Assert( lockCount >= 1 );
+		if ( lockCount > 1 )
+		{
+			// this buffer got re-claimed by some stream
+			// just remove the oustanding lock that should have occurred during the initial close but was prevented
+			// this buffer will eventually free when the last consumer releases
+			s_WaveCache.CacheUnlock( hWaveData );
+
+			// no longer tracking
+			m_DeadBuffers.Remove( iEntryIndex );
+			continue;
+		}
+
+		// going to a zero lock count with an async operation in flight would cause memory corruption	
+		// check the buffer to ensure it has completed
+		CAsyncWaveData *pBuffer = s_WaveCache.CacheGetNoTouch( hWaveData );
+		if ( pBuffer )
+		{
+			if ( !pBuffer->m_bMissing && !pBuffer->m_bLoaded )
+			{
+				if ( !bSync )
+				{
+					// still in flight, it will eventually finish 
+					// keep tracking
+					iEntryIndex++;
+					continue;
+				}
+				else
+				{
+					// cause a sync operation to force the async operation to finish 
+					void *pData = NULL;
+					pBuffer->BlockingGetDataPointer( &pData );
+				}
+			}
+		}
+
+		// remove the outstanding lock
+		lockCount = s_WaveCache.CacheUnlock( hWaveData );
+
+		if ( bSinglePlay )
+		{
+			// a buffering single play stream has no reason to reuse its own buffers and destroys them
+			// these buffers are uniquely owned, so the lock count can/should only be 0 at this point
+			// if !=0 the remove will respect the lock and do nothing and the buffer becomes a zombie
+			Assert( lockCount == 0 );
+			s_WaveCache.CacheRemove( hWaveData );
+		}
+
+		//  no longer tracking
+		m_DeadBuffers.Remove( iEntryIndex );
+	}
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -1109,7 +1896,7 @@ bool CAsyncWavDataCache::CopyDataIntoMemory( char const *filename, int datasize,
 //			bytestocopy - 
 // Output : Returns true on success, false on failure.
 //-----------------------------------------------------------------------------
-bool CAsyncWavDataCache::CopyDataIntoMemory( memhandle_t& handle, char const *filename, int datasize, int startpos, void *buffer, int bufsize, int copystartpos, int bytestocopy, bool *pbPostProcessed )
+bool CAsyncWavDataCache::CopyDataIntoMemory( WaveCacheHandle_t& handle, char const *filename, int datasize, int startpos, void *buffer, int bufsize, int copystartpos, int bytestocopy, bool *pbPostProcessed )
 {
 	VPROF( "CAsyncWavDataCache::CopyDataIntoMemory" );
 
@@ -1117,7 +1904,7 @@ bool CAsyncWavDataCache::CopyDataIntoMemory( memhandle_t& handle, char const *fi
 
 	bool bret = false;
 
-	CAsyncWaveData *data = CacheLock( handle );
+	CAsyncWaveData *data = s_WaveCache.CacheLock( handle );
 	if ( !data )
 	{
 		FileNameHandle_t fnh = g_pFileSystem->FindOrAddFileName( filename );
@@ -1140,8 +1927,8 @@ bool CAsyncWavDataCache::CopyDataIntoMemory( memhandle_t& handle, char const *fi
 		params.datasize = datasize;
 		params.seekpos = startpos;
 
-		handle = m_CacheHandles[ idx ].handle = CacheCreate( params );
-		data = CacheLock( handle );
+		handle = m_CacheHandles[ idx ].handle = s_WaveCache.CacheCreate( params );
+		data = s_WaveCache.CacheLock( handle );
 		if ( !data )
 		{
 			return bret;
@@ -1157,65 +1944,50 @@ bool CAsyncWavDataCache::CopyDataIntoMemory( memhandle_t& handle, char const *fi
 	*pbPostProcessed = data->GetPostProcessed();
 
 	// Release lock
-	CacheUnlock( handle );
+	s_WaveCache.CacheUnlock( handle );
 	return bret;
 }
 
-
-//-----------------------------------------------------------------------------
-// Purpose: Copy from streaming buffers into target memory, never blocks.
-//-----------------------------------------------------------------------------
-int CAsyncWavDataCache::CopyStreamedDataIntoMemory( int hStream, void *pBuffer, int bufferSize, int copyStartPos, int bytesToCopy )
+bool CAsyncWavDataCache::InitializeStreamData( const StreamedEntry_t &streamedEntry, StreamData_t & streamData, int copyStartPos )
 {
-	VPROF( "CAsyncWavDataCache::CopyStreamedDataIntoMemory" );
-
-	int					actualCopied;
-	int					count;
-	int					i;
-	int					which;
-	CAsyncWaveData		*pWaveData[STREAM_BUFFER_COUNT];
-	CAsyncWaveData		*pFront;
-	asyncwaveparams_t	params;
-	int					nextStartPos;
-	int					bufferPos;
-	bool				bEndOfFile;
-	int					index;
-	bool				bWaiting;
-	bool				bCompleted;
-	StreamedEntry_t		&streamedEntry = m_StreamedHandles[hStream];
-	
-	if ( copyStartPos >= streamedEntry.m_DataStart + streamedEntry.m_DataSize )
+	for ( int i=0; i<streamedEntry.m_numBuffers; ++i )
 	{
-		// at or past end of file
-		return 0;
+		streamData.pWaveData[i] = s_WaveCache.CacheGetNoTouch( streamedEntry.m_hWaveData[i] );
+		Assert( streamData.pWaveData[i] );
+		if ( streamData.pWaveData[i] == NULL )
+		{
+			// oops, where are our locked buffers?
+			// The buffers can go away in midst of streaming if the streaming buffer pool is filled,
+			// no buffers can be lru'd, and then can't provide the next stream buffer to fill.
+			// There is no choice but to abort this streaming sound.
+			return false;			
+		}
 	}
+	streamData.index = streamedEntry.m_Front;
+	streamData.actualCopied = 0;
+	streamData.bWaiting = false;
+	streamData.copyStartPos = copyStartPos;
+	return true;
+}
 
-	for ( i=0; i<streamedEntry.m_numBuffers; ++i )
-	{
-		pWaveData[i] = CacheGetNoTouch( streamedEntry.m_hWaveData[i] );
-		Assert( pWaveData[i] );
-	}
-
-	// drive the buffering
-	index = streamedEntry.m_Front;
-	bEndOfFile = 0;
-	actualCopied = 0;
-	bWaiting = false;
+void CAsyncWavDataCache::CopyFromCurrentBuffers( StreamedEntry_t &streamedEntry, StreamData_t & streamData, StreamHandle_t hStream, void *pBuffer, int bufferSize, int bytesToCopy )
+{
+	int nRemainingBytesToCopy = bytesToCopy;
 	while ( 1 )
 	{
 		// try to satisfy from the front
-		pFront = pWaveData[index % streamedEntry.m_numBuffers];
-		bufferPos = copyStartPos - pFront->m_async.nOffset;
+		CAsyncWaveData *pFront = streamData.pWaveData[streamData.index % streamedEntry.m_numBuffers];
+		int bufferPos = streamData.copyStartPos - pFront->m_async.nOffset;
 
 		// cache atomic async completion signal off to avoid coherency issues
-		bCompleted = pFront->m_bLoaded || pFront->m_bMissing;
+		bool bCompleted = pFront->m_bLoaded || pFront->m_bMissing;
 
 		if ( snd_async_stream_spew.GetInt() >= 1 )
 		{
 			// interval is the audio block clock rate, the block must be available within this interval
 			// a faster audio rate or smaller block size implies a smaller interval
 			// latency is the actual block delivery time
-			// latency must not exceed the delivery interval or stariving occurs and audio pops
+			// latency must not exceed the delivery interval or starving occurs and audio pops
 			float nowTime = Plat_FloatTime();
 			int interval = (int)(1000.0f*(nowTime-pFront->m_start));
 			int latency;
@@ -1228,7 +2000,7 @@ int CAsyncWavDataCache::CopyStreamedDataIntoMemory( int hStream, void *pBuffer, 
 				// buffer has not arrived yet
 				latency = -1;
 			}
-			DevMsg( "Stream:%2d interval:%5dms latency:%5dms offset:%d length:%d (%s)\n", hStream, interval, latency, pFront->m_async.nOffset, pFront->m_nReadSize, pFront->GetFileName() );
+			Msg( "Stream:%2d interval:%5dms latency:%5dms offset:%d length:%d (%s)\n", hStream, interval, latency, pFront->m_async.nOffset, pFront->m_nReadSize, pFront->GetFileName() );
 		}
 
 		if ( bCompleted && pFront->m_hAsyncControl && ( pFront->m_bLoaded || pFront->m_bMissing) )
@@ -1241,8 +2013,8 @@ int CAsyncWavDataCache::CopyStreamedDataIntoMemory( int hStream, void *pBuffer, 
 		{
 			if ( bufferPos >= 0 && bufferPos < pFront->m_nReadSize )
 			{
-				count = bytesToCopy;
-				if ( bufferPos + bytesToCopy > pFront->m_nReadSize )
+				int count = nRemainingBytesToCopy;
+				if ( bufferPos + count > pFront->m_nReadSize )
 				{
 					// clamp requested to actual available
 					count = pFront->m_nReadSize - bufferPos;
@@ -1253,12 +2025,27 @@ int CAsyncWavDataCache::CopyStreamedDataIntoMemory( int hStream, void *pBuffer, 
 					count = bufferSize - bufferPos;
 				}
 
-				Q_memcpy( pBuffer, (char *)pFront->m_pvData + bufferPos, count );
-		
-				// advance past consumed bytes
-				actualCopied += count;
-				copyStartPos += count;
-				bufferPos += count;
+				if ( count > 0 )
+				{
+					// We have to test for count as in some cases it could be negative (as BufferSize gets reduced if it spans over more than one loop).
+					// This is actually very rare though.
+
+					Q_memcpy( pBuffer, (char *)pFront->m_pvData + bufferPos, count );
+
+					// advance past consumed bytes
+					streamData.actualCopied += count;
+					streamData.copyStartPos += count;
+					nRemainingBytesToCopy -= count;
+					bufferPos += count;							// Once we copied it, update bufferPos so we can look at the next buffer if needed.
+					pBuffer = (void *)((intp)pBuffer + count);	// Skip written bytes
+					bufferSize -= count;
+				}
+				else
+				{
+					// Nothing else can be done. We'll see with next request.
+					Warning( "%s(%d): Protecting against negative memcpy. BufferSize = %d. Buffer Pos = %d. Count = %d.\n", __FILE__, __LINE__, bufferSize, bufferPos, count );
+					return;
+				}
 			}
 		}
 		else if ( bCompleted && pFront->m_bMissing )
@@ -1270,7 +2057,7 @@ int CAsyncWavDataCache::CopyStreamedDataIntoMemory( int hStream, void *pBuffer, 
 		else
 		{
 			// data not available
-			bWaiting = true;
+			streamData.bWaiting = true;
 			break;
 		}
 
@@ -1278,40 +2065,61 @@ int CAsyncWavDataCache::CopyStreamedDataIntoMemory( int hStream, void *pBuffer, 
 		if ( bufferPos < 0 || bufferPos >= pFront->m_nReadSize )
 		{
 			// move to next buffer
-			index++;
-			if ( index - streamedEntry.m_Front >= streamedEntry.m_numBuffers )
+			streamData.index++;
+			if ( streamData.index - streamedEntry.m_Front >= streamedEntry.m_numBuffers )
 			{
 				// out of buffers
 				break;
 			}
 		}
 
-		if ( actualCopied == bytesToCopy )
+		if ( streamData.actualCopied == bytesToCopy )
 		{
 			// satisfied request
-			break;
+			return;
 		}
 	}
 
+	// If the request is not satisfied, let's make sure that at least the buffers are in the range asked.
+	// If that's not the case, then we need to make sure that the next pos retrieved is in the range.
+	bool bInRange = false;
+	for ( int i = 0 ; i < streamedEntry.m_numBuffers ; ++i )
+	{
+		CAsyncWaveData *pWaveData = streamData.pWaveData[i];
+		if ( pWaveData->m_bMissing )
+		{
+			continue;
+		}
+		int bufferPos = streamData.copyStartPos - pWaveData->m_async.nOffset;
+		if ( ( bufferPos >= 0 ) && ( bufferPos < pWaveData->m_nDataSize ) )
+		{
+			bInRange = true;
+		}
+	}
+	if ( bInRange == false )
+	{
+		// None on the buffers are in range, make sure next buffer is the one we are currently requesting.
+		streamedEntry.m_NextStartPos = streamData.copyStartPos - streamedEntry.m_DataStart;
+	}
+}
+
+void CAsyncWavDataCache::PrefetchNextBuffers( StreamedEntry_t &streamedEntry, StreamData_t & streamData )
+{
 	if ( streamedEntry.m_numBuffers > 1 )
 	{
+		int nextStartPos;
+
 		// restart consumed buffers
-		while ( streamedEntry.m_Front < index )
+		while ( streamedEntry.m_Front < streamData.index )
 		{
-			if ( !actualCopied && !bWaiting )
+			if ( !streamData.actualCopied && !streamData.bWaiting )
 			{
 				// couldn't return any data because the buffers aren't in the right location
-				// oh no! caller must be skipping
-				// due to latency the next buffer position has to start one full buffer ahead of the caller's desired read location
-				// hopefully only 1 buffer will stutter
-				nextStartPos = copyStartPos - streamedEntry.m_DataStart + streamedEntry.m_BufferSize;
-
-				// advance past, ready for next possible iteration
-				copyStartPos += streamedEntry.m_BufferSize;
+				nextStartPos = streamData.copyStartPos - streamedEntry.m_DataStart;
 			}
 			else
 			{
-				// get the next forecasted read location
+				// get the next forecast read location
 				nextStartPos = streamedEntry.m_NextStartPos;
 			}
 
@@ -1327,7 +2135,6 @@ int CAsyncWavDataCache::CopyStreamedDataIntoMemory( int hStream, void *pBuffer, 
 				{
 					// advance past consumed buffer
 					streamedEntry.m_Front++;
-
 					// start no further buffers
 					break;
 				}
@@ -1338,10 +2145,12 @@ int CAsyncWavDataCache::CopyStreamedDataIntoMemory( int hStream, void *pBuffer, 
 			nextStartPos = streamedEntry.m_SectorSize * (nextStartPos/streamedEntry.m_SectorSize);
 
 			// start loading back buffer at future location
+			asyncwaveparams_t	params;
 			params.hFilename = streamedEntry.m_hName;
 			params.seekpos = streamedEntry.m_DataStart + nextStartPos;
 			params.datasize = streamedEntry.m_DataSize - nextStartPos;
 			params.alignment = streamedEntry.m_SectorSize;
+			params.bIsTransient = streamedEntry.m_bIsTransient;
 			if ( params.datasize > streamedEntry.m_BufferSize )
 			{
 				// clamp to buffer size
@@ -1351,36 +2160,71 @@ int CAsyncWavDataCache::CopyStreamedDataIntoMemory( int hStream, void *pBuffer, 
 			// save next start position
 			streamedEntry.m_NextStartPos = nextStartPos + params.datasize;
 
-			which = streamedEntry.m_Front % streamedEntry.m_numBuffers;
+			int which = streamedEntry.m_Front % streamedEntry.m_numBuffers;
 			if ( streamedEntry.m_bSinglePlay )
 			{
 				// a single play wave has no reason to persist its buffers into the lru
 				// reuse buffer and restart until finished
-				pWaveData[which]->StartAsyncLoading( params );
+				streamData.pWaveData[which]->StartAsyncLoading( params );
 			}
 			else
 			{
 				// release obsolete buffer to lru management
-				CacheUnlock( streamedEntry.m_hWaveData[which] );
-				// reclaim or create/load the desired buffer
-				streamedEntry.m_hWaveData[which] = FindOrCreateBuffer( params, true );
-			}
+				s_WaveCache.CacheUnlock( streamedEntry.m_hWaveData[which] );
 
+				// reclaim or create/load the desired buffer
+				WaveCacheHandle_t hWaveData = FindOrCreateBuffer( params, true );
+				streamedEntry.m_hWaveData[which] = hWaveData;
+				if ( hWaveData == INVALID_WAVECACHE_HANDLE )
+				{
+					// very bad, failed to get an expected buffer
+					// return whatever we have
+					// retry logic will eventually get a 0 and cease sound
+					return;
+				}
+			}
+			streamData.bWaiting = true;
 			streamedEntry.m_Front++;
+
+			// Then if there is more stream buffer available, let's continue at the next position
+			nextStartPos = streamData.copyStartPos - streamedEntry.m_DataStart + streamedEntry.m_BufferSize;
+			streamData.copyStartPos += streamedEntry.m_BufferSize;
 		}
 
-		if ( bWaiting )
+		if ( streamData.bWaiting )
 		{
 			// oh no! data needed is not yet available in front buffer
 			// caller requesting data faster than can be provided or caller skipped
 			// can only return what has been copied thus far (could be 0)
-			return actualCopied;
+			return;
 		}
 	}
-
-	return actualCopied;
 }
 
+//-----------------------------------------------------------------------------
+// Purpose: Copy from streaming buffers into target memory, never blocks.
+//-----------------------------------------------------------------------------
+int CAsyncWavDataCache::CopyStreamedDataIntoMemory( StreamHandle_t hStream, void *pBuffer, int bufferSize, int copyStartPos, int bytesToCopy )
+{
+	VPROF( "CAsyncWavDataCache::CopyStreamedDataIntoMemory" );
+
+	StreamedEntry_t		&streamedEntry = m_StreamedHandles[hStream];
+	if ( copyStartPos >= streamedEntry.m_DataStart + streamedEntry.m_DataSize )
+	{
+		// at or past end of file
+		return 0;
+	}
+
+	StreamData_t streamData;
+	if ( InitializeStreamData( streamedEntry, streamData, copyStartPos ) == false )
+	{
+		return 0;
+	}
+
+	CopyFromCurrentBuffers( streamedEntry, streamData, hStream, pBuffer, bufferSize, bytesToCopy );
+	PrefetchNextBuffers( streamedEntry, streamData );
+	return streamData.actualCopied;
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: Get the front buffer, optionally block.
@@ -1388,13 +2232,13 @@ int CAsyncWavDataCache::CopyStreamedDataIntoMemory( int hStream, void *pBuffer, 
 //-----------------------------------------------------------------------------
 void *CAsyncWavDataCache::GetStreamedDataPointer( StreamHandle_t hStream, bool bSync )
 {
-	void			*pData;
+	void			*pData = NULL;
 	CAsyncWaveData	*pFront;
 	int				index;
 	StreamedEntry_t &streamedEntry = m_StreamedHandles[hStream];
 
 	index  = streamedEntry.m_Front % streamedEntry.m_numBuffers;
-	pFront = CacheGetNoTouch( streamedEntry.m_hWaveData[index] );
+	pFront = s_WaveCache.CacheGetNoTouch( streamedEntry.m_hWaveData[index] );
 	Assert( pFront );
 	if ( !pFront )
 	{
@@ -1437,7 +2281,7 @@ bool CAsyncWavDataCache::IsStreamedDataReady( int hStream )
 	}
 
 	// only the first front buffer must be present
-	CAsyncWaveData *pFront = CacheGetNoTouch( streamedEntry.m_hWaveData[0] );
+	CAsyncWaveData *pFront = s_WaveCache.CacheGetNoTouch( streamedEntry.m_hWaveData[0] );
 	Assert( pFront );
 	if ( !pFront )
 	{
@@ -1466,9 +2310,9 @@ void CAsyncWavDataCache::MarkBufferDiscarded( BufferHandle_t hBuffer )
 // Input  : handle - 
 //			proc - 
 //-----------------------------------------------------------------------------
-void CAsyncWavDataCache::SetPostProcessed( memhandle_t handle, bool proc )
+void CAsyncWavDataCache::SetPostProcessed( WaveCacheHandle_t handle, bool proc )
 {
-	CAsyncWaveData *data = CacheGet( handle );
+	CAsyncWaveData *data = s_WaveCache.CacheGet( handle );
 	if ( data )
 	{
 		data->SetPostProcessed( proc );
@@ -1480,14 +2324,12 @@ void CAsyncWavDataCache::SetPostProcessed( memhandle_t handle, bool proc )
 // Purpose: 
 // Input  : handle - 
 //-----------------------------------------------------------------------------
-void CAsyncWavDataCache::Unload( memhandle_t handle )
+void CAsyncWavDataCache::Unload( WaveCacheHandle_t handle )
 {
 	// Don't actually unload, just mark it as stale
-	if ( GetCacheSection() )
-	{
-		GetCacheSection()->Age( handle );
-	}
+	s_WaveCache.Age( handle );
 }
+
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -1500,7 +2342,7 @@ void CAsyncWavDataCache::Unload( memhandle_t handle )
 //			*pbPostProcessed - 
 // Output : Returns true on success, false on failure.
 //-----------------------------------------------------------------------------
-bool CAsyncWavDataCache::GetDataPointer( memhandle_t& handle, char const *filename, int datasize, int startpos, void **pData, int copystartpos, bool *pbPostProcessed )
+bool CAsyncWavDataCache::GetDataPointer( WaveCacheHandle_t& handle, char const *filename, int datasize, int startpos, void **pData, int copystartpos, bool *pbPostProcessed )
 {
 	VPROF( "CAsyncWavDataCache::GetDataPointer" );
 
@@ -1512,7 +2354,7 @@ bool CAsyncWavDataCache::GetDataPointer( memhandle_t& handle, char const *filena
 	bool bret = false;
 	*pData = NULL;
 
-	CAsyncWaveData *data = CacheLock( handle );
+	CAsyncWaveData *data = s_WaveCache.CacheLock( handle );
 	if ( !data )
 	{
 		FileNameHandle_t fnh = g_pFileSystem->FindOrAddFileName( filename );
@@ -1534,8 +2376,8 @@ bool CAsyncWavDataCache::GetDataPointer( memhandle_t& handle, char const *filena
 		params.datasize = datasize;
 		params.seekpos = startpos;
 
-		handle = m_CacheHandles[ idx ].handle = CacheCreate( params );
-		data = CacheLock( handle );
+		handle = m_CacheHandles[ idx ].handle = s_WaveCache.CacheCreate( params );
+		data = s_WaveCache.CacheLock( handle );
 		if ( !data )
 		{
 			return bret;
@@ -1543,37 +2385,22 @@ bool CAsyncWavDataCache::GetDataPointer( memhandle_t& handle, char const *filena
 	}
 
 	// Cache entry exists, but if filesize == 0 then the file itself wasn't on disk...
-	if ( data->m_nDataSize != 0 )
+	if ( data->m_nDataSize != 0 && copystartpos < data->m_nDataSize )
 	{
-		if ( datasize != data->m_nDataSize )
+		if ( data->BlockingGetDataPointer( pData ) )
 		{
-			// We've had issues where we are called with datasize larger than what we read on disk.
-			//  Ie: datasize is 277,180, data->m_nDataSize is 263,168
-			// This can happen due to a corrupted audio cache, but it's more likely that somehow
-			//  we wound up reading the cache data from one language and the file from another.
-			DevMsg( "Cached datasize != sound datasize %d - %d.\n", datasize, data->m_nDataSize );
-#ifdef STAGING_ONLY
-			// Adding a STAGING_ONLY debugger break to try and help track this down. Hopefully we'll
-			//  get this crash internally with full debug information instead of just minidump files.
-			DebuggerBreak();
-#endif
-		}
-		else if ( copystartpos < data->m_nDataSize )
-		{
-			if ( data->BlockingGetDataPointer( pData ) )
-			{
-				*pData = (char *)*pData + copystartpos;
-				bret = true;
-			}
+			*pData = (char *)*pData + copystartpos;
+			bret = true;
 		}
 	}
 
 	*pbPostProcessed = data->GetPostProcessed();
 
-	// Release lock at the end of mixing
-	QueueUnlock( handle );
+	// Release lock
+	s_WaveCache.CacheUnlock( handle );
 	return bret;
 }
+
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -1583,17 +2410,21 @@ bool CAsyncWavDataCache::GetDataPointer( memhandle_t& handle, char const *filena
 //			startpos - 
 // Output : Returns true on success, false on failure.
 //-----------------------------------------------------------------------------
-bool CAsyncWavDataCache::IsDataLoadCompleted( memhandle_t handle, bool *pIsValid )
+bool CAsyncWavDataCache::IsDataLoadCompleted( WaveCacheHandle_t handle, bool *pIsValid, bool *pIsMissing )
 {
 	VPROF( "CAsyncWavDataCache::IsDataLoadCompleted" );
 
-	CAsyncWaveData *data = CacheGet( handle );
+	CAsyncWaveData *data = s_WaveCache.CacheGet( handle );
 	if ( !data )
 	{
 		*pIsValid = false;
 		return false;
 	}
 	*pIsValid = true;
+	if ( pIsMissing )
+	{
+		*pIsMissing = data->m_bMissing;
+	}
 	// bump the priority
 	data->SetAsyncPriority( 1 );
 
@@ -1601,18 +2432,18 @@ bool CAsyncWavDataCache::IsDataLoadCompleted( memhandle_t handle, bool *pIsValid
 }
 
 
-void CAsyncWavDataCache::RestartDataLoad( memhandle_t *pHandle, const char *pFilename, int dataSize, int startpos )
+void CAsyncWavDataCache::RestartDataLoad( WaveCacheHandle_t *pHandle, const char *pFilename, int dataSize, int startpos )
 {
-	CAsyncWaveData *data = CacheGet( *pHandle );
+	CAsyncWaveData *data = s_WaveCache.CacheGet( *pHandle );
 	if ( !data )
 	{
 		*pHandle = AsyncLoadCache( pFilename, dataSize, startpos );
 	}
 }
 
-bool CAsyncWavDataCache::IsDataLoadInProgress( memhandle_t handle )
+bool CAsyncWavDataCache::IsDataLoadInProgress( WaveCacheHandle_t handle )
 {
-	CAsyncWaveData *data = CacheGet( handle );
+	CAsyncWaveData *data = s_WaveCache.CacheGet( handle );
 	if ( data )
 	{
 		return data->IsCurrentlyLoading();
@@ -1623,42 +2454,68 @@ bool CAsyncWavDataCache::IsDataLoadInProgress( memhandle_t handle )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-void CAsyncWavDataCache::Flush()
+void CAsyncWavDataCache::Flush( bool bTearDownStaticPool )
 {
-	GetCacheSection()->Flush();
-	SpewMemoryUsage( 0 );
-}
-
-void CAsyncWavDataCache::QueueUnlock( const memhandle_t &handle )
-{
-	// not queuing right now, just unlock
-	if ( !m_bQueueCacheUnlocks )
+	if ( !m_bInitialized )
 	{
-		CacheUnlock( handle );
 		return;
 	}
-	// queue to unlock at the end of mixing
-	m_unlockQueue.AddToTail( handle );
-}
 
-void CAsyncWavDataCache::OnMixBegin()
-{
-	Assert( !m_bQueueCacheUnlocks );
-	m_bQueueCacheUnlocks = true;
-	Assert( m_unlockQueue.Count() == 0 );
-}
-
-void CAsyncWavDataCache::OnMixEnd()
-{
-	m_bQueueCacheUnlocks = false;
-	// flush the unlock queue
-	for ( int i = 0; i < m_unlockQueue.Count(); i++ )
+	if ( IsGameConsole() )
 	{
-		CacheUnlock( m_unlockQueue[i] );
+		// this will sync stop (and unlock) any buffers that could not be unlocked at stream closure
+		CleanupDeadBuffers( true );
 	}
-	m_unlockQueue.RemoveAll();
+
+	// purge all unlocked resources
+	s_WaveCache.Flush();
+
+	MemoryUsageType spewType = SPEW_BASIC;
+ 
+	if ( IsGameConsole() )
+	{
+		if ( bTearDownStaticPool )
+		{
+			// The caller has unlocked all static resources that should have been in this pool
+			// and flush should have released them.
+			// This is VERY scary, with this technique there is no way to ensure all resources from this pool
+			// are really unlocked unless we scan the cache section annd make queries. And if they aren't,
+			// nothing can be done because this is a stack, so either way it's just fatal.
+			// Tear the pool down.
+			g_pAudioStaticPool->FreeAll( false );
+		}
+
+		// a flush nominally occurs during level transitions to free up memory
+		// the underlying pool's blob needs to get freed to use for level transition work
+		// the next first allocation will re-establish the blob
+		if ( !g_pAudioStreamPool->Count() )
+		{
+			g_pAudioStreamPool->Clear();
+		}
+		else
+		{
+			// this is used between levels, no sounds should be occuring, lock counts *should* be 0
+			// the flush should have caused the stream buffers to destroy and thus the pool to be emptied
+			// if sounds are not playing, buffers that are remaining are locked and would be zombied
+			// zombied buffers would just accumulate until the stream pool couldn't play any more sounds
+			// spewing more details into the log to scan after playtests to track (if any) down
+			Warning( "CAsyncWavDataCache: Failed to clear stream pool during flush\n" );
+			// need more detailed breakdown
+			spewType = SPEW_ALL;
+		}
+	}
+
+	SpewMemoryUsage( spewType );
 }
 
+//-----------------------------------------------------------------------------
+// Purpose: Update loop position if a more accurate value has been found.
+//-----------------------------------------------------------------------------
+void CAsyncWavDataCache::UpdateLoopPosition( StreamHandle_t hStream, int nLoopPosition )
+{
+	StreamedEntry_t &streamedEntry = m_StreamedHandles[hStream];
+	streamedEntry.m_LoopStart = nLoopPosition;
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -1674,21 +2531,18 @@ bool CAsyncWavDataCache::GetItemName( DataCacheClientID_t clientId, const void *
 //-----------------------------------------------------------------------------
 // Purpose: Spew a cache summary to the console
 //-----------------------------------------------------------------------------
-void CAsyncWavDataCache::SpewMemoryUsage( int level )
+void CAsyncWavDataCache::SpewMemoryUsage( MemoryUsageType level )
 {
-	DataCacheStatus_t status;
-	DataCacheLimits_t limits;
-	GetCacheSection()->GetStatus( &status, &limits );
+	WaveCacheStatus_t status;
+	WaveCacheLimits_t limits;
+	s_WaveCache.GetStatus( &status, &limits );
+
 	int bytesUsed = status.nBytes;
 	int bytesTotal = limits.nMaxBytes;
 
 	if ( IsPC() )
 	{
-		float percent = 100.0f * (float)bytesUsed / (float)bytesTotal;
-
-		Msg( "CAsyncWavDataCache:  %i .wavs total %s, %.2f %% of capacity\n", m_CacheHandles.Count(), Q_pretifymem( bytesUsed, 2 ), percent );
-
-		if ( level >= 1 )
+		if ( level != SPEW_BASIC )
 		{
 			for ( int i = m_CacheHandles.FirstInorder(); m_CacheHandles.IsValidIndex(i); i = m_CacheHandles.NextInorder(i) )
 			{
@@ -1698,8 +2552,12 @@ void CAsyncWavDataCache::SpewMemoryUsage( int level )
 					Assert( 0 );
 					continue;
 				}
-				memhandle_t &handle = m_CacheHandles[ i ].handle;
-				CAsyncWaveData *data = CacheGetNoTouch( handle );
+
+				if ( level == SPEW_MUSIC_NONSTREAMING && V_stristr( name, "music" ) == NULL )
+					continue;
+
+				WaveCacheHandle_t &handle = m_CacheHandles[ i ].handle;
+				CAsyncWaveData *data = s_WaveCache.CacheGetNoTouch( handle );
 				if ( data )
 				{
 					Msg( "\t%16.16s : %s\n", Q_pretifymem(data->Size()),name);
@@ -1709,18 +2567,9 @@ void CAsyncWavDataCache::SpewMemoryUsage( int level )
 					Msg( "\t%16.16s : %s\n", "not resident",name);
 				}
 			}
-			Msg( "CAsyncWavDataCache:  %i .wavs total %s, %.2f %% of capacity\n", m_CacheHandles.Count(), Q_pretifymem( bytesUsed, 2 ), percent );
 		}
-	}
-	
-	if ( IsX360() )
-	{
-		CAsyncWaveData	*pData;
-		BufferEntry_t	*pBuffer;
-		BufferHandle_t	h;
-		float			percent;
-		int				lockCount;
-		
+
+		float percent;
 		if ( bytesTotal <= 0 )
 		{
 			// unbounded, indeterminate
@@ -1729,41 +2578,103 @@ void CAsyncWavDataCache::SpewMemoryUsage( int level )
 		}
 		else
 		{
-			percent = 100.0f*(float)bytesUsed/(float)bytesTotal;
+			percent = 100.0f * (float)bytesUsed / (float)bytesTotal;
 		}
-
-		if ( level >= 1 )
+		Msg( "CAsyncWavDataCache:  %i .wavs total %s, %.2f %% of capacity\n", m_CacheHandles.Count(), Q_pretifymem( bytesUsed, 2 ), percent );
+	}
+	
+	if ( IsGameConsole() )
+	{
+		if ( level == SPEW_BASIC )
 		{
-			// detail buffers
-			ConMsg( "Streaming Buffer List:\n" );
-			for ( h = m_BufferList.FirstInorder(); h != m_BufferList.InvalidIndex(); h = m_BufferList.NextInorder( h ) )
-			{
-				pBuffer = &m_BufferList[h];
-				pData = CacheGetNoTouch( pBuffer->m_hWaveData );
-				lockCount = GetCacheSection()->GetLockCount( pBuffer->m_hWaveData );
-
-				CacheLockMutex();
-				if ( pData )
-				{
-					ConMsg( "Start:%7d Length:%7d Lock:%3d %s\n", pData->m_async.nOffset, pData->m_nDataSize, lockCount, pData->GetFileName() );
-				}
-				CacheUnlockMutex();
-			}
+			// basic spew memory usage is the total of all the outstanding buffers
+			// this isn't intended as an entirely accurate memory usage report
+			Msg( "CAsyncWavDataCache: %.2f MB used\n", bytesUsed / ( 1024.0f * 1024.0f ) );
+			Msg( "CAsyncWavDataCache: Static Pool: %.2f MB used of %.2f MB\n", g_pAudioStaticPool->GetUsed() / ( 1024.0f * 1024.0f ), g_pAudioStaticPool->GetSize() / ( 1024.0f * 1024.0f ) );
+			Msg( "CAsyncWavDataCache: Stream Pool: %.2f MB used of %.2f MB\n", ( g_pAudioStreamPool->Count() * g_pAudioStreamPool->BlockSize() ) / ( 1024.0f * 1024.0f ), g_pAudioStreamPool->Size() / ( 1024.0f * 1024.0f ) );
+			Msg( "CAsyncWavDataCache: Dead Buffers: %d\n", m_DeadBuffers.Count() );
 		}
+		else
+		{
+			// detailed spew breaks the stream buffers into resident (pooled or standard) or streaming types
+			// iterate non-stream buffers
+			int nonStreamBytesUsedPooled = 0;
+			Msg( "\nCAsyncWavDataCache: Non-Stream Buffer List (Pooled Heap):\n" );
+			for ( BufferHandle_t h = m_BufferList.FirstInorder(); h != m_BufferList.InvalidIndex(); h = m_BufferList.NextInorder( h ) )
+			{
+				BufferEntry_t *pBuffer = &m_BufferList[h];
+				CAsyncWaveData *pData = s_WaveCache.CacheGetNoTouch( pBuffer->m_hWaveData );
+				s_WaveCache.CacheLockMutex();
+				if ( pData && !pData->m_bIsTransient && pData->m_bIsStaticPooled )
+				{
+					int lockCount = s_WaveCache.GetLockCount( pBuffer->m_hWaveData );
+					unsigned int ageStamp = s_WaveCache.GetAgeStamp( pBuffer->m_hWaveData );
+					Msg( "Start:%7d Size:%7d Lock:%3d Age:%4d %s\n", pBuffer->m_StartPos, pData->m_nBufferBytes, lockCount, ageStamp, pData->GetFileName() );
+					nonStreamBytesUsedPooled += pData->m_nBufferBytes;
+				}
+				s_WaveCache.CacheUnlockMutex();
+			}
+			Msg( "CAsyncWavDataCache: Non-Stream Buffers (Pooled): %.2f MB used\n", (float)nonStreamBytesUsedPooled / ( 1024.0f * 1024.0f ) );
 
-		ConMsg( "CAsyncWavDataCache: %.2f MB used of %.2f MB, %.2f%% of capacity", (float)bytesUsed/(1024.0f*1024.0f), (float)bytesTotal/(1024.0f*1024.0f), percent );
+			int nonStreamBytesUsedStandard = 0;
+			Msg( "\nCAsyncWavDataCache: Non-Stream Buffer List (Standard Heap):\n" );
+			for ( BufferHandle_t h = m_BufferList.FirstInorder(); h != m_BufferList.InvalidIndex(); h = m_BufferList.NextInorder( h ) )
+			{
+				BufferEntry_t *pBuffer = &m_BufferList[h];
+				CAsyncWaveData *pData = s_WaveCache.CacheGetNoTouch( pBuffer->m_hWaveData );
+				s_WaveCache.CacheLockMutex();
+				if ( pData && !pData->m_bIsTransient && !pData->m_bIsStaticPooled )
+				{
+					int lockCount = s_WaveCache.GetLockCount( pBuffer->m_hWaveData );
+					unsigned int ageStamp = s_WaveCache.GetAgeStamp( pBuffer->m_hWaveData );
+					Msg( "Start:%7d Size:%7d Lock:%3d Age:%4d %s\n", pBuffer->m_StartPos, pData->m_nBufferBytes, lockCount, ageStamp, pData->GetFileName() );
+					nonStreamBytesUsedStandard += pData->m_nBufferBytes;
+				}
+				s_WaveCache.CacheUnlockMutex();
+			}
+			Msg( "CAsyncWavDataCache: Non-Stream Buffers (Standard): %.2f MB used\n", (float)nonStreamBytesUsedStandard / ( 1024.0f * 1024.0f ) );
+
+			// iterate stream buffers
+			int streamBytesUsed = 0;
+			Msg( "\nCAsyncWavDataCache: Stream Buffer List:\n" );
+			for ( BufferHandle_t h = m_BufferList.FirstInorder(); h != m_BufferList.InvalidIndex(); h = m_BufferList.NextInorder( h ) )
+			{
+				BufferEntry_t *pBuffer = &m_BufferList[h];
+				CAsyncWaveData *pData = s_WaveCache.CacheGetNoTouch( pBuffer->m_hWaveData );
+				s_WaveCache.CacheLockMutex();
+				if ( pData && pData->m_bIsTransient )
+				{
+					int lockCount = s_WaveCache.GetLockCount( pBuffer->m_hWaveData );
+					unsigned int ageStamp = s_WaveCache.GetAgeStamp( pBuffer->m_hWaveData );
+					Msg( "Start:%7d Size:%7d Lock:%3d Age:%4d %s\n", pBuffer->m_StartPos, pData->m_nBufferBytes, lockCount, ageStamp, pData->GetFileName() );
+					streamBytesUsed += pData->m_nBufferBytes;
+				}
+				s_WaveCache.CacheUnlockMutex();
+			}
+			Msg( "CAsyncWavDataCache: Stream Buffers: %.2f MB used\n", (float)streamBytesUsed / ( 1024.0f * 1024.0f ) );
+
+			// the stream pool usage should match exactly with the streaming buffer iteration results
+			Msg( "\nCAsyncWavDataCache: Stream Pool\n" );
+			Msg( "  Block Size: %d bytes\n", g_pAudioStreamPool->BlockSize() );
+			Msg( "  Blocks:     %d\n", g_pAudioStreamPool->Count() );
+			Msg( "  Allocated:  %.2f MB \n", ( g_pAudioStreamPool->Count() * g_pAudioStreamPool->BlockSize() ) / ( 1024.0f * 1024.0f ) );
+			Msg( "  Pool:       %.2f MB \n", g_pAudioStreamPool->Size() / ( 1024.0f * 1024.0f ) );
+			Msg( "  Dead:       %d\n", m_DeadBuffers.Count() );
+		}
 	}
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: 
+// This is a scary function. It doesn't check for possible outstanding async operations
+// It is part of shutdown.
 //-----------------------------------------------------------------------------
 void CAsyncWavDataCache::Clear()
 {
-	for ( int i = m_CacheHandles.FirstInorder(); m_CacheHandles.IsValidIndex(i); i = m_CacheHandles.NextInorder(i) )
+	int i;
+	for ( i = m_CacheHandles.FirstInorder(); m_CacheHandles.IsValidIndex(i); i = m_CacheHandles.NextInorder(i) )
 	{
 		CacheEntry_t& dat = m_CacheHandles[i];
-		CacheRemove( dat.handle );
+		s_WaveCache.CacheRemove( dat.handle );
 	}
 	m_CacheHandles.RemoveAll();
 
@@ -1772,11 +2683,20 @@ void CAsyncWavDataCache::Clear()
 		StreamedEntry_t &dat = m_StreamedHandles[i];
 		for ( int j=0; j<dat.m_numBuffers; ++j )
 		{
-			GetCacheSection()->BreakLock( dat.m_hWaveData[j] );
-			CacheRemove( dat.m_hWaveData[j] );
+			s_WaveCache.BreakLock( dat.m_hWaveData[j] );
+			s_WaveCache.CacheRemove( dat.m_hWaveData[j] );
 		}
 	}
 	m_StreamedHandles.RemoveAll();
+
+	for ( int i = 0; i < m_DeadBuffers.Count(); i++ )
+	{
+		s_WaveCache.BreakLock( m_DeadBuffers[i].hWaveData );
+		s_WaveCache.CacheRemove( m_DeadBuffers[i].hWaveData );
+		
+	}
+	m_DeadBuffers.Purge();
+
 	m_BufferList.RemoveAll();
 }
 
@@ -1791,7 +2711,17 @@ CON_COMMAND( snd_async_flush, "Flush all unlocked async audio data" )
 
 CON_COMMAND( snd_async_showmem, "Show async memory stats" )
 {
-	g_AsyncWaveDataCache.SpewMemoryUsage( 1 );
+	g_AsyncWaveDataCache.SpewMemoryUsage( CAsyncWavDataCache::SPEW_ALL );
+}
+
+CON_COMMAND( snd_async_showmem_summary, "Show brief async memory stats" )
+{
+	g_AsyncWaveDataCache.SpewMemoryUsage( CAsyncWavDataCache::SPEW_BASIC );
+}
+
+CON_COMMAND( snd_async_showmem_music, "Show async memory stats for just non-streamed music" )
+{
+	g_AsyncWaveDataCache.SpewMemoryUsage( CAsyncWavDataCache::SPEW_MUSIC_NONSTREAMING );
 }
 
 //-----------------------------------------------------------------------------
@@ -1802,7 +2732,7 @@ CON_COMMAND( snd_async_showmem, "Show async memory stats" )
 //-----------------------------------------------------------------------------
 void PrefetchDataStream( const char *pFileName, int dataOffset, int dataSize )
 {
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		// Xbox streaming buffer implementation does not support this "hinting"
 		return;
@@ -1820,7 +2750,7 @@ void PrefetchDataStream( const char *pFileName, int dataOffset, int dataSize )
 class CWaveDataStreamAsync : public IWaveData
 {
 public:
-	CWaveDataStreamAsync( CAudioSource &source, IWaveStreamSource *pStreamSource, const char *pFileName, int fileStart, int fileSize, CSfxTable *sfx, int startOffset );
+	CWaveDataStreamAsync( CAudioSource &source, IWaveStreamSource *pStreamSource, const char *pFileName, int fileStart, int fileSize, CSfxTable *sfx, int startOffset, SoundError &soundError );
 	~CWaveDataStreamAsync( void );
 
 	// return the source pointer (mixer needs this to determine some things like sampling rate)
@@ -1828,9 +2758,10 @@ public:
 
 	// Read data from the source - this is the primary function of a IWaveData subclass
 	// Get the data from the buffer (or reload from disk)
-	virtual int ReadSourceData( void **pData, int sampleIndex, int sampleCount, char copyBuf[AUDIOSOURCE_COPYBUF_SIZE] );
+	virtual int ReadSourceData( void **pData, int64 sampleIndex, int sampleCount, char copyBuf[AUDIOSOURCE_COPYBUF_SIZE] );
 	bool IsValid() { return m_bValid; }
 	virtual bool IsReadyToMix();
+	virtual void UpdateLoopPosition( int nLoopPosition );
 
 private:
 	CWaveDataStreamAsync( const CWaveDataStreamAsync & );
@@ -1859,21 +2790,26 @@ private:
 	int						m_sampleSize;				// size of a sample in bytes
 	int						m_waveSize;					// total number of samples in the file
 
-	int						m_bufferSize;				// size of buffer in samples
-	char					*m_buffer;
-	int						m_sampleIndex;
+	int						m_bufferSize;				// size of transfer buffer in samples
+	char					*m_pBuffer;					// transfer buffer
+	int64					m_sampleIndex;
 	int						m_bufferCount;
 	int						m_dataStart;
 	int						m_dataSize;
 
-	memhandle_t				m_hCache;
+	WaveCacheHandle_t		m_hCache;
 	StreamHandle_t			m_hStream;
 	FileNameHandle_t		m_hFileName;
 	
-	bool					m_bValid;
 	CAudioSourceCachedInfoHandle_t m_AudioCacheHandle;
 	int						m_nCachedDataSize;
 	CSfxTable				*m_pSfx;
+
+	// These members are used to handle more gracefully exhausted streaming
+	static const int SIZE_LAST_SAMPLE = 8;				// Support up to stereo 32 bits sample
+	uint8					m_LastSample[SIZE_LAST_SAMPLE];
+
+	unsigned int			m_bValid : 1;
 };
 
 CWaveDataStreamAsync::CWaveDataStreamAsync
@@ -1884,7 +2820,8 @@ CWaveDataStreamAsync::CWaveDataStreamAsync
 		int fileStart, 
 		int fileSize, 
 		CSfxTable *sfx,
-		int startOffset
+		int startOffset,
+		SoundError &soundError
 	) : 
 	m_source( source ), 
 	m_dataStart( fileStart ), 
@@ -1894,31 +2831,31 @@ CWaveDataStreamAsync::CWaveDataStreamAsync
 	m_hCache( 0 ),
 	m_hStream( INVALID_STREAM_HANDLE ),
 	m_hFileName( 0 ), 
-	m_pSfx( sfx )
+	m_pSfx( sfx ),
+	m_pBuffer( NULL )
 {
+	soundError = SE_OK;
 	m_hFileName = g_pFileSystem->FindOrAddFileName( pFileName );
 
 	// nothing in the buffer yet
 	m_sampleIndex = 0;
 	m_bufferCount = 0;
 
-	if ( IsPC() )
-	{
-		m_buffer = new char[SINGLE_BUFFER_SIZE];
-		Q_memset( m_buffer, 0, SINGLE_BUFFER_SIZE );
-	}
-
 	m_nCachedDataSize = 0;
 
 	if ( m_dataSize <= 0 )
 	{
-		DevMsg(1, "Can't find streaming wav file: sound\\%s\n", GetFileName() );
+		DevMsg( 1, "Can't find streaming wav file: sound\\%s\n", GetFileName() );
+		soundError = SE_FILE_NOT_FOUND;
 		return;
 	}
 
 	if ( IsPC() )
 	{
 		m_hCache = wavedatacache->AsyncLoadCache( GetFileName(), m_dataSize, m_dataStart );
+
+		m_pBuffer = new char[SINGLE_BUFFER_SIZE];
+		Q_memset( m_pBuffer, 0, SINGLE_BUFFER_SIZE );
 
 		// size of a sample
 		m_sampleSize = source.SampleSize();
@@ -1930,86 +2867,119 @@ CWaveDataStreamAsync::CWaveDataStreamAsync
 		m_AudioCacheHandle.Get( CAudioSource::AUDIO_SOURCE_WAV, m_pSfx->IsPrecachedSound(), m_pSfx, &m_nCachedDataSize );
 	}
 	
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		// size of a sample
 		m_sampleSize = source.SampleSize();
 		// size in samples (not bytes) of the wave itself
 		m_waveSize = fileSize / m_sampleSize;
 
-		streamFlags_t flags = STREAMED_FROMDVD;
+		// mark as transient to let streamer better configure the buffers for a streaming wave	
+		// absence of transient indicates a memory resident wave
+		streamFlags_t flags = STREAMED_FROMDVD | STREAMED_TRANSIENT;
+		if ( IsGameConsole() )
+		{
+			char cleanName[MAX_PATH];
+			V_strncpy( cleanName, pFileName, sizeof( cleanName ) );
+			V_FixSlashes( cleanName, '/' );
 
-		if ( !Q_strnicmp( pFileName, "music", 5 ) && ( pFileName[5] == '\\' || pFileName[5] == '/') )
-		{
-			// music discards and cycles its buffers
-			flags |= STREAMED_SINGLEPLAY;
-		}
-		else if ( !Q_strnicmp( pFileName, "vo", 2 ) && ( pFileName[2] == '\\' || pFileName[2] == '/' ) && !source.IsSentenceWord() )
-		{
-			// vo discards and cycles its buffers, except for sentence sources, which do recur
-			flags |= STREAMED_SINGLEPLAY;
-		}
+			bool bForceToSinglePlay = false;
 
-		int bufferSize;
-		if ( source.Format() == WAVE_FORMAT_XMA )
-		{
-			// each xma block has its own compression rate
-			// the buffer must be large enough to cover worst case delivery i/o latency
-			// the xma mixer expects quantum xma blocks
-			COMPILE_TIME_ASSERT( ( STREAM_BUFFER_DATASIZE % XMA_BLOCK_SIZE ) == 0 );
-			bufferSize = STREAM_BUFFER_DATASIZE;
-		}
-		else
-		{
-			// calculate a worst case buffer size based on rate
-			bufferSize = STREAM_BUFFER_TIME*source.SampleRate()*m_sampleSize;
-			if ( source.Format() == WAVE_FORMAT_ADPCM )
+			if ( bForceToSinglePlay || 
+				V_stristr( cleanName, "music/" ) || 
+				V_stristr( cleanName, "commentary/" ) ||
+				V_stristr( cleanName, "playonce/" ))
 			{
-				// consider adpcm as 4 bit samples
-				bufferSize /= 2;
+				// music discards and cycles its buffers
+				flags |= STREAMED_SINGLEPLAY;
 			}
-
-			if ( source.IsLooped() )
+			else if ( !source.IsSentenceWord() && V_stristr( cleanName, "vo/" ) )
 			{
-				// lighten the streaming load for looping samples
-				// doubling the buffer halves the buffer search/load requests
-				bufferSize *= 2;
+				// vo discards and cycles its buffers, except for sentence sources which recur
+				flags |= STREAMED_SINGLEPLAY;
 			}
-		}
+	}
 
-		// streaming buffers obey alignments
-		bufferSize = AlignValue( bufferSize, XBOX_DVD_SECTORSIZE );
+#if IsX360()
+		// the xma mixer expects quantum xma blocks
+		COMPILE_TIME_ASSERT( ( STREAM_BUFFER_DATASIZE % XMA_BLOCK_SIZE ) == 0 );
+		// streaming buffers must be sector compliant
+		COMPILE_TIME_ASSERT( ( STREAM_BUFFER_DATASIZE % XBOX_DVD_SECTORSIZE ) == 0 );
+#endif
 
-		// use double buffering
-		int numBuffers = 2;
+		int transferSize = STREAM_BUFFER_DATASIZE;
+		int nAlignedDataSize = AlignValue( m_dataSize, transferSize );
+		int numBuffers = nAlignedDataSize / transferSize;					// Number of buffers that we would need at max
 
-		if ( m_dataSize <= STREAM_BUFFER_DATASIZE || m_dataSize <= numBuffers*bufferSize )
+		int nNecessaryBuffers = source.IsLooped() ? 4 : 2;					// By default we need 2 buffers, but when looping the safe number is 4
+		nNecessaryBuffers = MIN( nNecessaryBuffers, STREAM_BUFFER_COUNT );	// Max numbers of buffers allowed on that platform
+		numBuffers = MIN( numBuffers, nNecessaryBuffers );					// Don't allocate more buffers than necessary to load completely the sound
+
+		if ( numBuffers == 1 )
 		{
-			// no gain for buffering a small file or multiple buffering
-			// match the expected transfer with a single buffer
-			bufferSize = m_dataSize;
-			numBuffers = 1;
+			// the transfer buffer can be exact sized
+			// [oliviern] I kept the old behavior but it seems to me that this would fragment the memory (and would not help in worst case anyway)
+			transferSize = m_dataSize;
 		}
-
-		// size in samples of the transfer buffer
-		m_bufferSize = bufferSize / m_sampleSize;
 
 		// allocate a transfer buffer
-		// matches the size of the streaming buffer exactly
-		// ensures that buffers can be filled and then consumed/requeued at the same time
-		m_buffer = new char[bufferSize];
+		// when multiple buffering, exactly matches the size of the streaming buffer
+		// ensures that a streaming buffer can be entirely consumed and requeued during the transfer
+		m_pBuffer = new char[transferSize];
+		// size in samples of the transfer buffer
+		m_bufferSize = transferSize / m_sampleSize;
 
 		int loopStart;
 		if ( source.IsLooped() )
 		{
 			int loopBlock;
 			loopStart = m_pStreamSource->GetLoopingInfo( &loopBlock, NULL, NULL ) * m_sampleSize;
-			if ( source.Format() == WAVE_FORMAT_XMA )
+
+			// Note that the loop start is inaccurate for some format (like WAVE_FORMAT_MP3).
+			// It is a bytes position in uncompressed samples, but this is not valid for MP3.
+			// We actually update the loopStart when we parse the sound (while playing it) and we find the MP3 frame that contains the loop position.
+			// We then call UpdateLoopPosition() with the corresponding MP3 frame.
+			// In most cases, the full MP3 sound is going to fit in the streaming buffers. For long sounds when the looping points is far (like at the beginning),
+			// loopStart is going to be updated before it is actually used.
+			// There is a potential for rare cases where we will start streaming with an incorrect loop position, then update the loop point at a later time.
+			// In this case, we may stream some memory for nothing or in some extreme cases, have the streamed buffers not ready in time.
+			// This would happen only for the first loop.
+			// The XMA format fixes that by approximating loopStart with loopBlock (because compressed samples are fortunately aligned on 2048 bytes).
+#if defined( _GAMECONSOLE )
+			switch ( source.Format() )
 			{
+#if IsX360()
+			case WAVE_FORMAT_XMA:
 				// xma works in blocks, mixer handles inter-block accurate loop positioning
 				// block streaming will cycle from the block where the loop occurs
 				loopStart = loopBlock * XMA_BLOCK_SIZE;
+				break;
+#endif
+#if IsPS3()
+			case WAVE_FORMAT_MP3:
+				loopStart /= 10;		// We assume that we have a compression factor of 10.
+										// With the streamed buffer, it is better to start before than after (as the current impl. reads several buffers forward).
+				if ( loopStart > fileSize )
+				{
+					// Make sure we are in a reasonable range
+					loopStart = fileSize - transferSize;
+					if ( loopStart < 0 )
+					{
+						loopStart = 0;
+					}
+				}
+				break;
+
+			case WAVE_FORMAT_TEMP:
+				// Uncompressed, so keep it roughly the same
+				break;
+#endif
+			default:
+				// Nothing to fix up
+				break;
 			}
+#endif
+
 		}
 		else
 		{
@@ -2018,8 +2988,30 @@ CWaveDataStreamAsync::CWaveDataStreamAsync
 		}
 
 		// load the file piecewise through a buffering implementation
-		m_hStream = wavedatacache->OpenStreamedLoad( pFileName, m_dataSize, m_dataStart, startOffset, loopStart, bufferSize, numBuffers, flags );
+		m_hStream = wavedatacache->OpenStreamedLoad( pFileName, m_dataSize, m_dataStart, startOffset, loopStart, STREAM_BUFFER_DATASIZE, numBuffers, flags, soundError );
+		if ( m_hStream == INVALID_STREAM_HANDLE )
+		{
+			if ( soundError == SE_NO_STREAM_BUFFER )
+			{
+				DevWarning( "[Sound] Not enough stream buffer available to setup wav file: '\\%s'\n", GetFileName() );
+			}
+			else
+			{
+				DevWarning( "[Sound] Failed to setup streaming wav file: sound\\%s\n", GetFileName() );
+			}
+			m_bValid = false;
+			return;
+		}
+		else
+		{
+			m_sampleIndex = startOffset;		// Do not forget to initialize the sample index at the correct position
+												// otherwise this is going to put the whole streaming algorithm off.
+												// The whole streaming layer in this file should be re-written by the way as it is needlessly complicated
+												// and only works in very specific conditions.
+		}
 	}
+
+	V_memset( m_LastSample, 0, sizeof( m_LastSample ) );
 
 	m_bValid = true;
 }
@@ -2035,12 +3027,12 @@ CWaveDataStreamAsync::~CWaveDataStreamAsync( void )
 		wavedatacache->Unload( m_hCache );
 	}
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		wavedatacache->CloseStreamedLoad( m_hStream ); 
 	}
 
-	delete [] m_buffer;
+	delete [] m_pBuffer;
 }
 
 //-----------------------------------------------------------------------------
@@ -2083,10 +3075,18 @@ bool CWaveDataStreamAsync::IsReadyToMix()
 		{
 			wavedatacache->RestartDataLoad( &m_hCache, GetFileName(), m_dataSize, m_dataStart );
 		}
+
+		// When laying off a movie, all sound access is forced to be synchronous to get better 
+		//  synchronization (avoids async loading random delay)
+		if ( g_pEngineToolInternal->IsRecordingMovie() )
+		{
+			return true;
+		}
+
 		return bLoaded;
 	}
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		return wavedatacache->IsStreamedDataReady( m_hStream );
 	}
@@ -2094,6 +3094,17 @@ bool CWaveDataStreamAsync::IsReadyToMix()
 	return false;
 }
 
+//-----------------------------------------------------------------------------
+// Purpose: 
+// Output : Returns true on success, false on failure.
+//-----------------------------------------------------------------------------
+void CWaveDataStreamAsync::UpdateLoopPosition( int nLoopPosition )
+{
+	if ( m_hStream != INVALID_STREAM_HANDLE )
+	{
+		wavedatacache->UpdateLoopPosition( m_hStream, nLoopPosition );
+	}
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: Read data from the source - this is the primary function of a IWaveData subclass
@@ -2104,8 +3115,11 @@ bool CWaveDataStreamAsync::IsReadyToMix()
 //			copyBuf[AUDIOSOURCE_COPYBUF_SIZE] - 
 // Output : int
 //-----------------------------------------------------------------------------
-int CWaveDataStreamAsync::ReadSourceData( void **pData, int sampleIndex, int sampleCount, char copyBuf[AUDIOSOURCE_COPYBUF_SIZE] )
+int CWaveDataStreamAsync::ReadSourceData( void **pData, int64 sampleIndex, int sampleCount, char copyBuf[AUDIOSOURCE_COPYBUF_SIZE] )
 {
+	int nOldBufferCount = m_bufferCount;
+	int nOldSampleIndex = m_sampleIndex;
+
 	// Current file position
 	int seekpos = m_dataStart + m_sampleIndex * m_sampleSize;
 
@@ -2115,6 +3129,11 @@ int CWaveDataStreamAsync::ReadSourceData( void **pData, int sampleIndex, int sam
 		sampleIndex = m_pStreamSource->UpdateLoopingSamplePosition( sampleIndex );
 		if ( sampleIndex < m_sampleIndex )
 		{
+			if ( snd_report_loop_sound.GetBool() )
+			{
+				Warning( "[Sound] Sound \"%s\" just looped.\n", GetFileName( ) );
+			}
+
 			// looped back, buffer has no samples yet
 			m_sampleIndex = sampleIndex;
 			m_bufferCount = 0;
@@ -2142,7 +3161,7 @@ int CWaveDataStreamAsync::ReadSourceData( void **pData, int sampleIndex, int sam
 		// next sample to load
 		sampleIndex -= m_bufferCount;
 
-		// if the remainder is greated than one buffer size, seek over it.  Otherwise, read the next chunk
+		// if the remainder is greater than one buffer size, seek over it.  Otherwise, read the next chunk
 		// and leave the remainder as an offset.
 
 		// number of buffers to "skip" (as in the case where we are starting a streaming sound not at the beginning)
@@ -2172,7 +3191,7 @@ int CWaveDataStreamAsync::ReadSourceData( void **pData, int sampleIndex, int sam
 
 		if ( IsPC() )
 		{
-			// See if we can load in the intial data right out of the cached data lump instead.
+			// See if we can load in the initial data right out of the cached data lump instead.
 			int cacheddatastartpos = ( seekpos - m_dataStart );
 
 			// FastGet doesn't call into IsPrecachedSound if the handle appears valid...
@@ -2205,7 +3224,7 @@ int CWaveDataStreamAsync::ReadSourceData( void **pData, int sampleIndex, int sam
 					// Mark how many we are returning
 					m_bufferCount = availSamples;
 					// Copy raw sample data directly out of cache
-					Q_memcpy( m_buffer, ( char * )cacheddata + cacheddatastartpos, availSamples * m_sampleSize );
+					Q_memcpy( m_pBuffer, ( char * )cacheddata + cacheddatastartpos, availSamples * m_sampleSize );
 
 					startupCacheUsed = true;
 				}
@@ -2222,8 +3241,8 @@ int CWaveDataStreamAsync::ReadSourceData( void **pData, int sampleIndex, int sam
 					GetFileName(), 
 					m_dataSize, 
 					m_dataStart,
-					m_buffer, 
-					sizeof( m_buffer ),
+					m_pBuffer, 
+					m_bufferSize * m_sampleSize,
 					seekpos, 
 					m_bufferCount * m_sampleSize,
 					&postprocessed ) )
@@ -2236,25 +3255,72 @@ int CWaveDataStreamAsync::ReadSourceData( void **pData, int sampleIndex, int sam
 				{
 					// Note that we don't set the postprocessed flag on the underlying data, since for streaming we're copying the
 					//  original data into this buffer instead.
-					m_pStreamSource->UpdateSamples( m_buffer, m_bufferCount );
+					m_pStreamSource->UpdateSamples( m_pBuffer, m_bufferCount );
 				}
 			}
 		}
 
-		if ( IsX360() )
+		if ( IsGameConsole() )
 		{
 			if ( m_hStream != INVALID_STREAM_HANDLE )
 			{
 				// request available data, may get less
 				// drives the buffering
-				m_bufferCount = wavedatacache->CopyStreamedDataIntoMemory( 
+				int nBytesFilled = wavedatacache->CopyStreamedDataIntoMemory( 
 									m_hStream, 
-									m_buffer, 
+									m_pBuffer, 
 									m_bufferSize * m_sampleSize,
 									seekpos, 
 									m_bufferCount * m_sampleSize );
+
+				if ( nBytesFilled == 0 )
+				{
+					// If we reach here, it means the streamer is behind
+					// Let's try to recover so the sound does not stop abruptly. It only works for PCM sounds though,
+					// for XMA and MP3 sounds, we have to do this at their own level (as we can't send simulated data for them).
+					if ( snd_async_stream_recover_from_exhausted_stream.GetBool() && ( m_source.Format() == WAVE_FORMAT_PCM ) )
+					{
+						if ( m_sampleSize <= SIZE_LAST_SAMPLE )
+						{
+							if ( snd_async_stream_spew_exhausted_buffer.GetBool() && ( g_pQueuedLoader->IsMapLoading() == false ) )
+							{
+								static uint sOldTime = 0;
+								uint nCurrentTime = Plat_MSTime();
+								if ( nCurrentTime >= sOldTime + snd_async_stream_spew_exhausted_buffer_time.GetInt() )
+								{
+									Warning( "[Sound] The stream buffer is exhausted for sound '%s'. Except after loading, fill a bug to have the number of sounds played reduced.\n", GetFileName() );
+									sOldTime = nCurrentTime;
+								}
+							}
+							// This code is not optimized, but hopefully never executed.
+							int nSamplesToFill = min( m_bufferCount, AUDIOSOURCE_COPYBUF_SIZE  / m_sampleSize );
+							nSamplesToFill = min( nSamplesToFill, sampleCount );
+							if ( copyBuf != NULL )
+							{
+								for ( int i = 0 ; i < nSamplesToFill ; ++i )
+								{
+									V_memcpy( &copyBuf[ i * m_sampleSize ], &m_LastSample, m_sampleSize );
+								}
+							}
+							*pData = copyBuf;
+
+							m_bufferCount = nOldBufferCount;		// Put back the values to the state before any change were applied.
+							m_sampleIndex = nOldSampleIndex;		// In some cases, we could actually have a buffer filled with static if the sound was smaller than one buffer long.
+							return nSamplesToFill;
+						}
+					}
+				}
+				else
+				{
+					if ( m_sampleSize <= SIZE_LAST_SAMPLE )
+					{
+						// Let's copy the last sample, in case next time the streamer is too late. We fill with the last sample instead of zero to reduce potential pops.
+						V_memcpy( &m_LastSample, &m_pBuffer[ nBytesFilled - m_sampleSize ], m_sampleSize );
+					}
+				}
+
 				// convert to number of samples in the buffer
-				m_bufferCount /= m_sampleSize;
+				m_bufferCount = nBytesFilled / m_sampleSize;
 			}
 			else
 			{
@@ -2262,17 +3328,15 @@ int CWaveDataStreamAsync::ReadSourceData( void **pData, int sampleIndex, int sam
 			}
 
 			// do any conversion now the source needs (mixer will decode/decompress) on this buffer
-			m_pStreamSource->UpdateSamples( m_buffer, m_bufferCount );
+			m_pStreamSource->UpdateSamples( m_pBuffer, m_bufferCount );
 		}
 	}
 
 	// If we have some samples in the buffer that are within range of the request
-	// Use unsigned comparisons so that if sampleIndex is somehow negative that
-	// will be treated as out of range.
-	if ( (unsigned)sampleIndex < (unsigned)m_bufferCount )
+	if ( sampleIndex < m_bufferCount )
 	{
 		// Get the desired starting sample
-		*pData = (void *)&m_buffer[sampleIndex * m_sampleSize];
+		*pData = (void *)&m_pBuffer[sampleIndex * m_sampleSize];
 
 		// max available
 		int available = m_bufferCount - sampleIndex;
@@ -2296,8 +3360,9 @@ public:
 	~CWaveDataMemoryAsync( void ) {}
 	CAudioSource &Source( void ) { return m_source; }
 	
-	virtual int ReadSourceData( void **pData, int sampleIndex, int sampleCount, char copyBuf[AUDIOSOURCE_COPYBUF_SIZE] );
+	virtual int ReadSourceData( void **pData, int64 sampleIndex, int sampleCount, char copyBuf[AUDIOSOURCE_COPYBUF_SIZE] );
 	virtual bool IsReadyToMix();
+	virtual void UpdateLoopPosition( int nLoopPosition );
 
 private:
 	CAudioSource		&m_source;	// pointer to source
@@ -2320,7 +3385,7 @@ CWaveDataMemoryAsync::CWaveDataMemoryAsync( CAudioSource &source ) :
 //			copyBuf[AUDIOSOURCE_COPYBUF_SIZE] - 
 // Output : int
 //-----------------------------------------------------------------------------
-int CWaveDataMemoryAsync::ReadSourceData( void **pData, int sampleIndex, int sampleCount, char copyBuf[AUDIOSOURCE_COPYBUF_SIZE] )
+int CWaveDataMemoryAsync::ReadSourceData( void **pData, int64 sampleIndex, int sampleCount, char copyBuf[AUDIOSOURCE_COPYBUF_SIZE] )
 {
 	return m_source.GetOutputData( pData, sampleIndex, sampleCount, copyBuf );
 }
@@ -2334,8 +3399,15 @@ bool CWaveDataMemoryAsync::IsReadyToMix()
 	if ( !m_source.IsAsyncLoad() && !snd_async_fullyasync.GetBool() )
 	{
 		// Wait until we're pending at least
-		if ( m_source.GetCacheStatus() == CAudioSource::AUDIO_NOT_LOADED )
+		if ( m_source.GetCacheStatus() == CAudioSource::AUDIO_NOT_LOADED || m_source.GetCacheStatus() == CAudioSource::AUDIO_ERROR_LOADING )
 		{
+			// When laying off a movie, all sound access is forced to be synchronous to get better 
+			//  synchronization (avoids async loading random delay)
+			if ( g_pEngineToolInternal->IsRecordingMovie() )
+			{
+				return true;
+			}
+
 			return false;
 		}
 		return true;
@@ -2352,13 +3424,19 @@ bool CWaveDataMemoryAsync::IsReadyToMix()
 		m_source.CacheLoad();
 	}
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		// expected to be resident and valid, otherwise being called prior to load
 		Assert( 0 );
 	}
 
 	return false;
+}
+
+void CWaveDataMemoryAsync::UpdateLoopPosition( int nLoopPosition )
+{
+	// Should not be necessary in this implementation...
+	Assert( false );
 }
 
 //-----------------------------------------------------------------------------
@@ -2371,9 +3449,9 @@ bool CWaveDataMemoryAsync::IsReadyToMix()
 //			dataSize - 
 // Output : IWaveData
 //-----------------------------------------------------------------------------
-IWaveData *CreateWaveDataStream( CAudioSource &source, IWaveStreamSource *pStreamSource, const char *pFileName, int dataStart, int dataSize, CSfxTable *pSfx, int startOffset )
+IWaveData *CreateWaveDataStream( CAudioSource &source, IWaveStreamSource *pStreamSource, const char *pFileName, int dataStart, int dataSize, CSfxTable *pSfx, int startOffset, int skipInitialSamples, SoundError &soundError )
 {
-	CWaveDataStreamAsync *pStream = new CWaveDataStreamAsync( source, pStreamSource, pFileName, dataStart, dataSize, pSfx, startOffset );
+	CWaveDataStreamAsync *pStream = new CWaveDataStreamAsync( source, pStreamSource, pFileName, dataStart, dataSize, pSfx, startOffset, soundError );
 	if ( !pStream || !pStream->IsValid() )
 	{
 		delete pStream;

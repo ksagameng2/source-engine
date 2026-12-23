@@ -233,7 +233,7 @@ static bool DecompressBZipToDisk( const char *outFilename, const char *srcFilena
 	bool bMapFile = false;
 	char szOutFilenameBase[MAX_PATH];
 	Q_FileBase( outFilename, szOutFilenameBase, sizeof( szOutFilenameBase ) );
-	const char *pszMapName = cl.m_szLevelBaseName;
+	const char *pszMapName = GetBaseLocalClient().m_szLevelBaseName;
 	if ( pszMapName && pszMapName[0] )
 	{
 		bMapFile = ( Q_stricmp( szOutFilenameBase, pszMapName ) == 0 );
@@ -516,7 +516,7 @@ void CDownloadManager::SetupURLPath( RequestContext_t *pRequestContext, const ch
 //--------------------------------------------------------------------------------------------------------------
 void CDownloadManager::SetupServerURL( RequestContext_t *pRequestContext )
 {
-	Q_strncpy( pRequestContext->serverURL, cl.m_NetChannel->GetRemoteAddress().ToString(), BufferSize );
+	Q_strncpy( pRequestContext->serverURL, GetBaseLocalClient().m_NetChannel->GetRemoteAddress().ToString(), BufferSize );
 }
 //--------------------------------------------------------------------------------------------------------------
 bool CDownloadManager::HasMapBeenDownloadedFromServer( const char *serverMapName )
@@ -944,7 +944,7 @@ void CDownloadManager::StartNewDownload()
 
 		m_lastPercent = 0;
 		
-		m_activeRequest->nRequestID = cl.m_NetChannel->RequestFile( m_activeRequest->gamePath );
+		m_activeRequest->nRequestID = GetBaseLocalClient().m_NetChannel->RequestFile( m_activeRequest->gamePath );
 	}
 }
 
@@ -973,7 +973,7 @@ void CDownloadManager::UpdateProgressBar()
 	else
 	{
 		int received, total;
-		cl.m_NetChannel->GetStreamProgress( FLOW_INCOMING, &received, &total );
+		GetBaseLocalClient().m_NetChannel->GetStreamProgress( FLOW_INCOMING, &received, &total );
 		
 		progress = (float)(received)/(float)(total);
 	}
@@ -1041,7 +1041,7 @@ int CL_CanUseHTTPDownload(void)
 {
 	if ( sv_downloadurl.GetString()[0] )
 	{
-		const char *serverMapName = va( "%s:%s", sv_downloadurl.GetString(), cl.m_szLevelFileName );
+		const char *serverMapName = va( "%s:%s", sv_downloadurl.GetString(), GetBaseLocalClient().m_szLevelFileName );
 		return !s_DownloadManager.HasMapBeenDownloadedFromServer( serverMapName );
 	}
 	return 0;
@@ -1051,7 +1051,7 @@ int CL_CanUseHTTPDownload(void)
 
 void CL_MarkMapAsUsingHTTPDownload(void)
 {
-	const char *serverMapName = va( "%s:%s", sv_downloadurl.GetString(), cl.m_szLevelFileName );
+	const char *serverMapName = va( "%s:%s", sv_downloadurl.GetString(), GetBaseLocalClient().m_szLevelFileName );
 	s_DownloadManager.MarkMapAsDownloadedFromServer( serverMapName );
 }
 

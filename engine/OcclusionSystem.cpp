@@ -2462,7 +2462,7 @@ void COcclusionSystem::RecomputeOccluderEdgeList()
 		return;
 
 	// Tracker 17772:  If building cubemaps can end up calling into here w/o cl.pAreaBits setup yet, oh well.
-	if ( !cl.m_bAreaBitsValid && CommandLine()->FindParm( "-buildcubemaps" ) )
+	if ( !GetBaseLocalClient().m_bAreaBitsValid && CommandLine()->FindParm( "-buildcubemaps" ) )
 		return;
 	 
 	m_bEdgeListDirty = false;
@@ -2481,8 +2481,8 @@ void COcclusionSystem::RecomputeOccluderEdgeList()
 			continue;
 
 		// Skip the occluder if it's in a disconnected area
-		if ( cl.m_chAreaBits &&
-			(cl.m_chAreaBits[pOccluders[i].area >> 3] & (1 << ( pOccluders[i].area & 0x7 )) ) == 0 )
+		if ( GetBaseLocalClient().m_chAreaBits &&
+			(GetBaseLocalClient().m_chAreaBits[pOccluders[i].area >> 3] & (1 << ( pOccluders[i].area & 0x7 )) ) == 0 )
 			continue;
 
 		int nSurfID = pOccluders[i].firstpoly;

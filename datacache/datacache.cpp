@@ -125,6 +125,10 @@ void CDataCacheSection::SetOptions( unsigned options )
 	m_options = options;
 }
 
+unsigned int CDataCacheSection::GetOptions()
+{
+	return m_options;
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: Get the current state of the section
@@ -337,6 +341,42 @@ bool CDataCacheSection::IsPresent( DataCacheHandle_t handle )
 	return ( m_LRU.GetResource_NoLockNoLRUTouch( (memhandle_t)handle ) != NULL );
 }
 
+
+//-----------------------------------------------------------------------------
+// Purpose: Get without locking
+//-----------------------------------------------------------------------------
+void CDataCacheSection::GetAndLockMultiple( void **ppData, int nCount, DataCacheHandle_t *pHandles )
+{
+	VPROF( "CDataCacheSection::GetAndLockMultiple" );
+
+/*#if !defined( _CERT )
+	ForceFlushDebug( !g_iDontForceFlush );
+#endif*/
+
+	AUTO_LOCK( m_mutex );
+	for ( int i = 0; i < nCount; ++i )
+	{
+		if ( pHandles[i] == DC_INVALID_HANDLE )
+		{
+			ppData[i] = NULL;
+			continue;
+		}
+
+		int nLockCount;
+		DataCacheItem_t *pItem = m_LRU.LockResourceReturnCount( &nLockCount, (memhandle_t)pHandles[i] );
+		if ( !pItem )
+		{
+			ppData[i] = NULL;
+			continue;
+		}
+
+		if ( nLockCount == 1 )
+		{
+			NoteLock( pItem->size );
+		}
+		ppData[i] = const_cast<void *>( pItem->pItemData );
+	}
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: Lock an item in the cache, returns NULL if item is not in the cache.
@@ -1382,4 +1422,17 @@ bool CDataCache::SortMemhandlesBySizeLessFunc( const memhandle_t& lhs, const mem
 	return pItem1->size < pItem2->size;
 }
 
+int CDataCache::GetSectionCount( void )
+{
+	return m_Sections.Count();
+}
 
+const char *CDataCache::GetSectionName( int iIndex )
+{
+	if ( iIndex >= 0 && iIndex < m_Sections.Count() )
+	{
+		return m_Sections[iIndex]->GetName();
+	}
+
+	return "";
+}

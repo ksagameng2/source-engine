@@ -673,7 +673,7 @@ private:
 #ifdef DBGFLAG_STRINGS_STRIP
 #define InternalMsg( Channel, Severity, /* [Color], Message, */ ... ) do { if ( Severity == LS_ERROR && LoggingSystem_IsChannelEnabled( Channel, Severity ) ) LoggingSystem_Log( Channel, Severity, /* [Color], Message, */ ##__VA_ARGS__ ); } while( 0 )
 #else
-#define InternalMsg( Channel, Severity, /* [Color], Message, */ ... ) do { if ( LoggingSystem_IsChannelEnabled( Channel, Severity ) ) LoggingSystem_Log( Channel, Severity, /* [Color], Message, */ ##__VA_ARGS__ ); } while( 0 )
+#define InternalMsg( Channel, Severity, /* [Color], Message, */ ... )
 #endif
 
 //-----------------------------------------------------------------------------
@@ -705,7 +705,7 @@ private:
 	void Register_##Channel##_Tags() \
 	{
 
-#define ADD_LOGGING_CHANNEL_TAG( Tag ) LoggingSystem_AddTagToCurrentChannel( Tag )
+#define ADD_LOGGING_CHANNEL_TAG( Tag )
 
 #define END_DEFINE_LOGGING_CHANNEL() \
 	}

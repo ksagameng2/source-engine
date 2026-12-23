@@ -34,6 +34,7 @@ CMemoryStack g_HunkMemoryStack;
 CMemoryStack g_HunkOverflow;
 static bool g_bWarnedOverflow;
 #endif
+const int HUNK_COMMIT_FLOOR = ( IsGameConsole() ? 4/*18*/ : 40 )*(1024 * 1024);
 
 static int GetTargetCacheSize()
 {
@@ -124,6 +125,27 @@ void Hunk_Print()
 	Msg( "Total used memory:      %d\n", Hunk_Size() );
 	Msg( "Total committed memory: %d\n", Hunk_MallocSize() );
 #endif
+}
+
+void Hunk_OnMapStart( int nEstimatedBytes )
+{
+	int nToCommit = max( nEstimatedBytes, HUNK_COMMIT_FLOOR );
+
+#ifndef HUNK_USE_16MB_PAGE
+	CMemoryStack *pStack = &g_HunkMemoryStack;
+#else
+	CMemoryStack *pStack = &g_HunkOverflow;
+	nToCommit -= SIZE_PHYSICAL_HUNK;
+#endif
+
+	if ( developer.GetBool() )
+	{
+		DevMsg( "Hunk_OnMapStart: %d\n", nToCommit );
+	}
+	if ( nToCommit > 0 )
+	{
+		//pStack->CommitSize( nToCommit );
+	}
 }
 
 

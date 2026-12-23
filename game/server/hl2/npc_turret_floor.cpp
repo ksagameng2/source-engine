@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -9,24 +9,26 @@
 #include "npc_turret_floor.h"
 #include "ai_senses.h"
 #include "ai_memory.h"
-#include "engine/IEngineSound.h"
+#include "engine/ienginesound.h"
 #include "ammodef.h"
 #include "hl2/hl2_player.h"
 #include "soundenvelope.h"
 #include "physics_saverestore.h"
-#include "IEffects.h"
+#include "ieffects.h"
 #include "basehlcombatweapon_shared.h"
 #include "phys_controller.h"
 #include "ai_interactions.h"
-#include "Sprite.h"
+#include "sprite.h"
 #include "beam_shared.h"
 #include "props.h"
 #include "particle_parse.h"
 
 #ifdef PORTAL
-	#include "prop_portal_shared.h"
-	#include "portal_util_shared.h"
+	#include "portal_base2d_shared.h"
+	#include "portal/weapon_physcannon.h"
 #endif
+
+#include "CegClientWrapper.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -93,7 +95,6 @@ BEGIN_DATADESC( CNPC_FloorTurret )
 	DEFINE_FIELD( m_hLastNPCToKickMe, FIELD_EHANDLE ),
 	DEFINE_FIELD( m_flKnockOverFailedTime, FIELD_TIME ),
 	DEFINE_FIELD( m_flDestructStartTime, FIELD_TIME ),
-	DEFINE_FIELD( m_hFizzleEffect, FIELD_EHANDLE ),
 
 	DEFINE_FIELD( m_vecGoalAngles,FIELD_VECTOR ),
 	DEFINE_FIELD( m_iEyeAttachment,	FIELD_INTEGER ),
@@ -137,6 +138,7 @@ BEGIN_DATADESC( CNPC_FloorTurret )
 	DEFINE_OUTPUT( m_OnDeploy, "OnDeploy" ),
 	DEFINE_OUTPUT( m_OnRetire, "OnRetire" ),
 	DEFINE_OUTPUT( m_OnTipped, "OnTipped" ),
+	DEFINE_OUTPUT( m_OnExplode, "OnExplode" ),
 	DEFINE_OUTPUT( m_OnPhysGunPickup, "OnPhysGunPickup" ),
 	DEFINE_OUTPUT( m_OnPhysGunDrop, "OnPhysGunDrop" ),
 
@@ -245,8 +247,6 @@ void CNPC_FloorTurret::Precache( void )
 	
 	PrecacheScriptSound( "NPC_FloorTurret.Retire" );
 	PrecacheScriptSound( "NPC_FloorTurret.Deploy" );
-	PrecacheScriptSound( "NPC_FloorTurret.Move" );
-	PrecacheScriptSound( "NPC_Combine.WeaponBash" );
 	PrecacheScriptSound( "NPC_FloorTurret.Activate" );
 	PrecacheScriptSound( "NPC_FloorTurret.Alert" );
 	m_ShotSounds = PrecacheScriptSound( "NPC_FloorTurret.ShotSounds" );
@@ -259,6 +259,7 @@ void CNPC_FloorTurret::Precache( void )
 
 #ifdef HL2_EPISODIC
 	PrecacheParticleSystem( "explosion_turret_break" );
+	PrecacheScriptSound( "NPC_Combine.WeaponBash" );
 #endif // HL2_EPISODIC
 	
 	BaseClass::Precache();
@@ -460,6 +461,8 @@ void CNPC_FloorTurret::Deploy( void )
 	//Open if we're not already
 	if ( GetActivity() != ACT_FLOOR_TURRET_OPEN )
 	{
+		RANDOM_CEG_TEST_SECRET_PERIOD( 17, 47 );
+		
 		m_bActive = true;
 		SetActivity( (Activity) ACT_FLOOR_TURRET_OPEN );
 		EmitSound( "NPC_FloorTurret.Deploy" );
@@ -477,8 +480,6 @@ void CNPC_FloorTurret::Deploy( void )
 
 		m_flPlaybackRate = 0;
 		SetThink( &CNPC_FloorTurret::SearchThink );
-
-		EmitSound( "NPC_FloorTurret.Move" );
 	}
 
 	m_flLastSight = gpGlobals->curtime + FLOOR_TURRET_MAX_WAIT;	
@@ -487,7 +488,7 @@ void CNPC_FloorTurret::Deploy( void )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-void CNPC_FloorTurret::OnPhysGunPickup( CBasePlayer *pPhysGunUser, PhysGunPickup_t reason )
+CEG_NOINLINE void CNPC_FloorTurret::OnPhysGunPickup( CBasePlayer *pPhysGunUser, PhysGunPickup_t reason )
 {
 	m_hPhysicsAttacker = pPhysGunUser;
 	m_flLastPhysicsInfluenceTime = gpGlobals->curtime;
@@ -519,6 +520,7 @@ void CNPC_FloorTurret::OnPhysGunPickup( CBasePlayer *pPhysGunUser, PhysGunPickup
 		}
 		else
 		{
+			CEG_PROTECT_VIRTUAL_FUNCTION( CNPC_FloorTurret_OnPhysGunPickup );
 			m_bUseCarryAngles = ( bUpright == false );
 		}
 	}
@@ -592,6 +594,7 @@ bool CNPC_FloorTurret::OnAttemptPhysGunPickup( CBasePlayer *pPhysGunUser, PhysGu
 //-----------------------------------------------------------------------------
 bool CNPC_FloorTurret::HandleInteraction(int interactionType, void *data, CBaseCombatCharacter *sourceEnt)
 {
+#ifdef HL2_DLL
 	if ( interactionType == g_interactionCombineBash )
 	{
 		// We've been bashed by a combine soldier. Remember who it was, if we haven't got an active kicker
@@ -612,6 +615,7 @@ bool CNPC_FloorTurret::HandleInteraction(int interactionType, void *data, CBaseC
 		EmitSound( "NPC_Combine.WeaponBash" );
 		return true;
 	}
+#endif // HL2_DLL
 
 	return BaseClass::HandleInteraction( interactionType, data, sourceEnt );
 }
@@ -1179,7 +1183,7 @@ bool CNPC_FloorTurret::IsValidEnemy( CBaseEntity *pEnemy )
 		return false;
 
 	// If our eye is stuck in something, don't shoot
-	if ( UTIL_PointContents(EyePosition()) & MASK_SHOT )
+	if ( UTIL_PointContents(EyePosition(), MASK_SHOT) & MASK_SHOT )
 		return false;
 
 	// Turrets have limited vertical aim capability
@@ -1189,7 +1193,7 @@ bool CNPC_FloorTurret::IsValidEnemy( CBaseEntity *pEnemy )
 #ifdef PORTAL
 	if ( !FInViewCone( pEnemy ) || !FVisible( pEnemy ) )
 	{
-		CProp_Portal *pPortal = FInViewConeThroughPortal( pEnemy );
+		CPortal_Base2D *pPortal = FInViewConeThroughPortal( pEnemy );
 
 		if ( pPortal )
 		{
@@ -1204,10 +1208,18 @@ bool CNPC_FloorTurret::IsValidEnemy( CBaseEntity *pEnemy )
 	QAngle angleToTarget;
 	VectorAngles( los, angleToTarget );
 	float flZDiff = fabs( AngleNormalize( angleToTarget.x - GetAbsAngles().x) );
-	if ( flZDiff > 28.0f && los.LengthSqr() > 4096.0f )
+	float flZTolerance = GetFireConeZTolerance();
+	if ( flZDiff > flZTolerance && los.LengthSqr() > 4096.0f )
 		return false;
 
 	return BaseClass::IsValidEnemy( pEnemy );
+}
+
+
+// Allow decended classes to customize their virtical aim capabilities
+float CNPC_FloorTurret::GetFireConeZTolerance( void )
+{
+	return 28.0f;
 }
 
 //-----------------------------------------------------------------------------
@@ -1385,7 +1397,10 @@ void CNPC_FloorTurret::ReturnToLife( void )
 	m_flThrashTime = 0;
 
 	// Enable the tip controller
-	m_pMotionController->Enable( true );
+	if( m_pMotionController != NULL )
+	{
+		m_pMotionController->Enable( true );
+	}
 
 	// Return to life
 	SetState( NPC_STATE_IDLE );
@@ -1444,13 +1459,15 @@ inline bool CNPC_FloorTurret::OnSide( void )
 bool CNPC_FloorTurret::PreThink( turretState_e state )
 {
 	// Hack to disable turrets when ai is disabled
+#ifndef PORTAL2
 	if ( CAI_BaseNPC::m_nDebugBits & bits_debugDisableAI )
 	{
 		// Push our think out into the future
 		SetNextThink( gpGlobals->curtime + 0.1f );
 		return true;
 	}
- 
+#endif // !PORTAL2
+
 	CheckPVSCondition();
 
 	//Animate
@@ -1516,7 +1533,10 @@ bool CNPC_FloorTurret::PreThink( turretState_e state )
 			m_lifeState = LIFE_DEAD;
 
 			//Disable the tip controller
-			m_pMotionController->Enable( false );
+			if( m_pMotionController != NULL )
+			{
+				m_pMotionController->Enable( false );
+			}
 
 			//Debug visualization
 			if ( g_debug_turret.GetBool() )
@@ -1889,19 +1909,30 @@ QAngle CNPC_FloorTurret::PreferredCarryAngles( void )
 	// FIXME: Embed this into the class
 	static QAngle g_prefAngles;
 
-	Vector vecUserForward;
+#ifdef PORTAL
+	CBasePlayer *pPlayer = GetPlayerHoldingEntity( this ); //need a multiplayer-compatible algorithm for portal mp
+#else
 	CBasePlayer *pPlayer = AI_GetSinglePlayer();
-	pPlayer->EyeVectors( &vecUserForward );
+#endif
 
-	// If we're looking up, then face directly forward
-	if ( vecUserForward.z >= 0.0f )
+	if( pPlayer )
+	{
+		Vector vecUserForward;
+		pPlayer->EyeVectors( &vecUserForward );
+
+		// If we're looking up, then face directly forward
+		if ( vecUserForward.z >= 0.0f )
+			return vec3_angle;
+
+		// Otherwise, stay "upright"
+		g_prefAngles.Init();
+		g_prefAngles.x = -pPlayer->EyeAngles().x;
+		return g_prefAngles;
+	}
+	else
+	{
 		return vec3_angle;
-
-	// Otherwise, stay "upright"
-	g_prefAngles.Init();
-	g_prefAngles.x = -pPlayer->EyeAngles().x;
-	
-	return g_prefAngles;
+	}	
 }
 
 
@@ -2036,6 +2067,7 @@ void CNPC_FloorTurret::BreakThink( void )
 #endif // HL2_EPISODIC
 
 	// K-boom
+	m_takedamage = DAMAGE_NO;
 	RadiusDamage( CTakeDamageInfo( this, this, 15.0f, DMG_BLAST ), vecOrigin, (10*12), CLASS_NONE, this );
 
 	EmitSound( "NPC_FloorTurret.Destruct" );
@@ -2057,6 +2089,8 @@ void CNPC_FloorTurret::BreakThink( void )
 		te->BreakModel( filter, 0.0, vecOrigin, GetAbsAngles(), Vector(40,40,40), gibVelocity, iModelIndex, 150, 4, 2.5, BREAK_METAL );
 	}
 
+	m_OnExplode.FireOutput( NULL, this );
+
 	// We're done!
 	UTIL_Remove( this );
 }
@@ -2074,8 +2108,6 @@ void CNPC_FloorTurret::SelfDestructThink( void )
 	{
 		SetThink( &CNPC_FloorTurret::BreakThink );
 		SetNextThink( gpGlobals->curtime + 0.1f );
-		UTIL_Remove( m_hFizzleEffect );
-		m_hFizzleEffect = NULL;
 		return;
 	}
 
@@ -2089,30 +2121,27 @@ void CNPC_FloorTurret::SelfDestructThink( void )
 	if ( gpGlobals->curtime > ( m_flPingTime + flBeepTime ) )
 	{
 		// Figure out what our beep pitch will be
-		float flBeepPitch = SELF_DESTRUCT_BEEP_MIN_PITCH + ( ( SELF_DESTRUCT_BEEP_MAX_PITCH - SELF_DESTRUCT_BEEP_MIN_PITCH ) * flDestructPerc );
+		//float flBeepPitch = SELF_DESTRUCT_BEEP_MIN_PITCH + ( ( SELF_DESTRUCT_BEEP_MAX_PITCH - SELF_DESTRUCT_BEEP_MIN_PITCH ) * flDestructPerc );
 		
 		StopSound( "NPC_FloorTurret.AlarmPing" );
 
-		// Play the beep
-		CPASAttenuationFilter filter( this, "NPC_FloorTurret.AlarmPing" );
-		EmitSound_t params;
-		params.m_pSoundName = "NPC_FloorTurret.AlarmPing";
-		params.m_nPitch = floor( flBeepPitch );
-		params.m_nFlags = SND_CHANGE_PITCH;
-		EmitSound( filter, entindex(), params );
-		
+
 		// Flash our eye
 		SetEyeState( TURRET_EYE_ALARM );
 		
 		// Save this as the last time we pinged
 		m_flPingTime = gpGlobals->curtime;
 		
+#if !defined ( PORTAL2 )
 		// Randomly twitch
 		m_vecGoalAngles.x = GetAbsAngles().x + random->RandomFloat( -60*flDestructPerc, 60*flDestructPerc );
 		m_vecGoalAngles.y = GetAbsAngles().y + random->RandomFloat( -60*flDestructPerc, 60*flDestructPerc );
+#endif
 	}
 	
+#if !defined ( PORTAL2 )
 	UpdateFacing();
+#endif
 
 	// Think again!
 	SetNextThink( gpGlobals->curtime + 0.05f );
@@ -2130,22 +2159,6 @@ void CNPC_FloorTurret::InputSelfDestruct( inputdata_t &inputdata )
 
 	SetThink( &CNPC_FloorTurret::SelfDestructThink );
 	SetNextThink( gpGlobals->curtime + 0.1f );
-
-	// Create the dust effect in place
-	m_hFizzleEffect = (CParticleSystem *) CreateEntityByName( "info_particle_system" );
-	if ( m_hFizzleEffect != NULL )
-	{
-		Vector vecUp;
-		GetVectors( NULL, NULL, &vecUp );
-
-		// Setup our basic parameters
-		m_hFizzleEffect->KeyValue( "start_active", "1" );
-		m_hFizzleEffect->KeyValue( "effect_name", "explosion_turret_fizzle" );
-		m_hFizzleEffect->SetParent( this );
-		m_hFizzleEffect->SetAbsOrigin( WorldSpaceCenter() + ( vecUp * 12.0f ) );
-		DispatchSpawn( m_hFizzleEffect );
-		m_hFizzleEffect->Activate();
-	}
 }
 
 // 

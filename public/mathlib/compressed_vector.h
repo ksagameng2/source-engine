@@ -9,6 +9,7 @@
 #ifndef COMPRESSED_VECTOR_H
 #define COMPRESSED_VECTOR_H
 
+#include "mathlib/ssemath.h"
 #ifdef _WIN32
 #pragma once
 #endif
@@ -237,6 +238,61 @@ inline Quaternion48& Quaternion48::operator=(const Quaternion &vOther)
 }
 
 //=========================================================
+// 48 bit sorted Quaternion
+//=========================================================
+
+
+class Quaternion48S
+{
+public:
+	// Construction/destruction:
+	Quaternion48S(void); 
+	Quaternion48S(vec_t X, vec_t Y, vec_t Z);
+
+	// assignment
+	// Quaternion& operator=(const Quaternion48 &vOther);
+	Quaternion48S& operator=(const Quaternion &vOther);
+	operator Quaternion () const;
+	operator fltx4 () const RESTRICT ;
+//private:
+	// shift the quaternion so that the largest value is recreated by the sqrt()
+	// abcd maps modulo into quaternion xyzw starting at "offset"
+	// "offset" is split into two 1 bit fields so that the data packs into 6 bytes (3 shorts)
+	unsigned short a:15;		// first of the 3 consecutive smallest quaternion elements 
+	unsigned short offsetH:1;	// high bit of "offset"
+	unsigned short b:15;
+	unsigned short offsetL:1;	// low bit of "offset"
+	unsigned short c:15;
+	unsigned short dneg:1;		// sign of the largest quaternion element
+};
+
+#define SCALE48S 23168.0f		// needs to fit 2*sqrt(0.5) into 15 bits.
+#define SHIFT48S 16384			// half of 2^15 bits.
+
+inline Quaternion48S::operator Quaternion ()	const
+{
+	Quaternion tmp;
+
+	COMPILE_TIME_ASSERT( sizeof( Quaternion48S ) == 6 );
+
+	float *ptmp = &tmp.x;
+	int ia = offsetL + offsetH * 2;
+	int ib = ( ia + 1 ) % 4;
+	int ic = ( ia + 2 ) % 4;
+	int id = ( ia + 3 ) % 4;
+	ptmp[ia] = ( (int)a - SHIFT48S ) * ( 1.0f / SCALE48S );
+	ptmp[ib] = ( (int)b - SHIFT48S ) * ( 1.0f / SCALE48S );
+	ptmp[ic] = ( (int)c - SHIFT48S ) * ( 1.0f / SCALE48S );
+	ptmp[id] = sqrt( 1.0f - ptmp[ia] * ptmp[ia] - ptmp[ib] * ptmp[ib] - ptmp[ic] * ptmp[ic] );
+	if (dneg)
+		ptmp[id] = -ptmp[id];
+
+	return tmp; 
+}
+
+
+
+//=========================================================
 // 32 bit Quaternion
 //=========================================================
 
@@ -296,6 +352,15 @@ const float maxfloat16bits = 65504.0f;
 class float16
 {
 public:
+	inline static void ConvertFourFloatsTo16BitsAtOnce( float16 * RESTRICT pOut,
+		const float *a, const float *b, const float *c, const float *d )
+	{
+		pOut[0].SetFloat( *a );
+		pOut[1].SetFloat( *b );
+		pOut[2].SetFloat( *c );
+		pOut[3].SetFloat( *d );
+	}
+
 	//float16() {}
 	//float16( float f ) { m_storage.rawWord = ConvertFloatTo16bits(f); }
 
@@ -365,6 +430,8 @@ protected:
 	}
 
 	// 0x0001 - 0x03ff
+
+
 	static unsigned short ConvertFloatTo16bits( float input )
 	{
 		if ( input > maxfloat16bits )

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ====
 //
 // Client side antlion guard. Used to create dlight for the cave guard.
 //
@@ -40,7 +40,7 @@ private:
 #if HL2_EPISODIC
 	unsigned char m_iBleedingLevel; //< the version coming from the server
 	unsigned char m_iPerformingBleedingLevel; //< the version we're currently performing (for comparison to one above)
-	CNewParticleEffect *m_pBleedingFX;
+	CUtlReference<CNewParticleEffect> m_pBleedingFX;
 
 	/// update the hemorrhage particle effect
 	virtual void UpdateBleedingPerformance( void );

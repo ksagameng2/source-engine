@@ -25,6 +25,7 @@ ILauncherMgr *g_pLauncherMgr = NULL;
 #include <vgui/VGUI.h>
 #include <Color.h>
 #include "utlbuffer.h"
+#include "valvefont.h"
 #include "utlvector.h"
 #include "Clip2D.h"
 #include <vgui_controls/Panel.h>
@@ -39,6 +40,7 @@ ILauncherMgr *g_pLauncherMgr = NULL;
 #include "vgui_surfacelib/FontManager.h"
 #include "FontTextureCache.h"
 #include "MatSystemSurface.h"
+#include "shaderapi/ishaderapi.h"
 #include "inputsystem/iinputsystem.h"
 #include <vgui_controls/Controls.h>
 #include <vgui/ISystem.h>
@@ -185,7 +187,7 @@ VPANEL CMatEmbeddedPanel::IsWithinTraverse(int x, int y, bool traversePopups)
 //-----------------------------------------------------------------------------
 // Constructor, destructor
 //-----------------------------------------------------------------------------
-CMatSystemSurface::CMatSystemSurface() : m_pEmbeddedPanel(NULL), m_pWhite(NULL)
+CMatSystemSurface::CMatSystemSurface() : m_pEmbeddedPanel(NULL), m_pWhite(NULL), m_ContextAbsPos( 0, 0, ContextAbsPos_t::Less )
 {
 	m_iBoundTexture = -1; 
 	m_HWnd = NULL; 
@@ -1954,6 +1956,7 @@ void *CMatSystemSurface::FontDataHelper( const char *pchFontName, int &size, con
 			return NULL;
 		}
 
+		const bool bValveFont = ValveFont::DecodeFont( buf );
 		FT_Face face;
 		const FT_Error error = FT_New_Memory_Face( FontManager().GetFontLibraryHandle(), (FT_Byte *)buf.Base(), buf.TellPut(), 0, &face );
 
@@ -1967,10 +1970,11 @@ void *CMatSystemSurface::FontDataHelper( const char *pchFontName, int &size, con
 		if( !pchFontName )
 		{
 			// If we weren't passed a font name for this thing, then use the one from the face.
-			pchFontName = face->family_name;
+			// Portal 2 schemes identify each weight by its PostScript name.
+			pchFontName = bValveFont ? FT_Get_Postscript_Name( face ) : face->family_name;
 			if ( !pchFontName || !pchFontName[ 0 ] )
 			{
-				pchFontName = FT_Get_Postscript_Name( face );
+				pchFontName = bValveFont ? face->family_name : FT_Get_Postscript_Name( face );
 			}
 		}
 
@@ -3197,14 +3201,16 @@ void CMatSystemSurface::PaintTraverseEx(VPANEL panel, bool paintPopups /*= false
 		// clear z + stencil buffer
 		// NOTE: Stencil is used to get 3D painting in vgui panels working correctly 
 		pRenderContext->ClearBuffers( false, true, true );
-		pRenderContext->SetStencilEnable( true );
-		pRenderContext->SetStencilFailOperation( STENCILOPERATION_KEEP );
-		pRenderContext->SetStencilZFailOperation( STENCILOPERATION_KEEP );
-		pRenderContext->SetStencilPassOperation( STENCILOPERATION_REPLACE );
-		pRenderContext->SetStencilCompareFunction( STENCILCOMPARISONFUNCTION_GREATEREQUAL );
-		pRenderContext->SetStencilReferenceValue( 0 );
-		pRenderContext->SetStencilTestMask( 0xFFFFFFFF );
-		pRenderContext->SetStencilWriteMask( 0xFFFFFFFF );
+		ShaderStencilState_t state;
+		state.m_bEnable = true;
+		state.m_FailOp = SHADER_STENCILOP_KEEP;
+		state.m_ZFailOp = SHADER_STENCILOP_KEEP;
+		state.m_PassOp = SHADER_STENCILOP_SET_TO_REFERENCE;
+		state.m_CompareFunc = SHADER_STENCILFUNC_GEQUAL;
+		state.m_nReferenceValue = 0;
+		state.m_nTestMask = 0xFFFFFFFF;
+		state.m_nWriteMask = 0xFFFFFFFF;
+		pRenderContext->SetStencilState( state );
 	}
 
 	float flOldZPos = m_flZPos;
@@ -3271,7 +3277,16 @@ void CMatSystemSurface::PaintTraverseEx(VPANEL panel, bool paintPopups /*= false
 				bool bIsTopmostPopup = ( (VPanel *)popupPanel )->IsTopmostPopup();
 
 				// set our z position
-				pRenderContext->SetStencilReferenceValue( bIsTopmostPopup ? 255 : nStencilRef );
+				ShaderStencilState_t popupState;
+				popupState.m_bEnable = true;
+				popupState.m_FailOp = SHADER_STENCILOP_KEEP;
+				popupState.m_ZFailOp = SHADER_STENCILOP_KEEP;
+				popupState.m_PassOp = SHADER_STENCILOP_SET_TO_REFERENCE;
+				popupState.m_CompareFunc = SHADER_STENCILFUNC_GEQUAL;
+				popupState.m_nReferenceValue = bIsTopmostPopup ? 255 : nStencilRef;
+				popupState.m_nTestMask = 0xFFFFFFFF;
+				popupState.m_nWriteMask = 0xFFFFFFFF;
+				pRenderContext->SetStencilState( popupState );
 				--nStencilRef;
 
 				m_flZPos = ((float)(i) / (float)popups);
@@ -3289,7 +3304,9 @@ void CMatSystemSurface::PaintTraverseEx(VPANEL panel, bool paintPopups /*= false
 		VPROF( "FinishDrawing" );
 
 		// Reset stencil to normal state
-		pRenderContext->SetStencilEnable( false );
+		ShaderStencilState_t offState;
+		offState.m_bEnable = false;
+		pRenderContext->SetStencilState( offState );
 
 		FinishDrawing();
 	}
@@ -3366,13 +3383,13 @@ void CMatSystemSurface::Begin3DPaint( int iLeft, int iTop, int iRight, int iBott
 			0, 0, iRight - iLeft, iBottom - iTop );
 
 		// NOTE: Stencil is used to get 3D painting in vgui panels working correctly 
-		pRenderContext->SetStencilFailOperation( STENCILOPERATION_KEEP );
-		pRenderContext->SetStencilZFailOperation( STENCILOPERATION_KEEP );
-		pRenderContext->SetStencilPassOperation( STENCILOPERATION_REPLACE );
-		pRenderContext->SetStencilCompareFunction( STENCILCOMPARISONFUNCTION_EQUAL );
-
-		// Don't draw the 3D scene w/ stencil
-		pRenderContext->SetStencilEnable( false );
+		ShaderStencilState_t state3D;
+		state3D.m_bEnable = false;
+		state3D.m_FailOp = SHADER_STENCILOP_KEEP;
+		state3D.m_ZFailOp = SHADER_STENCILOP_KEEP;
+		state3D.m_PassOp = SHADER_STENCILOP_SET_TO_REFERENCE;
+		state3D.m_CompareFunc = SHADER_STENCILFUNC_EQUAL;
+		pRenderContext->SetStencilState( state3D );
 	}
 	else
 	{
@@ -3406,11 +3423,13 @@ void CMatSystemSurface::End3DPaint()
 	// Reset stencil to set stencil everywhere we draw 
 	CMatRenderContextPtr pRenderContext( g_pMaterialSystem );
 
-	pRenderContext->SetStencilEnable( true );
-	pRenderContext->SetStencilFailOperation( STENCILOPERATION_KEEP );
-	pRenderContext->SetStencilZFailOperation( STENCILOPERATION_KEEP );
-	pRenderContext->SetStencilPassOperation( STENCILOPERATION_REPLACE );
-	pRenderContext->SetStencilCompareFunction( STENCILCOMPARISONFUNCTION_GREATEREQUAL );
+	ShaderStencilState_t stateEnd;
+	stateEnd.m_bEnable = true;
+	stateEnd.m_FailOp = SHADER_STENCILOP_KEEP;
+	stateEnd.m_ZFailOp = SHADER_STENCILOP_KEEP;
+	stateEnd.m_PassOp = SHADER_STENCILOP_SET_TO_REFERENCE;
+	stateEnd.m_CompareFunc = SHADER_STENCILFUNC_GEQUAL;
+	pRenderContext->SetStencilState( stateEnd );
 
 	// Restore the matrices
 	pRenderContext->MatrixMode( MATERIAL_MODEL );
@@ -4421,6 +4440,38 @@ void CMatSystemSurface::Reset3DPaintTempRenderTarget( void )
 	m_bUsingTempFullScreenBufferMaterial = false;
 
 	InitFullScreenBuffer( "_rt_FullScreen" );
+}
+
+void CMatSystemSurface::SetAbsPosForContext( int id, int x, int y )
+{
+	ContextAbsPos_t search;
+	search.id = id;
+
+	int idx = m_ContextAbsPos.Find( search );
+	if ( idx == m_ContextAbsPos.InvalidIndex() )
+	{
+		idx = m_ContextAbsPos.Insert( search );
+	}
+
+	ContextAbsPos_t &entry = m_ContextAbsPos[ idx ];
+	entry.m_nPos[ 0 ] = x;
+	entry.m_nPos[ 1 ] = y;
+}
+
+void CMatSystemSurface::GetAbsPosForContext( int id, int &x, int& y )
+{
+	ContextAbsPos_t search;
+	search.id = id;
+
+	int idx = m_ContextAbsPos.Find( search );
+	if ( idx == m_ContextAbsPos.InvalidIndex() )
+	{
+		x = y = 0;
+		return;
+	}
+	const ContextAbsPos_t &entry = m_ContextAbsPos[ idx ];
+	x = entry.m_nPos[ 0 ];
+	y = entry.m_nPos[ 1 ];
 }
 
 

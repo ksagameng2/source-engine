@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose:
 //
@@ -41,7 +41,7 @@ class CThirdPersonManager
 {
 public:
 
-	CThirdPersonManager() = default;
+	CThirdPersonManager();
 	void	SetCameraOffsetAngles( Vector vecOffset ) { m_vecCameraOffset = vecOffset; }
 	Vector	GetCameraOffsetAngles( void ) { return m_vecCameraOffset; }
 	
@@ -71,9 +71,6 @@ public:
 
 	void	Init( void );
 
-	void	SetForcedThirdPerson( bool bForced ) { m_bForced = bForced; }
-	bool	GetForcedThirdPerson() const { return m_bForced; }
-
 private:
 
 	// What is the current camera offset from the view origin?
@@ -94,8 +91,6 @@ private:
 	float	m_flTargetUpFraction;
 
 	bool	m_bOverrideThirdPerson;
-
-	bool	m_bForced;
 
 	float	m_flUpOffset;
 

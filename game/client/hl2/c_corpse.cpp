@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Implements C_Corpse
 //
@@ -23,7 +23,7 @@ C_Corpse::C_Corpse()
 }
 
 
-int C_Corpse::DrawModel( int flags )
+int C_Corpse::DrawModel( int flags, const RenderableInstance_t &instance )
 {
 	int drawn = 0;
 	if ( m_nReferencePlayer <= 0 || 

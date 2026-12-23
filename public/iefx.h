@@ -58,6 +58,10 @@ public:
 
 	// Given an elight key, find it. Does not search ordinary dlights. May return NULL.
 	virtual dlight_t   *GetElightByKey( int key ) = 0;
+public:
+	virtual void DecalShoot( int textureIndex, int entity, const model_t *model,
+		const Vector &origin, const QAngle &angles, const Vector &position,
+		const Vector *saxis, int flags, const Vector *normal );
 };
 
 #define VENGINE_EFFECTS_INTERFACE_VERSION "VEngineEffects001"

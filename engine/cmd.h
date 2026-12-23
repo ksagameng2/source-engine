@@ -16,6 +16,7 @@
 #ifndef CMD_H
 #define CMD_H
 
+#include "basetypes.h"
 #ifdef _WIN32
 #pragma once
 #endif
@@ -45,11 +46,19 @@ typedef enum
 void Cbuf_Init (void);
 void Cbuf_Shutdown( void );
 
+typedef enum 
+{
+	CBUF_FIRST_PLAYER = 0,
+	CBUF_LAST_PLAYER = MAX_SPLITSCREEN_CLIENTS - 1,
+	CBUF_SERVER = CBUF_LAST_PLAYER + 1,
+
+	CBUF_COUNT,
+} ECommandTarget_t;
 
 //-----------------------------------------------------------------------------
 // Clears the command buffer
 //-----------------------------------------------------------------------------
-void Cbuf_Clear(void);
+void Cbuf_Clear( ECommandTarget_t eTarget );
 
 //-----------------------------------------------------------------------------
 // Escape an argument for a command. This *can* fail as many characters cannot
@@ -61,7 +70,7 @@ bool Cbuf_EscapeCommandArg( const char *pText, char *pOut, unsigned int nOut );
 // as new commands are generated from the console or keybindings,
 // the text is added to the end of the command buffer.
 //-----------------------------------------------------------------------------
-void Cbuf_AddText (const char *text);
+void Cbuf_AddText ( ECommandTarget_t eTarget, const char *text, int nTickDelay = 0 );
 
 
 //-----------------------------------------------------------------------------
@@ -69,12 +78,9 @@ void Cbuf_AddText (const char *text);
 // inserted at the beginning of the buffer, before any remaining unexecuted
 // commands.
 //-----------------------------------------------------------------------------
-void Cbuf_InsertText( const char *text );
+void Cbuf_InsertText( ECommandTarget_t eTarget, const char *text, int nTickDelay = 0 );
 
 
-//-----------------------------------------------------------------------------
-// Surround a command with two execution markers. The operation is performed atomically.
-//
 // These allow you to create blocks in the command stream where certain rules apply.
 // ONLY use Cbuf_AddText in between execution markers. If you use Cbuf_InsertText,
 // it will put that stuff before the execution marker and the execution marker won't apply.
@@ -83,12 +89,7 @@ void Cbuf_InsertText( const char *text );
 // anything unless it's marked with FCVAR_SERVER_CAN_EXECUTE", then inserts some commands,
 // then removes the execution marker. That way, ANYTIME Cbuf_Execute() is called, 
 // it will apply the cl_restrict_server_commands rules correctly.
-//-----------------------------------------------------------------------------
-bool Cbuf_AddTextWithMarkers( ECmdExecutionMarker markerLeft, const char *text, ECmdExecutionMarker markerRight );
-
-
-// Returns whether or not the execution marker stack has room for N more.
-bool Cbuf_HasRoomForExecutionMarkers( int cExecutionMarkers );
+void Cbuf_AddExecutionMarker( ECommandTarget_t eTarget, ECmdExecutionMarker marker );
 
 
 // Pulls off \n terminated lines of text from the command buffer and sends
@@ -98,6 +99,7 @@ bool Cbuf_HasRoomForExecutionMarkers( int cExecutionMarkers );
 //-----------------------------------------------------------------------------
 void Cbuf_Execute();
 
+ECommandTarget_t Cbuf_GetCurrentPlayer();
 
 //===========================================================================
 
@@ -135,7 +137,7 @@ void Cmd_Shutdown( void );
 //-----------------------------------------------------------------------------
 // Executes a command given a CCommand argument structure
 //-----------------------------------------------------------------------------
-const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t src, int nClientSlot = -1 );
+const ConCommandBase *Cmd_ExecuteCommand( ECommandTarget_t eTarget, const CCommand &command, cmd_source_t src, int nClientSlot = -1 );
 
 
 //-----------------------------------------------------------------------------

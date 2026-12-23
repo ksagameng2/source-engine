@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -7,9 +7,9 @@
 //=============================================================================//
 #include "cbase.h"
 #include "c_vguiscreen.h"
-#include "vgui_controls/Label.h"
+#include "vgui_controls/label.h"
 #include "vgui_bitmappanel.h"
-#include <vgui/IVGui.h>
+#include <vgui/ivgui.h>
 #include "c_prop_portal_stats_display.h"
 #include "ienginevgui.h"
 #include "fmtstr.h"
@@ -212,6 +212,9 @@ void CPortalStatsDisplayScreen::UpdateTextFields( C_PropPortalStatsDisplay *pPro
 		int iHours = iMinutes / 60;
 		iMinutes %= 60;
 		int iSeconds = static_cast<int>( fNumPlayer ) % 60;
+
+		RANDOM_CEG_TEST_SECRET();
+
 		MakeTimeString( str, iHours, iMinutes, iSeconds );
 		m_pNumPlayerLabel->SetText( str );
 

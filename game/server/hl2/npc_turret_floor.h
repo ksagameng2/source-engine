@@ -1,4 +1,3 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
 #ifndef NPC_TURRET_FLOOR_H
 #define NPC_TURRET_FLOOR_H
 #ifdef _WIN32
@@ -199,6 +198,8 @@ protected:
 	void	DryFire( void );
 	void	UpdateMuzzleMatrix();
 
+	virtual float	GetFireConeZTolerance();
+
 protected:
 	matrix3x4_t m_muzzleToWorld;
 	int		m_muzzleToWorldTick;
@@ -234,7 +235,6 @@ protected:
 	CHandle<CBeam>			m_hLaser;
 	CHandle<CTurretTipController>	m_pMotionController;
 
-	CHandle<CParticleSystem>	m_hFizzleEffect;
 	Vector	m_vecEnemyLKP;
 
 	// physics influence
@@ -246,11 +246,12 @@ protected:
 	COutputEvent m_OnDeploy;
 	COutputEvent m_OnRetire;
 	COutputEvent m_OnTipped;
+	COutputEvent m_OnExplode;
 	COutputEvent m_OnPhysGunPickup;
 	COutputEvent m_OnPhysGunDrop;
 
 	bool	m_bHackedByAlyx;
-	HSOUNDSCRIPTHANDLE			m_ShotSounds;
+	HSOUNDSCRIPTHASH			m_ShotSounds;
 
 	DECLARE_DATADESC();
 	DEFINE_CUSTOM_AI;

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -87,6 +87,7 @@ CVertexBufferBase::~CVertexBufferBase()
 void CVertexBufferBase::PrintVertexFormat( VertexFormat_t vertexFormat )
 {
 	VertexCompressionType_t compression = CompressionType( vertexFormat );
+	char pBuf[256];
 	if( vertexFormat & VERTEX_POSITION )
 	{
 		Msg( "VERTEX_POSITION|" );
@@ -95,9 +96,9 @@ void CVertexBufferBase::PrintVertexFormat( VertexFormat_t vertexFormat )
 	{
 		// FIXME: genericise this stuff using VertexElement_t data tables (so funcs like 'just work' if we make compression changes)
 		if ( compression == VERTEX_COMPRESSION_ON )
-			Msg( "VERTEX_NORMAL|" );
-		else
 			Msg( "VERTEX_NORMAL[COMPRESSED]|" );
+		else
+			Msg( "VERTEX_NORMAL|" );
 	}
 	if( vertexFormat & VERTEX_COLOR )
 	{
@@ -119,18 +120,16 @@ void CVertexBufferBase::PrintVertexFormat( VertexFormat_t vertexFormat )
 	{
 		Msg( "VERTEX_BONE_INDEX|" );
 	}
-	if( vertexFormat & VERTEX_FORMAT_VERTEX_SHADER )
-	{
-		Msg( "VERTEX_FORMAT_VERTEX_SHADER|" );
-	}
 	if( NumBoneWeights( vertexFormat ) > 0 )
 	{
-		Msg( "VERTEX_BONEWEIGHT(%d)%s|",
+		Q_snprintf( pBuf, sizeof(pBuf), "VERTEX_BONEWEIGHT(%d)%s|",
 			NumBoneWeights( vertexFormat ), ( compression ? "[COMPRESSED]" : "" ) );
+		Msg( pBuf );
 	}
 	if( UserDataSize( vertexFormat ) > 0 )
 	{
-		Msg( "VERTEX_USERDATA_SIZE(%d)|", UserDataSize( vertexFormat ) );
+		Q_snprintf( pBuf, sizeof(pBuf), "VERTEX_USERDATA_SIZE(%d)|", UserDataSize( vertexFormat ) );
+		Msg( pBuf );
 	}
 	int i;
 	for( i = 0; i < VERTEX_MAX_TEXTURE_COORDINATES; i++ )
@@ -139,7 +138,8 @@ void CVertexBufferBase::PrintVertexFormat( VertexFormat_t vertexFormat )
 		if ( nDim == 0 )
 			continue;
 
-		Msg( "VERTEX_TEXCOORD_SIZE(%d,%d)", i, nDim );
+		Q_snprintf( pBuf, sizeof(pBuf), "VERTEX_TEXCOORD_SIZE(%d,%d)", i, nDim );
+		Msg( pBuf );
 	}
 	Msg( "\n" );
 }
@@ -151,7 +151,7 @@ void CVertexBufferBase::PrintVertexFormat( VertexFormat_t vertexFormat )
 void CVertexBufferBase::ComputeVertexDescription( unsigned char *pBuffer, 
 	VertexFormat_t vertexFormat, VertexDesc_t &desc )
 {
-	ComputeVertexDesc( pBuffer, vertexFormat, desc );
+	ComputeVertexDesc< false >( pBuffer, vertexFormat, desc );
 }
 
 
@@ -160,10 +160,8 @@ void CVertexBufferBase::ComputeVertexDescription( unsigned char *pBuffer,
 //-----------------------------------------------------------------------------
 int CVertexBufferBase::VertexFormatSize( VertexFormat_t vertexFormat )
 {
-	// FIXME: We could make this much faster
-	MeshDesc_t temp;
-	ComputeVertexDescription( 0, vertexFormat, temp );
-	return temp.m_ActualVertexSize;
+	VertexDesc_t desc;
+	return ComputeVertexDesc< true >( NULL, vertexFormat, desc );
 }
 
 
@@ -176,7 +174,7 @@ void CVertexBufferBase::Spew( int nVertexCount, const VertexDesc_t &desc )
 
 	char pTempBuf[1024];
 	Q_snprintf( pTempBuf, sizeof(pTempBuf), "\nVerts %d (First %d, Offset %d) :\n", nVertexCount, desc.m_nFirstVertex, desc.m_nOffset );
-	Warning( "%s", pTempBuf );
+	Warning( pTempBuf );
 
 	Assert( ( desc.m_NumBoneWeights == 2 ) || ( desc.m_NumBoneWeights == 0 ) );
 
@@ -255,7 +253,7 @@ void CVertexBufferBase::Spew( int nVertexCount, const VertexDesc_t &desc )
 		}
 
 		Q_snprintf( &pTempBuf[nLen], sizeof(pTempBuf) - nLen, "\n" );
-		Warning( "%s", pTempBuf );
+		Warning( pTempBuf );
 		nLen = 0;
 	}
 }
@@ -370,7 +368,7 @@ void CIndexBufferBase::Spew( int nIndexCount, const IndexDesc_t &indexDesc )
 	pTempBuf[0] = '\0';
 	char *pTemp = pTempBuf;
 	Q_snprintf( pTempBuf, sizeof(pTempBuf), "\nIndices: %d (First %d, Offset %d)\n", nIndexCount, indexDesc.m_nFirstIndex, indexDesc.m_nOffset );
-	Warning( "%s", pTempBuf );
+	Warning( pTempBuf );
 	for ( int i = 0; i < nIndexCount; ++i )
 	{
 		nLen += Q_snprintf( pTemp, sizeof(pTempBuf) - nLen - 1, "%d ", ( int )indexDesc.m_pIndices[i] );
@@ -378,14 +376,14 @@ void CIndexBufferBase::Spew( int nIndexCount, const IndexDesc_t &indexDesc )
 		if ( (i & 0x0F) == 0x0F )
 		{
 			Q_snprintf( pTemp, sizeof(pTempBuf) - nLen - 1, "\n" );
-			Warning( "%s", pTempBuf );
+			Warning( pTempBuf );
 			pTempBuf[0] = '\0';
 			nLen = 0;
 			pTemp = pTempBuf;
 		}
 	}
 	Q_snprintf( pTemp, sizeof(pTempBuf) - nLen - 1, "\n" );
-	Warning( "%s", pTempBuf ); 
+	Warning( pTempBuf ); 
 }
 
 

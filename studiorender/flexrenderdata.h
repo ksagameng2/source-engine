@@ -27,16 +27,16 @@ struct mstudiomesh_t;
 
 struct CachedPosNormTan_t
 {
-	Vector		m_Position;
-	Vector		m_Normal;
+	Vector4D	m_Position;
+	Vector4D	m_Normal;
 	Vector4D	m_TangentS;
 
 	CachedPosNormTan_t() = default;
 
 	CachedPosNormTan_t( CachedPosNormTan_t const& src )
 	{
-		VectorCopy( src.m_Position, m_Position );
-		VectorCopy( src.m_Normal, m_Normal );
+		Vector4DCopy( src.m_Position, m_Position );
+		Vector4DCopy( src.m_Normal, m_Normal );
 		Vector4DCopy( src.m_TangentS, m_TangentS );
 		Assert( m_TangentS.w == 1.0f || m_TangentS.w == -1.0f );
 	}
@@ -109,7 +109,7 @@ public:
 	CachedPosNorm_t* CreateThinFlexVertex( int vertex );
 
 	// Renormalizes the normals and tangents of the flex verts
-	void RenormalizeFlexVertices( bool bHasTangentData );
+	void RenormalizeFlexVertices( bool bHasTangentData, bool bQuadList );
 
 	// Gets a decal vertex
 	CachedPosNorm_t* GetWorldVertex( int vertex );

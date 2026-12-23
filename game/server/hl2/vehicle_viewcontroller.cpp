@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: This is a bastardization of the vehicle code for the choreography
 //			group who want to have smooth view lerping code out of a keyframed
@@ -104,6 +104,7 @@ void CPropVehicleViewController::EnterVehicle( CBasePlayer *pPlayer )
 
 	m_VehiclePhysics.GetVehicle()->OnVehicleEnter();
 
+#ifdef HL2_DLL
 	// Stop the player sprint and flashlight.
 	CHL2_Player *pHL2Player = dynamic_cast<CHL2_Player*>( pPlayer );
 	if ( pHL2Player )
@@ -118,6 +119,7 @@ void CPropVehicleViewController::EnterVehicle( CBasePlayer *pPlayer )
 			pHL2Player->FlashlightTurnOff();
 		}
 	}
+#endif // HL2_DLL
 }
 
 //-----------------------------------------------------------------------------

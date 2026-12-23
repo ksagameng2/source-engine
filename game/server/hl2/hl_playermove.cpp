@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -136,7 +136,9 @@ void CHLPlayerMove::FinishMove( CBasePlayer *player, CUserCmd *ucmd, CMoveData *
 				{
 					if ( bFlipped )
 					{
+						#if !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
 						gamestats->Event_FlippedVehicle( player, driveable );
+						#endif
 					}
 					m_bVehicleFlipped = bFlipped;
 				}
@@ -153,7 +155,9 @@ void CHLPlayerMove::FinishMove( CBasePlayer *player, CUserCmd *ucmd, CMoveData *
 		}
 		if ( distance > 0 )
 		{
+			#if !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
 			gamestats->Event_PlayerTraveled( player, distance, pVehicle ? true : false, !pVehicle && static_cast< CHL2_Player * >( player )->IsSprinting() );
+			#endif
 		}
 	}
 
@@ -163,7 +167,9 @@ void CHLPlayerMove::FinishMove( CBasePlayer *player, CUserCmd *ucmd, CMoveData *
 		m_bInGodMode = bGodMode;
 		if ( bGodMode )
 		{
+			#if !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
 			gamestats->Event_PlayerEnteredGodMode( player );
+			#endif
 		}
 	}
 	bool bNoClip = ( player->GetMoveType() == MOVETYPE_NOCLIP );
@@ -172,7 +178,9 @@ void CHLPlayerMove::FinishMove( CBasePlayer *player, CUserCmd *ucmd, CMoveData *
 		m_bInNoClip = bNoClip;
 		if ( bNoClip )
 		{
+			#if !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
 			gamestats->Event_PlayerEnteredNoClip( player );
+			#endif
 		}
 	}
 }

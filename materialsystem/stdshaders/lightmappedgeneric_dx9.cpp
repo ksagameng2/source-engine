@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Lightmap only shader
 //
@@ -6,9 +6,14 @@
 // $NoKeywords: $
 //=============================================================================//
 
-#include "BaseVSShader.h"
+#include "basevsshader.h"
 #include "convar.h"
 #include "lightmappedgeneric_dx9_helper.h"
+#include "lightmappedpaint_dx9_helper.h"
+
+// NOTE: This has to be the last file included!
+#include "tier0/memdbgon.h"
+
 
 static LightmappedGeneric_DX9_Vars_t s_info;
 
@@ -17,13 +22,10 @@ BEGIN_VS_SHADER( LightmappedGeneric,
 				 "Help for LightmappedGeneric" )
 
 	BEGIN_SHADER_PARAMS
-		SHADER_PARAM( ALBEDO, SHADER_PARAM_TYPE_TEXTURE, "shadertest/BaseTexture", "albedo (Base texture with no baked lighting)" )
 		SHADER_PARAM( SELFILLUMTINT, SHADER_PARAM_TYPE_COLOR, "[1 1 1]", "Self-illumination tint" )
 		SHADER_PARAM( DETAIL, SHADER_PARAM_TYPE_TEXTURE, "shadertest/detail", "detail texture" )
 		SHADER_PARAM( DETAILFRAME, SHADER_PARAM_TYPE_INTEGER, "0", "frame number for $detail" )
 		SHADER_PARAM( DETAILSCALE, SHADER_PARAM_TYPE_FLOAT, "4", "scale of the detail texture" )
-
-		SHADER_PARAM( ALPHA2, SHADER_PARAM_TYPE_FLOAT, "1", "" )
 
 		// detail (multi-) texturing
 		SHADER_PARAM( DETAILBLENDMODE, SHADER_PARAM_TYPE_INTEGER, "0", "mode for combining detail texture with base. 0=normal, 1= additive, 2=alpha blend detail over base, 3=crossfade" )
@@ -49,30 +51,21 @@ BEGIN_VS_SHADER( LightmappedGeneric,
 		SHADER_PARAM( BUMPMASK, SHADER_PARAM_TYPE_TEXTURE, "models/shadertest/shader3_normal", "bump map" )
 		SHADER_PARAM( BASETEXTURE2, SHADER_PARAM_TYPE_TEXTURE, "shadertest/lightmappedtexture", "Blended texture" )
 		SHADER_PARAM( FRAME2, SHADER_PARAM_TYPE_INTEGER, "0", "frame number for $basetexture2" )
-		SHADER_PARAM( BASETEXTURENOENVMAP, SHADER_PARAM_TYPE_BOOL, "0", "" )
-		SHADER_PARAM( BASETEXTURE2NOENVMAP, SHADER_PARAM_TYPE_BOOL, "0", "" )
-		SHADER_PARAM( DETAIL_ALPHA_MASK_BASE_TEXTURE, SHADER_PARAM_TYPE_BOOL, "0", 
-			"If this is 1, then when detail alpha=0, no base texture is blended and when "
-			"detail alpha=1, you get detail*base*lightmap" )
-		SHADER_PARAM( LIGHTWARPTEXTURE, SHADER_PARAM_TYPE_TEXTURE, "", "light munging lookup texture" )
 		SHADER_PARAM( BLENDMODULATETEXTURE, SHADER_PARAM_TYPE_TEXTURE, "", "texture to use r/g channels for blend range for" )
-		SHADER_PARAM( MASKEDBLENDING, SHADER_PARAM_TYPE_INTEGER, "0", "blend using texture with no vertex alpha. For using texture blending on non-displacements" )
-		SHADER_PARAM( BLENDMASKTRANSFORM, SHADER_PARAM_TYPE_MATRIX, "center .5 .5 scale 1 1 rotate 0 translate 0 0", "$blendmodulatetexture texcoord transform" )
 		SHADER_PARAM( SSBUMP, SHADER_PARAM_TYPE_INTEGER, "0", "whether or not to use alternate bumpmap format with height" )
+		SHADER_PARAM( BUMP_FORCE_ON, SHADER_PARAM_TYPE_BOOL, "0", "force bump-mapping on, even for low-end machines" )
 		SHADER_PARAM( SEAMLESS_SCALE, SHADER_PARAM_TYPE_FLOAT, "0", "Scale factor for 'seamless' texture mapping. 0 means to use ordinary mapping" )
 		SHADER_PARAM( ALPHATESTREFERENCE, SHADER_PARAM_TYPE_FLOAT, "0.0", "" )	
 
-		SHADER_PARAM( SOFTEDGES, SHADER_PARAM_TYPE_BOOL, "0", "Enable soft edges to distance coded textures.")
-	    SHADER_PARAM( EDGESOFTNESSSTART, SHADER_PARAM_TYPE_FLOAT, "0.6", "Start value for soft edges for distancealpha.");
-		SHADER_PARAM( EDGESOFTNESSEND, SHADER_PARAM_TYPE_FLOAT, "0.5", "End value for soft edges for distancealpha.");
+		SHADER_PARAM( SHADERSRGBREAD360, SHADER_PARAM_TYPE_BOOL, "0", "Simulate srgb read in shader code")
 
-		SHADER_PARAM( OUTLINE, SHADER_PARAM_TYPE_BOOL, "0", "Enable outline for distance coded textures.")
-		SHADER_PARAM( OUTLINECOLOR, SHADER_PARAM_TYPE_COLOR, "[1 1 1]", "color of outline for distance coded images." )
-		SHADER_PARAM( OUTLINEALPHA, SHADER_PARAM_TYPE_FLOAT, "0.0", "alpha value for outline")
-		SHADER_PARAM( OUTLINESTART0, SHADER_PARAM_TYPE_FLOAT, "0.0", "outer start value for outline")
-		SHADER_PARAM( OUTLINESTART1, SHADER_PARAM_TYPE_FLOAT, "0.0", "inner start value for outline")
-		SHADER_PARAM( OUTLINEEND0, SHADER_PARAM_TYPE_FLOAT, "0.0", "inner end value for outline")
-		SHADER_PARAM( OUTLINEEND1, SHADER_PARAM_TYPE_FLOAT, "0.0", "outer end value for outline")
+		SHADER_PARAM( ENVMAPLIGHTSCALE, SHADER_PARAM_TYPE_FLOAT, "0.0", "How much the lightmap effects environment map reflection, 0.0 is off, 1.0 will allow complete blackness of the environment map if the lightmap is black" )
+
+		SHADER_PARAM( PAINTSPLATNORMALMAP, SHADER_PARAM_TYPE_TEXTURE, "paint/splatnormal_default", "The paint splat normal map to use when paint is enabled on the surface" )
+		SHADER_PARAM( PAINTSPLATBUBBLELAYOUT, SHADER_PARAM_TYPE_TEXTURE, "paint/bubblelayout", "The layout texture which defines the distribution of bubbles in the paint" )
+		SHADER_PARAM( PAINTSPLATBUBBLE, SHADER_PARAM_TYPE_TEXTURE, "paint/bubble", "The normal mapped texture of a single bubble" )
+		SHADER_PARAM( PAINTENVMAP, SHADER_PARAM_TYPE_TEXTURE, "paint/paint_envmap_hdr", "Envmap that is consistent across all surfaces" )
+
 END_SHADER_PARAMS
 
 	void SetupVars( LightmappedGeneric_DX9_Vars_t& info )
@@ -80,10 +73,7 @@ END_SHADER_PARAMS
 		info.m_nBaseTexture = BASETEXTURE;
 		info.m_nBaseTextureFrame = FRAME;
 		info.m_nBaseTextureTransform = BASETEXTURETRANSFORM;
-		info.m_nAlbedo = ALBEDO;
 		info.m_nSelfIllumTint = SELFILLUMTINT;
-
-		info.m_nAlpha2 = ALPHA2;
 
 		info.m_nDetail = DETAIL;
 		info.m_nDetailFrame = DETAILFRAME;
@@ -111,36 +101,26 @@ END_SHADER_PARAMS
 		info.m_nBumpMask = BUMPMASK;
 		info.m_nBaseTexture2 = BASETEXTURE2;
 		info.m_nBaseTexture2Frame = FRAME2;
-		info.m_nBaseTextureNoEnvmap = BASETEXTURENOENVMAP;
-		info.m_nBaseTexture2NoEnvmap = BASETEXTURE2NOENVMAP;
-		info.m_nDetailAlphaMaskBaseTexture = DETAIL_ALPHA_MASK_BASE_TEXTURE;
 		info.m_nFlashlightTexture = FLASHLIGHTTEXTURE;
 		info.m_nFlashlightTextureFrame = FLASHLIGHTTEXTUREFRAME;
-		info.m_nLightWarpTexture = LIGHTWARPTEXTURE;
 		info.m_nBlendModulateTexture = BLENDMODULATETEXTURE;
-		info.m_nMaskedBlending = MASKEDBLENDING;
-		info.m_nBlendMaskTransform = BLENDMASKTRANSFORM;
 		info.m_nSelfShadowedBumpFlag = SSBUMP;
+		info.m_nForceBumpEnable = BUMP_FORCE_ON;
 		info.m_nSeamlessMappingScale = SEAMLESS_SCALE;
 		info.m_nAlphaTestReference = ALPHATESTREFERENCE;
 
-		info.m_nSoftEdges = SOFTEDGES;
-		info.m_nEdgeSoftnessStart = EDGESOFTNESSSTART;
-		info.m_nEdgeSoftnessEnd = EDGESOFTNESSEND;
-		info.m_nOutline = OUTLINE;
-		info.m_nOutlineColor = OUTLINECOLOR;
-		info.m_nOutlineAlpha = OUTLINEALPHA;
-		info.m_nOutlineStart0 = OUTLINESTART0;
-		info.m_nOutlineStart1 = OUTLINESTART1;
-		info.m_nOutlineEnd0 = OUTLINEEND0;
-		info.m_nOutlineEnd1 = OUTLINEEND1;
+		info.m_nShaderSrgbRead360 = SHADERSRGBREAD360;
+
+		info.m_nEnvMapLightScale = ENVMAPLIGHTSCALE;
+
+		info.m_nPaintSplatNormal = PAINTSPLATNORMALMAP;
+		info.m_nPaintSplatBubbleLayout = PAINTSPLATBUBBLELAYOUT;
+		info.m_nPaintSplatBubble = PAINTSPLATBUBBLE;
+		info.m_nPaintEnvmap = PAINTENVMAP;
 	}
 
 	SHADER_FALLBACK
 	{
-		if( g_pHardwareConfig->GetDXSupportLevel() < 90 )
-			return "LightmappedGeneric_DX8";
-
 		return 0;
 	}
 
@@ -159,6 +139,25 @@ END_SHADER_PARAMS
 
 	SHADER_DRAW
 	{
-		DrawLightmappedGeneric_DX9( this, params, pShaderAPI, pShaderShadow, s_info, pContextDataPtr );
+		bool bIsRenderingPaint = IsRenderingPaint( params );
+		if ( !bIsRenderingPaint )
+		{
+			DrawLightmappedGeneric_DX9( this, params, pShaderAPI, pShaderShadow, s_info, pContextDataPtr );
+		}
+		else
+		{
+#if defined( _GAMECONSOLE )
+			// Do not render paint during the auto Z pass on Consoles
+			if ( pShaderAPI )
+				pShaderAPI->EnablePredication( false, true );
+#endif // _GAMECONSOLE 
+
+			DrawLightmappedPaint_DX9( this, params, pShaderAPI, pShaderShadow, s_info, pContextDataPtr );
+
+#ifdef _GAMECONSOLE 
+			if ( pShaderAPI )
+				pShaderAPI->DisablePredication();
+#endif // _GAMECONSOLE 
+		}
 	}
 END_SHADER

@@ -1,0 +1,41 @@
+
+//-----------------------------------------------------------------------------
+//	gcschema_dota.vpc
+//
+//	Project Script
+//-----------------------------------------------------------------------------
+
+$macro SRCDIR		"..\.."
+$Macro OUTLIBDIR	"$SRCDIR\lib\game\dota"
+$macro $_STATICLIB_EXT	".lib"
+
+$include "$SRCDIR\vpc_scripts\source_lib_win32_base.vpc"	[$WIN32||$LINUX]
+$include "$SRCDIR\vpc_scripts\source_lib_x360_base.vpc"		[$X360]
+
+$Configuration
+{
+	$PreBuildEvent
+	{
+		$CommandLine		"call $SRCDIR\vpc_scripts\valve_p4_edit.cmd $SRCDIR\game\shared\dota\dota_gcschema.h $SRCDIR" "\n" \ 
+							"call $SRCDIR\vpc_scripts\valve_p4_edit.cmd $SRCDIR\game\shared\dota\dota_gcschema.cpp $SRCDIR" "\n" \
+							"$BASE" 
+	}
+}
+
+$Project "gcschema (DotA)"
+{
+	$File "dota\dota_gcschema.sch"
+	{
+		$Configuration
+		{
+			$CustomBuildStep
+			{
+				$Description	"Running gcschemaCompiler..."
+				$CommandLine	"$SRCDIR\gcsdk\bin\schemacompiler.exe dota\dota_gcschema.sch dota\dota_gcschema.cpp dota\dota_gcschema.h"
+				$Outputs		"dota\dota_gcschema.h;dota\dota_gcschema.cpp"
+				$AdditionalDependencies	"..\..\bin\schemacompiler.exe"
+			}
+		}
+	}
+}
+

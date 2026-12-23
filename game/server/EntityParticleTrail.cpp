@@ -1,11 +1,11 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Drops particles where the entity was.
 //
 //=============================================================================//
 
 #include "cbase.h"
-#include "EntityParticleTrail.h"
+#include "entityparticletrail.h"
 #include "networkstringtable_gamedll.h"
 
 // memdbgon must be the last include file in a .cpp file!!!

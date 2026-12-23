@@ -99,14 +99,16 @@ public:
 	void SetCenterWrap( bool bWrap );
 	void RecalculateCenterWrapIndents();
 
+	void SetNoShortcutSyntax( bool bNoShortcutSyntax );
+
 	const wchar_t *GetUText( void ) { return _utext; }
 
 	void AddColorChange( Color col, int iTextStreamIndex );
 	void SetColorChangeStream( CUtlSortVector<label_colorchange_t,CColorChangeListLess> *pUtlVecStream );
 	void ClearColorChangeStream( void ) { m_ColorChangeStream.Purge(); }
 
-	const wchar_t *GetEllipsesPosition( void ) const { return m_pwszEllipsesPosition; }
-	bool IsWrapping() const { return m_LineBreaks.Count() != 0; }
+
+	void SetBounds( int x, int y, int w, int h );
 
 protected:
 	// truncate the _text string to fit into the draw width
@@ -116,6 +118,7 @@ protected:
 
 private:
 	void RecalculateEllipsesPosition();
+	void SetUseAsianWordWrapping();
 
 	wchar_t *_utext;	// unicode version of the text
 	short _textBufferLen;	// size of the text buffer
@@ -133,6 +136,9 @@ private:
 	bool m_bUseFallbackFont : 1;
 	bool m_bRenderUsingFallbackFont : 1;
 	bool m_bAllCaps : 1;
+	bool m_bNoShortcutSyntax : 1;
+	bool m_bUseAsianWordWrapping : 1;
+
 	CUtlVector<wchar_t *>		m_LineBreaks;		// an array that holds the index in the buffer to wrap lines at
 
 	bool m_bWrapCenter;								// Separate from m_bWrap to ensure it doesn't break legacy code.

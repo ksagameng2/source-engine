@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -19,8 +19,6 @@
 #include "materialsystem/imaterialvar.h"
 #include "IEffects.h"
 #include "hudelement.h"
-#include "clienteffectprecachesystem.h"
-#include "sourcevr/isourcevirtualreality.h"
 
 using namespace vgui;
 
@@ -122,7 +120,7 @@ static DamageAnimation_t g_DamageAnimations[] =
 //-----------------------------------------------------------------------------
 CHudDamageIndicator::CHudDamageIndicator( const char *pElementName ) : CHudElement( pElementName ), BaseClass(NULL, "HudDamageIndicator")
 {
-	vgui::Panel *pParent = g_pClientMode->GetViewport();
+	vgui::Panel *pParent = GetClientMode()->GetViewport();
 	SetParent( pParent );
 
 	m_WhiteAdditiveMaterial.Init( "vgui/white_additive", TEXTURE_GROUP_VGUI ); 
@@ -199,6 +197,8 @@ void CHudDamageIndicator::DrawDamageIndicator(int side)
 		bHighDamage = true;
 	}
 
+	float zpos = surface()->GetZPos();
+
 	int r, g, b, a;
 	if (side == 1)
 	{
@@ -217,22 +217,22 @@ void CHudDamageIndicator::DrawDamageIndicator(int side)
 
 		meshBuilder.Color4ub( r, g, b, a * alpha[0]);
 		meshBuilder.TexCoord2f( 0,0,0 );
-		meshBuilder.Position3f( x1, y[0], 0 );
+		meshBuilder.Position3f( x1, y[0], zpos );
 		meshBuilder.AdvanceVertex();
 
 		meshBuilder.Color4ub( r, g, b, a * alpha[3] );
 		meshBuilder.TexCoord2f( 0,0,1 );
-		meshBuilder.Position3f( x1, y[3], 0 );
+		meshBuilder.Position3f( x1, y[3], zpos );
 		meshBuilder.AdvanceVertex();
 
 		meshBuilder.Color4ub( r, g, b, a * alpha[2] );
 		meshBuilder.TexCoord2f( 0,1,1 );
-		meshBuilder.Position3f( x2, y[2], 0 );
+		meshBuilder.Position3f( x2, y[2], zpos );
 		meshBuilder.AdvanceVertex();
 
 		meshBuilder.Color4ub( r, g, b, a * alpha[1] );
 		meshBuilder.TexCoord2f( 0,1,0 );
-		meshBuilder.Position3f( x2, y[1], 0 );
+		meshBuilder.Position3f( x2, y[1], zpos );
 		meshBuilder.AdvanceVertex();
 	}
 	else
@@ -248,22 +248,22 @@ void CHudDamageIndicator::DrawDamageIndicator(int side)
 
 		meshBuilder.Color4ub( r, g, b, a * alpha[0] );
 		meshBuilder.TexCoord2f( 0,0,0 );
-		meshBuilder.Position3f( x1, y[0], 0 );
+		meshBuilder.Position3f( x1, y[0], zpos );
 		meshBuilder.AdvanceVertex();
 
 		meshBuilder.Color4ub( r, g, b, a * alpha[1] );
 		meshBuilder.TexCoord2f( 0,1,0 );
-		meshBuilder.Position3f( x2, y[1], 0 );
+		meshBuilder.Position3f( x2, y[1], zpos );
 		meshBuilder.AdvanceVertex();
 
 		meshBuilder.Color4ub( r, g, b, a * alpha[2] );
 		meshBuilder.TexCoord2f( 0,1,1 );
-		meshBuilder.Position3f( x2, y[2], 0 );
+		meshBuilder.Position3f( x2, y[2], zpos );
 		meshBuilder.AdvanceVertex();
 
 		meshBuilder.Color4ub( r, g, b, a * alpha[3] );
 		meshBuilder.TexCoord2f( 0,0,1 );
-		meshBuilder.Position3f( x1, y[3], 0 );
+		meshBuilder.Position3f( x1, y[3], zpos );
 		meshBuilder.AdvanceVertex();
 	}
 
@@ -283,26 +283,28 @@ void CHudDamageIndicator::DrawFullscreenDamageIndicator()
 	meshBuilder.Begin( pMesh, MATERIAL_QUADS, 1 );
 	int r = m_DmgFullscreenColor[0], g = m_DmgFullscreenColor[1], b = m_DmgFullscreenColor[2], a = m_DmgFullscreenColor[3];
 
+	float zpos = surface()->GetZPos();
+
 	float wide = GetWide(), tall = GetTall();
 
 	meshBuilder.Color4ub( r, g, b, a );
 	meshBuilder.TexCoord2f( 0,0,0 );
-	meshBuilder.Position3f( 0.0f, 0.0f, 0 );
+	meshBuilder.Position3f( 0.0f, 0.0f, zpos );
 	meshBuilder.AdvanceVertex();
 
 	meshBuilder.Color4ub( r, g, b, a );
 	meshBuilder.TexCoord2f( 0,1,0 );
-	meshBuilder.Position3f( wide, 0.0f, 0 );
+	meshBuilder.Position3f( wide, 0.0f, zpos );
 	meshBuilder.AdvanceVertex();
 
 	meshBuilder.Color4ub( r, g, b, a );
 	meshBuilder.TexCoord2f( 0,1,1 );
-	meshBuilder.Position3f( wide, tall, 0 );
+	meshBuilder.Position3f( wide, tall, zpos );
 	meshBuilder.AdvanceVertex();
 
 	meshBuilder.Color4ub( r, g, b, a );
 	meshBuilder.TexCoord2f( 0,0,1 );
-	meshBuilder.Position3f( 0.0f, tall, 0 );
+	meshBuilder.Position3f( 0.0f, tall, zpos );
 	meshBuilder.AdvanceVertex();
 
 	meshBuilder.End();
@@ -327,6 +329,9 @@ void CHudDamageIndicator::Paint()
 //-----------------------------------------------------------------------------
 void CHudDamageIndicator::MsgFunc_Damage( bf_read &msg )
 {
+	ASSERT_LOCAL_PLAYER_RESOLVABLE();
+	int nSlot = GET_ACTIVE_SPLITSCREEN_SLOT();
+
 	int armor = msg.ReadByte();	// armor
 	int damageTaken = msg.ReadByte();	// health
 	long bitsDamage = msg.ReadLong(); // damage bits
@@ -337,14 +342,14 @@ void CHudDamageIndicator::MsgFunc_Damage( bf_read &msg )
 	vecFrom.y = msg.ReadFloat();
 	vecFrom.z = msg.ReadFloat();
 
-	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
+	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer( nSlot );
 	if ( !pPlayer )
 		return;
 
 	// player has just died, just run the dead damage animation
 	if ( pPlayer->GetHealth() <= 0 )
 	{
-		g_pClientMode->GetViewportAnimationController()->StartAnimationSequence( "HudPlayerDeath" );
+		GetClientMode()->GetViewportAnimationController()->StartAnimationSequence( "HudPlayerDeath" );
 		return;
 	}
 
@@ -354,7 +359,7 @@ void CHudDamageIndicator::MsgFunc_Damage( bf_read &msg )
 	if ( vecFrom == vec3_origin && !(bitsDamage & DMG_DROWN))
 		return;
 
-	Vector vecDelta = (vecFrom - MainViewOrigin());
+	Vector vecDelta = (vecFrom - MainViewOrigin( nSlot ));
 	VectorNormalize( vecDelta );
 
 	int highDamage = DAMAGE_LOW;
@@ -397,7 +402,7 @@ void CHudDamageIndicator::MsgFunc_Damage( bf_read &msg )
 
 		if ( dmgAnim->name )
 		{
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence( dmgAnim->name );
+			GetClientMode()->GetViewportAnimationController()->StartAnimationSequence( dmgAnim->name );
 		}
 	}
 }
@@ -407,11 +412,14 @@ void CHudDamageIndicator::MsgFunc_Damage( bf_read &msg )
 //-----------------------------------------------------------------------------
 void CHudDamageIndicator::GetDamagePosition( const Vector &vecDelta, float *flRotation )
 {
+	ASSERT_LOCAL_PLAYER_RESOLVABLE();
+	int nSlot = GET_ACTIVE_SPLITSCREEN_SLOT();
+
 	float flRadius = 360.0f;
 
 	// Player Data
-	Vector playerPosition = MainViewOrigin();
-	QAngle playerAngles = MainViewAngles();
+	Vector playerPosition = MainViewOrigin(nSlot);
+	QAngle playerAngles = MainViewAngles(nSlot);
 
 	Vector forward, right, up(0,0,1);
 	AngleVectors (playerAngles, &forward, NULL, NULL );
@@ -432,8 +440,8 @@ void CHudDamageIndicator::GetDamagePosition( const Vector &vecDelta, float *flRo
 	float sa = sin( yawRadians );
 				 
 	// Rotate it around the circle
-	xpos = (int)((GetWide() / 2) + (flRadius * sa));
-	ypos = (int)((GetTall() / 2) - (flRadius * ca));
+	xpos = (int)((ScreenWidth() / 2) + (flRadius * sa));
+	ypos = (int)((ScreenHeight() / 2) - (flRadius * ca));
 }
 
 //-----------------------------------------------------------------------------
@@ -444,18 +452,7 @@ void CHudDamageIndicator::ApplySchemeSettings(vgui::IScheme *pScheme)
 	BaseClass::ApplySchemeSettings(pScheme);
 	SetPaintBackgroundEnabled(false);
 
-	int vx, vy, vw, vh;
-	vgui::surface()->GetFullscreenViewport( vx, vy, vw, vh );
-
-	SetForceStereoRenderToFrameBuffer( true );
-
-	if( UseVR() )
-	{
-		m_flDmgY = 0.125f * (float)vh;
-		m_flDmgTall1 = 0.625f * (float)vh;
-		m_flDmgTall2 = 0.4f * (float)vh;
-		m_flDmgWide = 0.1f * (float)vw;
-	}
-
-	SetSize(vw, vh);
+	int wide, tall;
+	GetHudSize(wide, tall);
+	SetSize(wide, tall);
 }

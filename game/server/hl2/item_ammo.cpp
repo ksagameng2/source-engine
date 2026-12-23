@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: The various ammo types for HL2	
 //
@@ -239,6 +239,41 @@ public:
 };
 LINK_ENTITY_TO_CLASS(item_large_box_lrounds, CItem_LargeBoxLRounds);
 LINK_ENTITY_TO_CLASS(item_ammo_ar2_large, CItem_LargeBoxLRounds);
+
+
+// ========================================================================
+//	>> CItem_BoxFlechetteRounds
+// ========================================================================
+class CItem_BoxFlechetteRounds : public CItem
+{
+public:
+	DECLARE_CLASS( CItem_BoxFlechetteRounds, CItem );
+
+	void Precache( void )
+	{
+		PrecacheModel ("models/items/flechette_ammo.mdl");
+	}
+	void Spawn( void )
+	{ 
+		Precache( );
+		SetModel( "models/items/flechette_ammo.mdl");
+		BaseClass::Spawn( );
+	}
+
+	bool MyTouch( CBasePlayer *pPlayer )
+	{
+		if (ITEM_GiveAmmo( pPlayer, SIZE_AMMO_FLECHETTE, "FlechetteProjectile" ))
+		{
+			if ( g_pGameRules->ItemShouldRespawn( this ) == GR_ITEM_RESPAWN_NO )
+			{
+				UTIL_Remove(this);	
+			}	
+			return true;
+		}
+		return false;
+	}
+};
+LINK_ENTITY_TO_CLASS(item_ammo_flechette, CItem_BoxFlechetteRounds);
 
 
 // ========================================================================
@@ -589,6 +624,39 @@ public:
 
 LINK_ENTITY_TO_CLASS( item_ammo_ar2_altfire, CItem_AR2AltFireRound );
 
+// ========================================================================
+// Uranium Ammo
+// ========================================================================
+class CItem_Uranium_Ammo : public CItem
+{
+public:
+	DECLARE_CLASS( CItem_Uranium_Ammo, CItem );
+
+	void Spawn( void )
+	{ 
+		Precache( );
+		SetModel( "models/items/battery.mdl");
+		BaseClass::Spawn( );
+	}
+	void Precache( void )
+	{
+		PrecacheModel ("models/items/battery.mdl");
+	}
+	bool MyTouch( CBasePlayer *pPlayer )
+	{
+		if (ITEM_GiveAmmo( pPlayer, SIZE_AMMO_URANIUM, "Uranium"))
+		{
+			if ( g_pGameRules->ItemShouldRespawn( this ) == GR_ITEM_RESPAWN_NO )
+			{
+				UTIL_Remove(this);	
+			}	
+			return true;
+		}
+		return false;
+	}
+};
+LINK_ENTITY_TO_CLASS( item_ammo_uranium, CItem_Uranium_Ammo );
+
 // ==================================================================
 // Ammo crate which will supply infinite ammo of the specified type
 // ==================================================================
@@ -895,7 +963,9 @@ int CItem_AmmoCrate::OnTakeDamage( const CTakeDamageInfo &info )
 //-----------------------------------------------------------------------------
 void CItem_AmmoCrate::HandleAnimEvent( animevent_t *pEvent )
 {
-	if ( pEvent->event == AE_AMMOCRATE_PICKUP_AMMO )
+	int nEvent = pEvent->Event();
+
+	if ( nEvent == AE_AMMOCRATE_PICKUP_AMMO )
 	{
 		if ( m_hActivator )
 		{

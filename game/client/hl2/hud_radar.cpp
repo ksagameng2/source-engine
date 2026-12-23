@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -57,7 +57,7 @@ CHudRadar::~CHudRadar()
 {
 	s_Radar = NULL;
 
-#if defined(_X360)
+#if defined(_GAMECONSOLE)
 	if( m_iImageID != -1 )
 	{
 		vgui::surface()->DestroyTextureID( m_iImageID );
@@ -93,7 +93,7 @@ CHudRadar::~CHudRadar()
 		vgui::surface()->DestroyTextureID( m_textureID_IconBase );
 		m_textureID_IconBase  = -1;
 	}
-#endif//_X360
+#endif//_GAMECONSOLE
 }
 
 //---------------------------------------------------------
@@ -194,10 +194,10 @@ void CHudRadar::SetVisible(bool state)
 {
 	BaseClass::SetVisible(state);
 
-	if( g_pMapOverview  &&  g_pMapOverview->GetMode() == CMapOverview::MAP_MODE_RADAR )
+	if( GetMapOverView()  &&  GetMapOverView()->GetMode() == CMapOverview::MAP_MODE_RADAR )
 	{
 		// We are the hud element still, but he is in charge of the new style now.
-		g_pMapOverview->SetVisible( state );		
+		GetMapOverView()->SetVisible( state );		
 	}
 }
 

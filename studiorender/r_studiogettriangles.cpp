@@ -27,15 +27,7 @@ void CStudioRenderContext::GetTriangles( const DrawModelInfo_t& info, matrix3x4_
 
 	int lod = info.m_Lod;
 	int lastlod = info.m_pHardwareData->m_NumLODs - 1;
-
-	if ( lod == USESHADOWLOD )
-	{
-		lod = lastlod;
-	} 
-	else
-	{
-		lod = clamp( lod, 0, lastlod );
-	}
+	lod = lod == USESHADOWLOD ? lastlod : clamp( lod, 0, lastlod );
 
 	// clamp to root lod
 	if ( lod < info.m_pHardwareData->m_RootLOD)
@@ -137,27 +129,15 @@ void CStudioRenderContext::GetTriangles( const DrawModelInfo_t& info, matrix3x4_
 //						OptimizedModel::BoneStateChangeHeader_t *pBoneStateChange = pStripData->pBoneStateChange( boneID );
 //						hardwareBoneToGlobalBone[pBoneStateChange->hardwareID] = pBoneStateChange->newBoneID;
 //					}
-					if ( pStripData->flags & OptimizedModel::STRIP_IS_TRILIST )
+
+					// JasonM TODO: check for case where pStripData->flags & OptimizedModel::STRIP_IS_QUADLIST
+
+					for ( int i = 0; i < pStripData->numIndices; i += 3 )
 					{
-						for ( int i = 0; i < pStripData->numIndices; i += 3 )
-						{
-							int idx = pStripData->indexOffset + i;
-							materialBatch.m_TriListIndices.AddToTail( pMeshGroup->MeshIndex( idx ) );
-							materialBatch.m_TriListIndices.AddToTail( pMeshGroup->MeshIndex( idx + 1 ) );
-							materialBatch.m_TriListIndices.AddToTail( pMeshGroup->MeshIndex( idx + 2 ) );
-						}
-					}
-					else
-					{
-						Assert( pStripData->flags & OptimizedModel::STRIP_IS_TRISTRIP );
-						for (int i = 0; i < pStripData->numIndices - 2; ++i)
-						{
-							int idx = pStripData->indexOffset + i;
-							bool ccw = (i & 0x1) == 0;
-							materialBatch.m_TriListIndices.AddToTail( pMeshGroup->MeshIndex( idx ) );
-							materialBatch.m_TriListIndices.AddToTail( pMeshGroup->MeshIndex( idx + 1 + ccw ) );
-							materialBatch.m_TriListIndices.AddToTail( pMeshGroup->MeshIndex( idx + 2 - ccw ) );
-						}
+						int idx = pStripData->indexOffset + i;
+						materialBatch.m_TriListIndices.AddToTail( pMeshGroup->MeshIndex( idx ) );
+						materialBatch.m_TriListIndices.AddToTail( pMeshGroup->MeshIndex( idx + 1 ) );
+						materialBatch.m_TriListIndices.AddToTail( pMeshGroup->MeshIndex( idx + 2 ) );
 					}
 				}
 			}

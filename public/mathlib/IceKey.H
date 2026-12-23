@@ -59,4 +59,7 @@ class IceKey {
 	IceSubkey	*_keysched;
 };
 
+
+void DecodeICE( unsigned char *pBuffer, int nSize, const unsigned char *pKey );
+
 #endif

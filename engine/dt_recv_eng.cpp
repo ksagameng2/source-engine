@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -17,6 +17,7 @@
 #include "tier1/strtools.h"
 #include "tier0/icommandline.h"
 #include "dt_common_eng.h"
+#include "common.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -240,6 +241,58 @@ static bool MatchRecvPropsToSendProps_R( CUtlRBTree< MatchingProp_t, unsigned sh
 }
 
 
+extern bool s_debug_info_shown;
+extern int  s_debug_bits_start;
+
+static inline void ShowDecodeDeltaWatchInfo( 
+	char *what,
+	RecvTable *pTable,
+	const SendProp *pProp, 
+	bf_read &buffer,
+	const int objectID,
+	const int index )
+{
+	if ( !ShouldWatchThisProp( pTable, objectID, pProp->GetName()) )
+		return;
+
+	extern int host_framecount;
+
+	static int lastframe = -1;
+	if ( host_framecount != lastframe )
+	{
+		lastframe = host_framecount;
+		ConDMsg( "D: delta entity: %i %s\n", objectID, pTable->GetName() );
+	}
+
+	// work on copy of bitbuffer
+	bf_read copy = buffer;
+
+	s_debug_info_shown = true;
+
+	DecodeInfo info;
+	info.m_pStruct = NULL;
+	info.m_pData = NULL;
+	info.m_pRecvProp = NULL;
+	info.m_pProp = pProp;
+	info.m_pIn = &copy;
+	info.m_ObjectID = objectID;
+	info.m_Value.m_Type = (SendPropType)pProp->m_Type;
+	
+	int startBit = copy.GetNumBitsRead();
+
+	g_PropTypeFns[pProp->m_Type].Decode( &info );
+
+	int bits = copy.GetNumBitsRead() - startBit;
+
+	const char *type = g_PropTypeFns[pProp->m_Type].GetTypeNameString();
+	const char *value = info.m_Value.ToString();
+
+	ConDMsg( "D[%s]:%s %s, %s, index %i, offset %i, bits %i, value %s\n", what, pTable->GetName(), pProp->GetName(), type, index, startBit, bits, value );
+}
+
+
+
+
 // ------------------------------------------------------------------------------------ //
 // Interface functions.
 // ------------------------------------------------------------------------------------ //
@@ -426,6 +479,8 @@ bool RecvTable_CreateDecoders( const CStandardSendProxies *pSendProxies, bool bA
 	if ( !SetupClientSendTableHierarchy() )
 		return false;
 
+	bool bRet = true;
+
 	FOR_EACH_LL( g_RecvDecoders, i )
 	{
 		CRecvDecoder *pDecoder = g_RecvDecoders[i];
@@ -445,17 +500,22 @@ bool RecvTable_CreateDecoders( const CStandardSendProxies *pSendProxies, bool bA
 
 		// Now match RecvProp with SendProps.
 		if ( !MatchRecvPropsToSendProps_R( PropLookup, pDecoder->GetSendTable()->m_pNetTableName, pDecoder->GetSendTable(), FindRecvTable( pDecoder->GetSendTable()->m_pNetTableName ), bAllowMismatches, pAnyMismatches ) )
-			return false;
+		{
+			bRet = false;
+		}
+		else
+		{
 	
-		// Now fill out the matching RecvProp array.
-		CSendTablePrecalc *pPrecalc = &pDecoder->m_Precalc;
-		CopySendPropsToRecvProps( PropLookup, pPrecalc->m_Props, pDecoder->m_Props );
-		CopySendPropsToRecvProps( PropLookup, pPrecalc->m_DatatableProps, pDecoder->m_DatatableProps );
-	
-		DTI_HookRecvDecoder( pDecoder );
+			// Now fill out the matching RecvProp array.
+			CSendTablePrecalc *pPrecalc = &pDecoder->m_Precalc;
+			CopySendPropsToRecvProps( PropLookup, pPrecalc->m_Props, pDecoder->m_Props );
+			CopySendPropsToRecvProps( PropLookup, pPrecalc->m_DatatableProps, pDecoder->m_DatatableProps );
+		
+			DTI_HookRecvDecoder( pDecoder );
+		}
 	}
 
-	return true;
+	return bRet;
 }
 
 
@@ -475,15 +535,16 @@ bool RecvTable_Decode(
 	// While there are properties, decode them.. walk the stack as you go.
 	CClientDatatableStack theStack( pDecoder, (unsigned char*)pStruct, objectID );
 	
-	theStack.Init();
+	theStack.Init( false, false );
 	int iStartBit = 0, nIndexBits = 0, iLastBit = pIn->GetNumBitsRead();
-	unsigned int iProp;
+	int iProp;
 	CDeltaBitsReader deltaBitsReader( pIn );
-	while ( (iProp = deltaBitsReader.ReadNextPropIndex()) < MAX_DATATABLE_PROPS )
+	while ( -1 != (iProp = deltaBitsReader.ReadNextPropIndex()) )
 	{
 		theStack.SeekToProp( iProp );
 		
 		const RecvProp *pProp = pDecoder->GetProp( iProp );
+		Assert( pProp );
 
 		// Instrumentation (store the # bits for the prop index).
 		if ( g_bDTIEnabled )
@@ -494,24 +555,13 @@ bool RecvTable_Decode(
 
 		DecodeInfo decodeInfo;
 		decodeInfo.m_pStruct = theStack.GetCurStructBase();
-		
-		if ( pProp )
-		{
-			decodeInfo.m_pData = theStack.GetCurStructBase() + pProp->GetOffset();
-		}
-		else
-		{
-			// They're allowed to be missing props here if they're playing back a demo.
-			// This allows us to change the datatables and still preserve old demos.
-			decodeInfo.m_pData = NULL;
-		}
-
+		decodeInfo.m_pData = theStack.GetCurStructBase() + pProp->GetOffset();
 		decodeInfo.m_pRecvProp = theStack.IsCurProxyValid() ? pProp : NULL; // Just skip the data if the proxies are screwed.
 		decodeInfo.m_pProp = pDecoder->GetSendProp( iProp );
 		decodeInfo.m_pIn = pIn;
 		decodeInfo.m_ObjectID = objectID;
 
-		g_PropTypeFns[ decodeInfo.m_pProp->GetType() ].Decode( &decodeInfo );
+		g_PropTypeFns[pProp->GetType()].Decode( &decodeInfo );
 		++g_nPropsDecoded;
 
 		// Instrumentation (store # bits for the encoded property).
@@ -536,17 +586,13 @@ void RecvTable_DecodeZeros( RecvTable *pTable, void *pStruct, int objectID )
 	// While there are properties, decode them.. walk the stack as you go.
 	CClientDatatableStack theStack( pDecoder, (unsigned char*)pStruct, objectID );
 
-	theStack.Init();
+	theStack.Init( false, false );
 
 	for ( int iProp=0; iProp < pDecoder->GetNumProps(); iProp++ )
 	{	
 		theStack.SeekToProp( iProp );
 	
-		// They're allowed to be missing props here if they're playing back a demo.
-		// This allows us to change the datatables and still preserve old demos.
 		const RecvProp *pProp = pDecoder->GetProp( iProp );
-		if ( !pProp )
-			continue;
 
 		DecodeInfo decodeInfo;
 		decodeInfo.m_pStruct = theStack.GetCurStructBase();
@@ -561,6 +607,36 @@ void RecvTable_DecodeZeros( RecvTable *pTable, void *pStruct, int objectID )
 }
 
 
+// Copies pProp's state from pIn to pOut. pDecodeInfo MUST be setup by calling InitDecodeInfoForSkippingProps
+// with pIn.
+//
+// NOTE: this routine isn't optimal. If it shows up on the profiles, then it's easy to
+// make this fast by adding a special routine to copy a property's state to PropTypeFns.
+static void CopyPropState( 
+	CRecvDecoder *pDecoder, 
+	int iSendProp, 
+	bf_read *pIn, 
+	CDeltaBitsWriter *pOut
+	)
+{
+	const SendProp *pProp = pDecoder->GetSendProp( iSendProp );
+
+	int iStartBit = pIn->GetNumBitsRead();
+
+	// skip over data
+	SkipPropData( pIn, pProp );
+	
+	// Figure out how many bits it took.
+	int nBits = pIn->GetNumBitsRead() - iStartBit;
+	
+	// Copy the data 
+	pIn->Seek( iStartBit );
+
+	pOut->WritePropIndex( iSendProp );
+	pOut->GetBitBuf()->WriteBitsFromBuffer( pIn, nBits );
+}
+
+
 
 int RecvTable_MergeDeltas(
 	RecvTable *pTable,
@@ -571,8 +647,8 @@ int RecvTable_MergeDeltas(
 	bf_write *pOut,
 
 	int objectID,
-	int *pChangedProps,
-	bool updateDTI
+	bool bDebugWatchInfo,
+	int	*pChangedProps
 	)
 {
 	ErrorIfNot( pTable && pNewState && pOut,
@@ -584,6 +660,11 @@ int RecvTable_MergeDeltas(
 
 	int nChanged = 0;
 	
+	bool bDebugWatch = Sendprop_UsingDebugWatch();
+
+	s_debug_info_shown = false;
+	s_debug_bits_start = pOut->GetNumBitsWritten();
+
 	// Setup to read the delta bits from each buffer.
 	CDeltaBitsReader oldStateReader( pOldState );
 	CDeltaBitsReader newStateReader( pNewState );
@@ -591,46 +672,49 @@ int RecvTable_MergeDeltas(
 	// Setup to write delta bits into the output.
 	CDeltaBitsWriter deltaBitsWriter( pOut );
 
-	unsigned int iOldProp = ~0u;
+
+	int iOldProp = PROP_SENTINEL;
 	if ( pOldState )
-		iOldProp = oldStateReader.ReadNextPropIndex();
+		iOldProp = NextProp( &oldStateReader );
 
-	int iStartBit = 0, nIndexBits = 0, iLastBit = pNewState->GetNumBitsRead();
-
-	unsigned int iNewProp = newStateReader.ReadNextPropIndex();
+	int iNewProp = NextProp( &newStateReader );
 	
 	while ( 1 )
 	{
 		// Write any properties in the previous state that aren't in the new state.
 		while ( iOldProp < iNewProp )
 		{
-			deltaBitsWriter.WritePropIndex( iOldProp );
-			oldStateReader.CopyPropData( deltaBitsWriter.GetBitBuf(), pDecoder->GetSendProp( iOldProp ) );
-			iOldProp = oldStateReader.ReadNextPropIndex();
+			if ( bDebugWatch )
+			{
+				ShowDecodeDeltaWatchInfo( "Old", pTable, pDecoder->GetSendProp( iOldProp ), *pOldState, objectID, iOldProp );
+			}
+			CopyPropState( pDecoder, iOldProp, pOldState, &deltaBitsWriter );
+			iOldProp = NextProp( &oldStateReader );
 		}
 
 		// Check if we're at the end here so the while() statement above can seek the old buffer
 		// to its end too.
-		if ( iNewProp >= MAX_DATATABLE_PROPS )
+		if ( iNewProp == PROP_SENTINEL )
 			break;
 		
 		// If the old state has this property too, then just skip over its data.
 		if ( iOldProp == iNewProp )
 		{
-			oldStateReader.SkipPropData( pDecoder->GetSendProp( iOldProp ) );
-			iOldProp = oldStateReader.ReadNextPropIndex();
+			if ( bDebugWatch )
+			{
+				ShowDecodeDeltaWatchInfo( "Skip", pTable, pDecoder->GetSendProp( iOldProp ), *pOldState, objectID, iOldProp );
+			}
+			SkipPropData( pOldState, pDecoder->GetSendProp( iOldProp ) );
+			iOldProp = NextProp( &oldStateReader );
 		}
 
-		// Instrumentation (store the # bits for the prop index).
-		if ( updateDTI && g_bDTIEnabled )
+		if ( bDebugWatch )
 		{
-			iStartBit = pNewState->GetNumBitsRead();
-			nIndexBits = iStartBit - iLastBit;
+			ShowDecodeDeltaWatchInfo( "New", pTable, pDecoder->GetSendProp( iNewProp ), *pNewState, objectID, iNewProp );
 		}
 
 		// Now write the new state's value.
-		deltaBitsWriter.WritePropIndex( iNewProp );
-		newStateReader.CopyPropData( deltaBitsWriter.GetBitBuf(), pDecoder->GetSendProp( iNewProp ) );
+		CopyPropState( pDecoder, iNewProp, pNewState, &deltaBitsWriter );
 	
 		if ( pChangedProps )
 		{
@@ -639,14 +723,7 @@ int RecvTable_MergeDeltas(
 
 		nChanged++;
 
-		// Instrumentation (store # bits for the encoded property).
-		if ( updateDTI && g_bDTIEnabled )
-		{
-			iLastBit = pNewState->GetNumBitsRead();
-			DTI_HookDeltaBits( pDecoder, iNewProp, iLastBit - iStartBit, nIndexBits );
-		}
-
-		iNewProp = newStateReader.ReadNextPropIndex();
+		iNewProp = NextProp( &newStateReader );
 	}
 
 	Assert( nChanged <= MAX_DATATABLE_PROPS );
@@ -655,6 +732,12 @@ int RecvTable_MergeDeltas(
 		!(pOldState && pOldState->IsOverflowed()) && !pNewState->IsOverflowed() && !pOut->IsOverflowed(),
 		("RecvTable_MergeDeltas: overflowed in RecvTable '%s'.", pTable->GetName())
 		);
+
+	if ( s_debug_info_shown )
+	{
+		int  bits = pOut->GetNumBitsWritten() - s_debug_bits_start;
+		ConDMsg( "D= %i bits (%i bytes)\n", bits, Bits2Bytes(bits) );
+	}
 
 	return nChanged;
 }

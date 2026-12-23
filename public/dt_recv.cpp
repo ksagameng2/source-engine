@@ -491,6 +491,12 @@ void RecvProxy_Int32ToInt16( const CRecvProxyData *pData, void *pStruct, void *p
 	*((unsigned short*)pOut) = (unsigned short)pData->m_Value.m_Int;
 }
 
+void RecvProxy_Int32ToColor32( const CRecvProxyData *pData, void *pStruct, void *pOut )
+{
+	//Always send/receive as little endian to preserve byte order across network byte swaps
+	*((uint32*)pOut) = LittleDWord((uint32)pData->m_Value.m_Int);
+}
+
 void RecvProxy_Int32ToInt32( const CRecvProxyData *pData, void *pStruct, void *pOut )
 {
 	*((uint32*)pOut) = (uint32)pData->m_Value.m_Int;

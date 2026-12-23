@@ -58,6 +58,12 @@ public:
 	virtual void			SetStringChangedCallback( void *object, pfnStringChanged changeFunc ) = 0;
 };
 
+enum ENetworkStringtableFlags
+{
+	NSF_NONE = 0,
+	NSF_DICTIONARY_ENABLED  = (1<<0), // Uses pre-calculated per map dictionaries to reduce bandwidth
+};
+
 class INetworkStringTableContainer
 {
 public:
@@ -65,7 +71,7 @@ public:
 	virtual					~INetworkStringTableContainer( void ) {};
 	
 	// table creation/destruction
-	virtual INetworkStringTable	*CreateStringTable( const char *tableName, int maxentries, int userdatafixedsize = 0, int userdatanetworkbits = 0 ) = 0;
+	virtual INetworkStringTable	*CreateStringTable( const char *tableName, int maxentries, int userdatafixedsize = 0, int userdatanetworkbits = 0, int flags = NSF_NONE ) = 0;
 	virtual void				RemoveAllTables( void ) = 0;
 	
 	// table infos

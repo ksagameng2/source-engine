@@ -931,10 +931,61 @@ void COM_InitFilesystem( const char *pFullModPath )
 
 	// Load gameinfo.txt and setup all the search paths, just like the tools do.
 	FileSystem_LoadSearchPaths( initInfo );
-							  
+
 	// The mod path becomes com_gamedir.
 	Q_MakeAbsolutePath( com_gamedir, sizeof( com_gamedir ), initInfo.m_ModPath );
-							  	
+
+	// Portal 2's gameinfo lists only Game. Its filesystem implicitly mounted these paths.
+	if ( !Q_stricmp( COM_GetModDirectory(), "portal2" ) )
+	{
+		char path[MAX_PATH];
+		g_pFileSystem->AddSearchPath( com_gamedir, "MOD", PATH_ADD_TO_TAIL );
+		g_pFileSystem->AddSearchPath( com_gamedir, "DEFAULT_WRITE_PATH", PATH_ADD_TO_TAIL );
+		Q_snprintf( path, sizeof( path ), "%s/bin", com_gamedir );
+		g_pFileSystem->AddSearchPath( path, "GAMEBIN", PATH_ADD_TO_TAIL );
+		Q_snprintf( path, sizeof( path ), "%s/pak01.vpk", com_gamedir );
+		g_pFileSystem->AddSearchPath( path, "GAME", PATH_ADD_TO_TAIL );
+		// Newer content overrides the base game. The main menu ships in DLC 2.
+		char base[MAX_PATH], directory[MAX_PATH];
+		Q_strncpy( base, com_gamedir, sizeof( base ) );
+		V_StripTrailingSlash( base );
+		for ( int dlc = 1; ; ++dlc )
+		{
+			Q_snprintf( directory, sizeof( directory ), "%s_dlc%d", base, dlc );
+			if ( !g_pFileSystem->IsDirectory( directory ) )
+				break;
+			V_ComposeFileName( directory, "dlc_disabled.txt", path, sizeof( path ) );
+			if ( g_pFileSystem->FileExists( path ) )
+				continue;
+			V_ComposeFileName( directory, "pak01.vpk", path, sizeof( path ) );
+			g_pFileSystem->AddSearchPath( path, "GAME", PATH_ADD_TO_HEAD );
+			g_pFileSystem->AddSearchPath( directory, "GAME", PATH_ADD_TO_HEAD );
+		}
+
+		// Title updates override the DLC, including the localized menu strings.
+		V_ComposeFileName( GetBaseDirectory(), "update", directory, sizeof( directory ) );
+		if ( g_pFileSystem->IsDirectory( directory ) )
+		{
+			V_ComposeFileName( directory, "pak01.vpk", path, sizeof( path ) );
+			g_pFileSystem->AddSearchPath( path, "GAME", PATH_ADD_TO_HEAD );
+			g_pFileSystem->AddSearchPath( directory, "GAME", PATH_ADD_TO_HEAD );
+		}
+
+		// stdshader_dx9 uses SDK 2013 combo indices, which differ from Portal 2's.
+		// Keep the SDK archive out of general lookups so it cannot supply game content.
+		V_ComposeFileName( GetBaseDirectory(), "hl2/hl2_misc_dir.vpk", path, sizeof( path ) );
+		if ( g_pFileSystem->FileExists( path ) )
+		{
+			V_ComposeFileName( GetBaseDirectory(), "hl2/hl2_misc.vpk", path, sizeof( path ) );
+			g_pFileSystem->AddSearchPath( path, "SDK_SHADERS", PATH_ADD_TO_TAIL );
+			g_pFileSystem->MarkPathIDByRequestOnly( "SDK_SHADERS", true );
+		}
+
+		// The shader API opens compiled shaders using the GAME path ID.
+		V_ComposeFileName( GetBaseDirectory(), "platform", path, sizeof( path ) );
+		g_pFileSystem->AddSearchPath( path, "GAME", PATH_ADD_TO_TAIL );
+	}
+
 	// Set com_basedir.
 	Q_strncpy ( com_basedir, GetBaseDirectory(), sizeof( com_basedir ) ); // the "root" directory where hl2.exe is
 	Q_strlower( com_basedir );

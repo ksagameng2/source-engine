@@ -55,6 +55,7 @@ typedef bool ( *CreateCallback_t )( const char *pSourceName, const char *pTarget
 int UpdateOrCreate( const char *pSourceName, char *pTargetName, int targetLen, const char *pPathID, CreateCallback_t pfnCreate, bool bForce = false, void *pExtraData = NULL );
 
 char *CreateX360Filename( const char *pSourceName, char *pTargetName, int targetLen );
+char *CreatePlatformFilename( const char *pSourceName, char *pTargetName, int targetLen );
 
 FORCEINLINE const char *AdjustFileExtensionForPlatform( const char *pSourceName, char *pTargetName, int targetLen )
 {

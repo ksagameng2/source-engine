@@ -573,6 +573,125 @@ inline void CalcBonePosition( int frame, float s,
 
 
 
+// Version 49 models can store a constant stream and a fixed-size record per
+// frame instead of an RLE chain. Both streams are packed, even on 64-bit hosts.
+#define STUDIO_FRAMEANIM 0x0040
+#define STUDIO_FRAME_CONST_POS	0x01 // Vector48 in constants
+#define STUDIO_FRAME_CONST_ROT	0x02 // Quaternion48 in constants
+#define STUDIO_FRAME_ANIM_POS	0x04 // Vector48 in framedata
+#define STUDIO_FRAME_ANIM_ROT	0x08 // Quaternion48 in framedata
+#define STUDIO_FRAME_ANIM_POS2	0x10 // Vector in framedata
+#define STUDIO_FRAME_CONST_POS2	0x20 // Vector in constants
+#define STUDIO_FRAME_CONST_ROT2	0x40 // Quaternion48S in constants
+#define STUDIO_FRAME_ANIM_ROT2	0x80 // Quaternion48S in framedata
+
+namespace
+{
+struct StudioFrameHeader
+{
+	int constantsOffset, frameOffset, frameLength;
+	int unused[3];
+};
+
+template <typename T>
+T ReadFrameValue( const byte *data )
+{
+	T value;
+	memcpy( &value, data, sizeof( value ) );
+	return value;
+}
+
+// Quaternion48S omits the largest component. The top bits of the first
+// two words identify the first stored component, and the third has the sign.
+Quaternion ReadFrameRotation( const byte *data, bool shifted )
+{
+	if ( !shifted )
+		return ReadFrameValue<Quaternion48>( data );
+
+	unsigned short words[3];
+	memcpy( words, data, sizeof( words ) );
+	const int first = ( words[0] >> 15 ) * 2 + ( words[1] >> 15 );
+	Quaternion q;
+	float remaining = 1.0f;
+	for ( int i = 0; i < 3; ++i )
+	{
+		const float component = ( ( words[i] & 0x7fff ) - 16384 ) / 23168.0f;
+		q[( first + i ) & 3] = component;
+		remaining -= component * component;
+	}
+	q[( first + 3 ) & 3] = ( words[2] & 0x8000 ? -1.0f : 1.0f ) * sqrtf( MAX( 0.0f, remaining ) );
+	return q;
+}
+
+Vector ReadFramePosition( const byte *data, bool full )
+{
+	if ( full )
+		return ReadFrameValue<Vector>( data );
+	return ReadFrameValue<Vector48>( data );
+}
+
+class StudioFrameDecoder
+{
+public:
+	StudioFrameDecoder( const mstudioanim_t *animation, int frame, float fraction, bool delta )
+		: m_fraction( fraction ), m_delta( delta )
+	{
+		const byte *data = reinterpret_cast<const byte *>( animation );
+		const StudioFrameHeader header = ReadFrameValue<StudioFrameHeader>( data );
+		m_flags = data + sizeof( header );
+		m_constants = data + header.constantsOffset;
+		m_stride = header.frameLength;
+		m_frame = data + header.frameOffset + frame * m_stride;
+	}
+
+	// Advance both streams even for bones excluded by the weight or bone mask.
+	void Next( const mstudiobone_t &bone, Quaternion *rotation, Vector *position )
+	{
+		const byte flags = *m_flags++;
+		const bool animRot = ( flags & ( STUDIO_FRAME_ANIM_ROT | STUDIO_FRAME_ANIM_ROT2 ) ) != 0;
+		const bool animPos = ( flags & ( STUDIO_FRAME_ANIM_POS | STUDIO_FRAME_ANIM_POS2 ) ) != 0;
+		if ( animRot || ( flags & ( STUDIO_FRAME_CONST_ROT | STUDIO_FRAME_CONST_ROT2 ) ) )
+		{
+			const byte *&src = animRot ? m_frame : m_constants;
+			if ( rotation )
+			{
+				const bool shifted = ( flags & ( STUDIO_FRAME_ANIM_ROT2 | STUDIO_FRAME_CONST_ROT2 ) ) != 0;
+				*rotation = ReadFrameRotation( src, shifted );
+				if ( animRot && m_fraction > 0.0f )
+				{
+					Quaternion next = ReadFrameRotation( src + m_stride, shifted );
+					QuaternionBlend( *rotation, next, m_fraction, *rotation );
+				}
+			}
+			src += sizeof( Quaternion48 );
+		}
+		else if ( rotation )
+			*rotation = m_delta ? Quaternion( 0, 0, 0, 1 ) : bone.quat;
+
+		if ( animPos || ( flags & ( STUDIO_FRAME_CONST_POS | STUDIO_FRAME_CONST_POS2 ) ) )
+		{
+			const bool full = ( flags & ( STUDIO_FRAME_ANIM_POS2 | STUDIO_FRAME_CONST_POS2 ) ) != 0;
+			const byte *&src = animPos ? m_frame : m_constants;
+			if ( position )
+			{
+				*position = ReadFramePosition( src, full );
+				if ( animPos && m_fraction > 0.0f )
+					*position += ( ReadFramePosition( src + m_stride, full ) - *position ) * m_fraction;
+			}
+			src += full ? sizeof( Vector ) : sizeof( Vector48 );
+		}
+		else if ( position )
+			*position = m_delta ? vec3_origin : bone.pos;
+	}
+
+private:
+	const byte *m_flags, *m_constants, *m_frame;
+	int m_stride;
+	float m_fraction;
+	bool m_delta;
+};
+}
+
 void SetupSingleBoneMatrix( 
 	CStudioHdr *pOwnerHdr, 
 	int nSequence, 
@@ -589,6 +708,16 @@ void SetupSingleBoneMatrix(
 
 	Quaternion boneQuat;
 	Vector bonePos;
+
+	if ( panim && ( animdesc.flags & STUDIO_FRAMEANIM ) )
+	{
+		StudioFrameDecoder decoder( panim, iLocalFrame, 0, ( animdesc.flags & STUDIO_DELTA ) != 0 );
+		for ( int i = 0; i < iBone; ++i )
+			decoder.Next( *pOwnerHdr->pBone( i ), NULL, NULL );
+		decoder.Next( *pbone, &boneQuat, &bonePos );
+		QuaternionMatrix( boneQuat, bonePos, mBoneLocal );
+		return;
+	}
 
 	// search for bone
 	while (panim && panim->bone != iBone)
@@ -971,6 +1100,19 @@ static void CalcVirtualAnimation( virtualmodel_t *pVModel, const CStudioHdr *pSt
 		return;
 	}
 
+	if ( animdesc.flags & STUDIO_FRAMEANIM )
+	{
+		StudioFrameDecoder decoder( panim, iLocalFrame, s, ( animdesc.flags & STUDIO_DELTA ) != 0 );
+		for ( int i = 0; i < pAnimStudioHdr->numbones; ++i )
+		{
+			const int j = pAnimGroup->masterBone[i];
+			const int k = j >= 0 ? pSeqGroup->boneMap[j] : -1;
+			const bool useBone = k >= 0 && pweight[k] > 0 && ( pStudioHdr->boneFlags( j ) & boneMask );
+			decoder.Next( pAnimbone[i], useBone ? &q[j] : NULL, useBone ? &pos[j] : NULL );
+		}
+		panim = NULL;
+	}
+
 	// FIXME: change encoding so that bone -1 is never the case
 	while (panim && panim->bone < 255)
 	{
@@ -1102,8 +1244,16 @@ static void CalcAnimation( const CStudioHdr *pStudioHdr,	Vector *pos, Quaternion
 		return;
 	}
 
-	// BUGBUG: the sequence, the anim, and the model can have all different bone mappings.
-	for (int i = 0; i < pStudioHdr->numbones(); i++, pbone++, pweight++)
+	if ( animdesc.flags & STUDIO_FRAMEANIM )
+	{
+		StudioFrameDecoder decoder( panim, iLocalFrame, s, ( animdesc.flags & STUDIO_DELTA ) != 0 );
+		for ( int i = 0; i < pStudioHdr->numbones(); ++i )
+		{
+			const bool useBone = pweight[i] > 0 && ( pStudioHdr->boneFlags( i ) & boneMask );
+			decoder.Next( pbone[i], useBone ? &q[i] : NULL, useBone ? &pos[i] : NULL );
+		}
+	}
+	else for (int i = 0; i < pStudioHdr->numbones(); i++, pbone++, pweight++)
 	{
 		if (panim && panim->bone == i)
 		{
@@ -2638,14 +2788,14 @@ public:
          X[i] = P[i];
       normalize(X);
 
-// Its y axis is perpendicular to P, so Y = unit( E - X(E·X) ).
+// Its y axis is perpendicular to P, so Y = unit( E - X(Eï¿½X) ).
 
       float dDOTx = dot(D,X);
       for (i = 0 ; i < 3 ; i++)
          Y[i] = D[i] - dDOTx * X[i];
       normalize(Y);
 
-// Its z axis is perpendicular to both X and Y, so Z = X×Y.
+// Its z axis is perpendicular to both X and Y, so Z = Xï¿½Y.
 
       cross(X,Y,Z);
 

@@ -1,0 +1,344 @@
+//-----------------------------------------------------------------------------
+//	GAMEUI_SWARM.VPC
+//
+//	Project Script
+//-----------------------------------------------------------------------------
+
+$ERROR:    This VPC file is here only for reference purposes on how to integrate
+$ERROR:    Left 4 Dead 2 gameui dll into main
+
+
+
+
+$macro SRCDIR		"..\.."
+$Macro GAMENAME 	"swarm"
+$Macro OUTBINNAME	"gameui"
+$Macro OUTBINDIR	"$SRCDIR\..\game\$GAMENAME\bin"
+$Macro DEVKITBINDIR	"$GAMENAME\bin"					[$X360]
+
+
+$include "$SRCDIR\vpc_scripts\source_dll_base.vpc"
+
+
+$Configuration
+{
+	$Compiler
+	{
+		$AdditionalIncludeDirectories	"$BASE;$SRCDIR\game\gameui;$SRCDIR\game\gameui\swarm"
+		$PreprocessorDefinitions		"$BASE;GAMEUI_EXPORTS;INFESTED_DLL;SWARM_DLL;INFESTED_PARTICLES;VERSION_SAFE_STEAM_API_INTERFACES;USES_PERSISTENT_ITEMS"
+	}
+
+	$Linker
+	{
+		$AdditionalDependencies			"$BASE Ws2_32.lib odbc32.lib odbccp32.lib Shlwapi.lib" [$WIN32]
+	}
+}
+
+$Configuration "Debug"
+{
+	$Linker [$X360]
+	{
+		$AdditionalDependencies			"$BASE d3dx9.lib Xonlined.lib"
+	}
+}
+
+$Configuration "Release"
+{
+	$Linker [$X360]
+	{
+		$AdditionalDependencies			"$BASE d3dx9.lib Xonline.lib"
+	}
+}
+
+$Project "gameui (Swarm)"
+{
+	$Folder	"Source Files"
+	{
+		$File	"loadingtippanel.cpp"
+		$File	"BackgroundMenuButton.cpp"
+		$File	"CvarToggleCheckButton.cpp"
+		$File	"GameConsole.cpp"
+		$File	"GameUI_Interface.cpp"
+		$File	"LogoFile.cpp"
+		$File	"ModInfo.cpp"
+		$File	"MouseMessageForwardingPanel.cpp"
+		$File	"$SRCDIR\Tracker\common\msgbuffer.cpp"
+		$File	"$SRCDIR\Tracker\common\netapi.cpp"
+		$File	"$SRCDIR\common\GameUI\ObjectList.cpp"
+		$File	"PanelListPanel.cpp"
+		$File	"RunGameEngine.cpp"
+		$File	"ScriptObject.cpp"
+		$File	"$SRCDIR\Tracker\common\Socket.cpp"
+		$File	"Sys_Utils.cpp"
+		$File	"TextEntryBox.cpp"
+		$File	"$SRCDIR\public\vgui_controls\vgui_controls.cpp"
+		$File	"VGuiSystemModuleLoader.cpp"
+		$File	"$SRCDIR\common\language.cpp"
+		$File	"gameui_util.cpp"
+		$File	"gameui_util.h"
+	}
+
+	$Folder	"Header Files"
+	{
+		$File	"loadingtippanel.h"
+		$File	"BackgroundMenuButton.h"
+		$File	"CDKeyEntryDialog.h"
+		$File	"CreateMultiplayerGameBotPage.h"
+		$File	"CreateMultiplayerGameDialog.h"
+		$File	"CreateMultiplayerGameGameplayPage.h"
+		$File	"CreateMultiplayerGameServerPage.h"
+		$File	"EngineInterface.h"
+		$File	"GameConsole.h"
+		$File	"GameUI_Interface.h"
+		$File	"LoadingDialog.h"
+		$File	"$SRCDIR\vgui2\src\Memorybitmap.h"
+		$File	"ModInfo.h"
+		$File	"MouseMessageForwardingPanel.h"
+		$File	"PanelListPanel.h"
+		$File	"ScriptObject.h"
+		$File	"Sys_Utils.h"
+		$File	"TextEntryBox.h"
+		$File	"VGuiSystemModuleLoader.h"
+	}
+
+	$Folder	"Public Header Files"
+	{
+		$File	"$SRCDIR\public\iachievementmgr.h"
+		$File	"$SRCDIR\public\game\client\IGameClientExports.h"
+		$File	"$SRCDIR\common\GameUI\IGameUI.h"
+		$File	"$SRCDIR\public\IGameUIFuncs.h"
+		$File	"$SRCDIR\public\tier1\interface.h"
+		$File	"$SRCDIR\common\IObjectContainer.h"
+		$File	"$SRCDIR\common\IRunGameEngine.h"
+		$File	"$SRCDIR\common\IVGuiModule.h"
+		$File	"$SRCDIR\common\IVGuiModuleLoader.h"
+		$File	"$SRCDIR\common\GameUI\ObjectList.h"
+		$File	"$SRCDIR\Public\savegame_version.h"
+		$File	"$SRCDIR\Tracker\common\TrackerMessageFlags.h"
+		$File	"$SRCDIR\common\ValveCDKeyGameAndTerritoryCodes.h"
+		$File	"$SRCDIR\common\language.h"		
+	}
+
+	$Folder	"Controls"
+	{
+		$File	"BitmapImagePanel.cpp"
+		$File	"BitmapImagePanel.h"
+		$File	"CommandCheckButton.cpp"
+		$File	"CommandCheckButton.h"
+		$File	"CvarNegateCheckButton.cpp"
+		$File	"CvarNegateCheckButton.h"
+		$File	"CvarSlider.cpp"
+		$File	"CvarSlider.h"
+		$File	"CvarTextEntry.cpp"
+		$File	"CvarTextEntry.h"
+		$File	"KeyToggleCheckButton.cpp"
+		$File	"KeyToggleCheckButton.h"
+		$File	"LabeledCommandComboBox.cpp"
+		$File	"LabeledCommandComboBox.h"
+		$File	"URLButton.cpp"
+		$File	"URLButton.h"
+		$File	"vcontrolslistpanel.cpp"
+		$File	"vcontrolslistpanel.h"
+	}
+
+	$Folder	"Dialogs"
+	{
+		$File	"ContentControlDialog.cpp"
+		$File	"ContentControlDialog.h"
+		$File	"CustomTabExplanationDialog.cpp"
+		$File	"CustomTabExplanationDialog.h"
+		$File	"GameConsoleDialog.cpp"
+		$File	"GameConsoleDialog.h"
+		$File	"LoadingDialog.cpp"
+		$File	"MultiplayerAdvancedDialog.cpp"
+		$File	"MultiplayerAdvancedDialog.h"
+		$File	"PlayerListDialog.cpp"
+		$File	"PlayerListDialog.h"
+		$File	"BaseSaveGameDialog.cpp"
+		$File	"CreateMultiplayerGameBotPage.cpp"
+		$File	"CreateMultiplayerGameDialog.cpp"
+		$File	"CreateMultiplayerGameGameplayPage.cpp"
+		$File	"CreateMultiplayerGameServerPage.cpp"
+	}
+
+	$Folder	"Options Dialog"
+	{
+		$File	"OptionsDialog.cpp"
+		$File	"OptionsDialog.h"
+		$File	"OptionsSubAudio.cpp"
+		$File	"OptionsSubAudio.h"
+		$File	"OptionsSubDifficulty.cpp"
+		$File	"OptionsSubDifficulty.h"
+		$File	"OptionsSubGame.cpp"
+		$File	"OptionsSubGame.h"
+		$File	"OptionsSubKeyboard.cpp"
+		$File	"OptionsSubKeyboard.h"
+		$File	"OptionsSubMouse.cpp"
+		$File	"OptionsSubMouse.h"
+		$File	"OptionsSubMultiplayer.cpp"
+		$File	"OptionsSubMultiplayer.h"
+		$File	"OptionsSubPortal.cpp"
+		$File	"OptionsSubPortal.h"
+		$File	"OptionsSubVideo.cpp"
+		$File	"OptionsSubVideo.h"
+		$File	"OptionsSubVoice.cpp"
+		$File	"OptionsSubVoice.h"
+	}
+
+	$Folder	"BaseModUI"
+	{
+		$Folder	"Scripts"
+		{
+			$File	\
+					"$SRCDIR\..\game\swarm\resource\swarm_english.txt"	\
+					"$SRCDIR\..\game\swarm\resource\SwarmScheme.res"
+
+			{
+				$Configuration
+				{
+					$ExcludedFromBuild	"Yes"
+				}
+			}
+		}
+
+		$File	"swarm\gamemodes.h"
+		$File	"swarm\gamemodes.cpp"
+		$File	"swarm\basemodpanel.h"
+		$File	"swarm\basemodpanel.cpp"
+		$File	"swarm\basemodframe.h"
+		$File	"swarm\basemodframe.cpp"
+		$File	"swarm\basemodui.h"
+		$File	"swarm\UIGameData.cpp"
+		$File	"swarm\UIGameData_Invite.cpp"
+		$File	"swarm\UIGameData_Storage.cpp"
+		$File	"swarm\UIGameData.h"
+		$File	"swarm\UIAvatarImage.cpp"			[$WIN32]
+		$File	"swarm\UIAvatarImage.h"
+		$File	"swarm\VAchievements.h"
+		$File	"swarm\VAchievements.cpp"
+		$File	"swarm\vaddonassociation.cpp"			[$WIN32]
+		$File	"swarm\vaddonassociation.h"
+		$File	"swarm\vaddons.cpp"					[$WIN32]
+		$File	"swarm\vaddons.h"
+		$File	"swarm\VAttractScreen.cpp"
+		$File	"swarm\VAttractScreen.h"
+		$File	"swarm\VAudio.h"
+		$File	"swarm\VAudio.cpp"
+		$File	"swarm\VAudioVideo.h"
+		$File	"swarm\VAudioVideo.cpp"
+		$File	"swarm\VCloud.h"
+		$File	"swarm\VCloud.cpp"					[$WIN32]
+		$File	"swarm\VControllerOptions.h"
+		$File	"swarm\VControllerOptions.cpp"
+		$File	"swarm\VControllerOptionsButtons.h"
+		$File	"swarm\VControllerOptionsButtons.cpp"
+		$File	"swarm\VControllerOptionsSticks.h"
+		$File	"swarm\VControllerOptionsSticks.cpp"
+		$File	"swarm\vcustomcampaigns.h"
+		$File	"swarm\vcustomcampaigns.cpp"			[$WIN32]
+		$File	"swarm\vdownloadcampaign.h"
+		$File	"swarm\vdownloadcampaign.cpp"		[$WIN32]
+		$File	"swarm\VDownloads.h"
+		$File	"swarm\VDownloads.cpp"				[$WIN32]
+		$File	"swarm\VDropDownMenu.h"
+		$File	"swarm\VDropDownMenu.cpp"
+		$File	"swarm\VFlyoutMenu.h"
+		$File	"swarm\VFlyoutMenu.cpp"
+		$File	"swarm\VFooterPanel.h"
+		$File	"swarm\VFooterPanel.cpp"
+		$File	"swarm\VFoundGames.h"
+		$File	"swarm\VFoundGames.cpp"
+		$File	"swarm\VFoundGroupGames.h"
+		$File	"swarm\VFoundGroupGames.cpp"
+		$File	"swarm\vfoundpublicgames.h"
+		$File	"swarm\vfoundpublicgames.cpp"
+		$File	"swarm\VGameLobby.h"
+		$File	"swarm\VGameLobby.cpp"
+		$File	"swarm\VGameLobbyChat.h"
+		$File	"swarm\VGameLobbyChat.cpp"
+		$File	"swarm\VGameOptions.h"
+		$File	"swarm\VGameOptions.cpp"
+		$File	"swarm\VGameSettings.h"
+		$File	"swarm\VGameSettings.cpp"
+		$File	"swarm\VGenericConfirmation.h"
+		$File	"swarm\VGenericConfirmation.cpp"
+		$File	"swarm\VGenericPanelList.h"
+		$File	"swarm\VGenericPanelList.cpp"
+		$File	"swarm\VGenericWaitScreen.h"
+		$File	"swarm\VGenericWaitScreen.cpp"
+		$File	"swarm\vgetlegacydata.cpp"			[$WIN32]
+		$File	"swarm\vgetlegacydata.h"
+		$File	"swarm\VHybridButton.h"
+		$File	"swarm\VHybridButton.cpp"
+		$File	"swarm\vingamechapterselect.h"
+		$File	"swarm\vingamechapterselect.cpp"
+		$File	"swarm\VInGameDifficultySelect.h"
+		$File	"swarm\VInGameDifficultySelect.cpp"
+		$File	"swarm\VInGameMainMenu.h"
+		$File	"swarm\VInGameMainMenu.cpp"
+		$File	"swarm\VInGameKickPlayerList.h"
+		$File	"swarm\VInGameKickPlayerList.cpp"
+		$File	"swarm\VKeyboardMouse.h"
+		$File	"swarm\VKeyboardMouse.cpp"			[$WIN32]
+		$File	"swarm\VVoteOptions.h"
+		$File	"swarm\VVoteOptions.cpp"
+		$File	"swarm\vleaderboard.h"
+		$File	"swarm\vleaderboard.cpp"
+		$File	"swarm\VLoadingProgress.h"
+		$File	"swarm\VLoadingProgress.cpp"
+		$File	"swarm\VMainMenu.h"
+		$File	"swarm\VMainMenu.cpp"
+		$File	"swarm\VMenuBackground.cpp"
+		$File	"swarm\VMultiplayer.h"
+		$File	"swarm\VMultiplayer.cpp"
+		$File	"swarm\VOptions.h"
+		$File	"swarm\VOptions.cpp"
+		$File	"swarm\VPasswordEntry.h"
+		$File	"swarm\VPasswordEntry.cpp"
+		$File	"swarm\VQuickJoin.h"
+		$File 	"swarm\VQuickJoin.cpp"
+		$File	"swarm\VQuickJoinGroups.h"
+		$File 	"swarm\VQuickJoinGroups.cpp"
+		$File	"swarm\VSignInDialog.h"
+		$File	"swarm\VSignInDialog.cpp"
+		$File	"swarm\VSliderControl.h"
+		$File	"swarm\VSliderControl.cpp"
+		$File	"swarm\VSpinnerControl.h"
+		$File	"swarm\VSpinnerControl.cpp"
+		$File	"swarm\VTransitionScreen.cpp"
+		$File	"swarm\VTransitionScreen.h"
+		$File	"swarm\VVideo.h"
+		$File	"swarm\VVideo.cpp"
+		$File	"swarm\VSteamCloudConfirmation.h"
+		$File	"swarm\VSteamCloudConfirmation.cpp"	[$WIN32]
+	}
+
+	$Folder	"Link Libraries" [$WIN32]
+	{
+		$File	"$SRCDIR\lib\public\bitmap.lib"
+		$File	"$SRCDIR\lib\common\vc8\cryptlib.lib"
+		$File	"$SRCDIR\lib\public\dmxloader.lib"
+		$File	"$SRCDIR\lib\common\jpeglib.lib"
+		$File	"$SRCDIR\lib\public\mathlib.lib"
+		$File	"$SRCDIR\lib\public\matsys_controls.lib"
+		$ImpLib  steam_api
+		$File	"$SRCDIR\lib\public\tier2.lib"
+		$File	"$SRCDIR\lib\public\tier3.lib"
+		$File	"$SRCDIR\lib\public\vgui_controls.lib"
+		$File	"$SRCDIR\lib\public\videocfg.lib"
+		$File	"$SRCDIR\lib\public\vpklib.lib"
+		$File	"$SRCDIR\lib\public\vtf.lib"
+	}
+
+	$Folder	"Link Libraries" [$X360]
+	{
+		$File	"$SRCDIR\lib\public\bitmap_360.lib"
+		$File	"$SRCDIR\lib\public\mathlib_360.lib"
+		$File	"$SRCDIR\lib\public\matsys_controls_360.lib"
+		$File	"$SRCDIR\lib\public\tier2_360.lib"
+		$File	"$SRCDIR\lib\public\tier3_360.lib"
+		$File	"$SRCDIR\lib\public\vgui_controls_360.lib"
+		$File	"$SRCDIR\lib\public\vtf_360.lib"
+		$File	"$SRCDIR\lib\public\dmxloader_360.lib"
+	}
+}

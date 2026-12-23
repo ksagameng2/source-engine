@@ -162,4 +162,16 @@ inline float LoopingLerp_Hermite( float t, float p0, float p1, float p2 )
 // NOTE: C_AnimationLayer has its own versions of these functions in animationlayer.h.
 
 
+template <typename T>
+inline T Lerp_Hermite( const T &, float t, const T &p0, const T &p1, const T &p2 )
+{
+	return Lerp_Hermite( t, p0, p1, p2 );
+}
+
+template <typename T>
+inline T LoopingLerp_Hermite( const T &, float t, T p0, T p1, T p2 )
+{
+	return LoopingLerp_Hermite( t, p0, p1, p2 );
+}
+
 #endif // LERP_FUNCTIONS_H

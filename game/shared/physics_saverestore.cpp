@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose:
 //
@@ -42,7 +42,7 @@ struct PhysBlockHeader_t
 };
 BEGIN_SIMPLE_DATADESC( PhysBlockHeader_t )
 	DEFINE_FIELD( nSaved,	FIELD_INTEGER ),
-	// NOTE: We want to save the actual address here for remapping, so use an integer
+	// NOTE: We want to save the actual address here for remapping, so use FIELD_POINTER on 64-bit
 	DEFINE_FIELD( pWorldObject, FIELD_POINTER ),	
 END_DATADESC()
 

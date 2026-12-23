@@ -1,13 +1,13 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
 //=============================================================================//
 
-#include "cbase.h"
 #include "hudelement.h"
 #include "hud_numericdisplay.h"
 #include <vgui_controls/Panel.h>
+#include "cbase.h"
 #include "hud.h"
 #include "hud_suitpower.h"
 #include "hud_macros.h"
@@ -62,7 +62,7 @@ DECLARE_HUDELEMENT( CHudFlashlight );
 //-----------------------------------------------------------------------------
 CHudFlashlight::CHudFlashlight( const char *pElementName ) : CHudElement( pElementName ), BaseClass( NULL, "HudFlashlight" )
 {
-	vgui::Panel *pParent = g_pClientMode->GetViewport();
+	vgui::Panel *pParent = GetClientMode()->GetViewport();
 	SetParent( pParent );
 
 	SetHiddenBits( HIDEHUD_HEALTH | HIDEHUD_PLAYERDEAD | HIDEHUD_NEEDSUIT );
@@ -82,7 +82,7 @@ void CHudFlashlight::ApplySchemeSettings( vgui::IScheme *pScheme )
 //-----------------------------------------------------------------------------
 void CHudFlashlight::Reset( void )
 {
-	g_pClientMode->GetViewportAnimationController()->StartAnimationSequence( "SuitFlashlightOn" ); 
+	GetClientMode()->GetViewportAnimationController()->StartAnimationSequence( "SuitFlashlightOn" ); 
 }
 
 //-----------------------------------------------------------------------------
@@ -124,7 +124,7 @@ void CHudFlashlight::Paint()
 	int enabledChunks = (int)((float)chunkCount * (pPlayer->m_HL2Local.m_flFlashBattery * 1.0f/100.0f) + 0.5f );
 
 	Color clrFlashlight;
-	clrFlashlight = ( enabledChunks < ( chunkCount / 4 ) ) ? gHUD.m_clrCaution : gHUD.m_clrNormal;
+	clrFlashlight = ( enabledChunks < ( chunkCount / 4 ) ) ? GetHud().m_clrCaution : GetHud().m_clrNormal;
 	clrFlashlight[3] = ( bIsOn ) ? 255: 32;
 
 	// Pick the right character given our current state
@@ -135,7 +135,7 @@ void CHudFlashlight::Paint()
 	surface()->DrawSetTextPos( m_IconX, m_IconY );
 	surface()->DrawUnicodeChar( pState );
 
-	// Don't draw the progress bar if we're fully charged
+	// Don't draw the progress bar is we're fully charged
 	if ( bIsOn == false && chunkCount == enabledChunks )
 		return;
 

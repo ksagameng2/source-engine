@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright � 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Sentence Mixing
 //
@@ -32,6 +32,7 @@ public:
 	virtual float		GetVolumeScale( void );
 
 	// BUGBUG: These are only applied to the current word, not the whole sentence!!!!
+	virtual bool		IsSetSampleStartSupported() const;
 	virtual void		SetSampleStart( int newPosition );
 	virtual void		SetSampleEnd( int newEndPosition );
 
@@ -204,6 +205,11 @@ int CSentenceMixer::GetSamplePosition( void )
 	return 0;
 }
 
+bool CSentenceMixer::IsSetSampleStartSupported() const
+{
+	return true;
+}
+
 void CSentenceMixer::SetSampleStart( int newPosition )
 {
 	if ( m_pCurrentWordMixer )
@@ -264,11 +270,13 @@ CAudioMixer *CSentenceMixer::LoadWord( int nWord )
 	CAudioMixer *pMixer = NULL;
 	if ( m_VoxWords[nWord].sfx )
 	{
-		CAudioSource *pSource = S_LoadSound( m_VoxWords[nWord].sfx, NULL );
+		SoundError soundError;
+		CAudioSource *pSource = S_LoadSound( m_VoxWords[nWord].sfx, NULL, soundError );
 		if ( pSource )
 		{
 			pSource->SetSentenceWord( true );
-			pMixer = pSource->CreateMixer();
+			SoundError soundError;
+			pMixer = pSource->CreateMixer( 0, 0, false, soundError );
 		}
 	}
 
@@ -327,8 +335,7 @@ int CSentenceMixer::MixDataToDevice( IAudioDevice *pDevice, channel_t *pChannel,
 
 		if ( !m_pCurrentWordMixer->ShouldContinueMixing() )
 		{
-			bool bMouth = SND_IsMouth( pChannel );
-			if ( bMouth )
+			if ( pChannel->flags.m_bHasMouth )
 			{
 				SND_ClearMouth( pChannel );
 			}
@@ -352,10 +359,6 @@ int CSentenceMixer::MixDataToDevice( IAudioDevice *pDevice, channel_t *pChannel,
 				m_bNewWord = true;
 
 				pChannel->sfx = m_VoxWords[m_currentWordIndex].sfx;
-				if ( bMouth )
-				{
-					SND_UpdateMouth( pChannel );
-				}
 				if ( !IsReadyToMix() )
 				{
 					// current word isn't ready, stop mixing

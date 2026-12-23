@@ -42,9 +42,6 @@ struct channel_t;
 abstract_class IAudioDevice
 {
 public:
-	// Add a virtual destructor to silence the clang warning.
-	// This is harmless but not important since the only derived class
-	// doesn't have a destructor.
 	virtual ~IAudioDevice() {}
 
 	// Detect the sound hardware and create a compatible device
@@ -75,13 +72,14 @@ public:
 	virtual void		StopAllSounds( void ) = 0;
 	
 	// Called before painting channels, must calculated the endtime and return it (once per frame)
-	virtual int			PaintBegin( float, int soundtime, int paintedtime ) = 0;
+	virtual int64		PaintBegin( float, int64 soundtime, int64 paintedtime ) = 0;
 	// Called when all channels are painted (once per frame)
 	virtual void		PaintEnd( void ) = 0;
 
 	// Called to set the volumes on a channel with the given gain & dot parameters
-	virtual void		SpatializeChannel( int volume[6], int master_vol, const Vector& sourceDir, float gain, float mono ) = 0;
-	
+	virtual void		SpatializeChannel( int nSlot, int volume[6], int master_vol, const Vector& sourceDir, float gain, float mono, int nWaveType ) = 0;
+	virtual void		SpatializeChannel( int nSlot, float volume[6], const Vector& sourceDir, float mono, float flRearToStereoScale = 0.75 ) = 0 ;
+
 	// The device should apply DSP up to endtime in the current paint buffer
 	// this is called during painting
 	virtual void		ApplyDSPEffects( int idsp, portable_samplepair_t *pbuffront, portable_samplepair_t *pbufrear, portable_samplepair_t *pbufcenter, int samplecount ) = 0;
@@ -92,9 +90,6 @@ public:
 	// Fill the output buffer with silence (e.g. during pause)
 	virtual void		ClearBuffer( void ) = 0;
 
-	// Called each frame with the listener's coordinate system
-	virtual void		UpdateListener( const Vector& position, const Vector& forward, const Vector& right, const Vector& up ) = 0;
-	
 	// Called each time a new paint buffer is mixed (may be multiple times per frame)
 	virtual void		MixBegin( int sampleCount ) = 0;
 	virtual void		MixUpsample( int sampleCount, int filtertype ) = 0;

@@ -131,6 +131,11 @@ public:
 	virtual void	JoinInviteSessionByID( XNKID nSessionID );
 	virtual void	JoinInviteSession( XSESSION_INFO *pHostInfo );
 	virtual void	KickPlayerFromSession( uint64 id );
+	virtual bool 	ProcessSplitScreenUser( NET_SplitScreenUser *msg ) { return true; }
+	virtual bool 	ProcessSplitPlayerConnect( CLC_SplitPlayerConnect *msg ) { return true; }
+	virtual bool 	ProcessLoadingProgress( CLC_LoadingProgress *msg ) { return true; }
+
+
 	
 	// For GameUI
 	virtual KeyValues *GetSessionProperties();

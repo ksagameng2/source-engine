@@ -52,6 +52,7 @@ bool MaterialConfigLightingChanged();
 void ClearMaterialConfigLightingChanged();
 void OverrideMaterialSystemConfig( MaterialSystem_Config_t &config );
 void MaterialSystem_RegisterLightmapSurfaces( void );
+void MaterialSystem_RegisterPaintSurfaces( void );
 
 
 IMaterial *GetMaterialAtCrossHair( void );

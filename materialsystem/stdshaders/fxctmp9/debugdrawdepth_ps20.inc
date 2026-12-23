@@ -1,8 +1,15 @@
+// ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
+// defined $PIXELFOGTYPE && defined $WRITEWATERFOGTODESTALPHA && ( $PIXELFOGTYPE != 1 ) && $WRITEWATERFOGTODESTALPHA
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPTINT && $LIGHTING_PREVIEW && $FASTPATHENVMAPTINT
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPCONTRAST && $LIGHTING_PREVIEW && $FASTPATHENVMAPCONTRAST
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
+// ($FLASHLIGHT || $FLASHLIGHTSHADOWS) && $LIGHTING_PREVIEW
 #include "shaderlib/cshader.h"
 class debugdrawdepth_ps20_Static_Index
 {
 public:
-	debugdrawdepth_ps20_Static_Index( )
+	// CONSTRUCTOR
+	debugdrawdepth_ps20_Static_Index( IShaderShadow *pShaderShadow, IMaterialVar **params )
 	{
 	}
 	int GetIndex()
@@ -18,7 +25,8 @@ public:
 class debugdrawdepth_ps20_Dynamic_Index
 {
 public:
-	debugdrawdepth_ps20_Dynamic_Index()
+	// CONSTRUCTOR
+	debugdrawdepth_ps20_Dynamic_Index( IShaderDynamicAPI *pShaderAPI )
 	{
 	}
 	int GetIndex()
@@ -31,3 +39,18 @@ public:
 	}
 };
 #define shaderDynamicTest_debugdrawdepth_ps20 0
+static const ShaderComboSemantics_t debugdrawdepth_ps20_combos =
+{
+	"debugdrawdepth_ps20", NULL, 0, NULL, 0 
+};
+
+class ConstructMe_debugdrawdepth_ps20
+{
+public:
+	ConstructMe_debugdrawdepth_ps20()
+	{
+		GetShaderDLL()->AddShaderComboInformation( &debugdrawdepth_ps20_combos );
+	}
+};
+
+static ConstructMe_debugdrawdepth_ps20 s_ConstructMe_debugdrawdepth_ps20;

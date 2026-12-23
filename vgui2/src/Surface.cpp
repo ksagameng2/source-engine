@@ -327,6 +327,9 @@ public:
 
 	virtual void OffsetAbsPos( int &x, int &y );
 
+	virtual void SetAbsPosForContext( int id, int x, int y );
+	virtual void GetAbsPosForContext( int id, int &x, int& y );
+
 	virtual bool IsScreenSizeOverrideActive( void );
 	virtual bool IsScreenPosOverrideActive( void );
 

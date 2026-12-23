@@ -11,6 +11,7 @@
 // $NoKeywords: $
 //=============================================================================//
 #include "client_pch.h"
+#include "cmd.h"
 #include "demo.h"
 #include "host.h"
 
@@ -41,6 +42,8 @@ void CL_Predict( int world_start_state, bool validframe, int start_command, int 
 void CL_RunPrediction( PREDICTION_REASON reason )
 {
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );
+
+	CClientState &cl = GetBaseLocalClient();
 
 	if ( !cl.IsActive() )
 		return;

@@ -300,6 +300,8 @@ enum
 	LUMP_BRUSHSIDES					= 19,	// *
 	LUMP_AREAS						= 20,	// *
 	LUMP_AREAPORTALS				= 21,	// *
+	LUMP_FACEBRUSHES				= 22,	// * Index of brushes contributing to each face
+	LUMP_FACEBRUSHLIST				= 23,	// * Per-face brush list ranges
 	LUMP_UNUSED0					= 22,
 	LUMP_UNUSED1					= 23,
 	LUMP_UNUSED2					= 24,
@@ -786,11 +788,20 @@ struct dfaceid_t
 	unsigned short	hammerfaceid;
 };
 
+struct dfacebrushlist_t
+{
+	DECLARE_BYTESWAP_DATADESC();
+	unsigned short m_nFaceBrushCount;
+	unsigned short m_nFaceBrushStart; // Brush index when count is one; otherwise index into LUMP_FACEBRUSHES.
+};
+
 
 // NOTE: Only 7-bits stored!!!
 #define LEAF_FLAGS_SKY			0x01		// This leaf has 3D sky in its PVS
 #define LEAF_FLAGS_RADIAL		0x02		// This leaf culled away some portals due to radial vis
 #define LEAF_FLAGS_SKY2D		0x04		// This leaf has 2D sky in its PVS
+#define LEAF_FLAGS_CONTAINS_DETAILOBJECTS 0x08				// this leaf has at least one detail object in it (set by loader).
+
 
 #if defined( _X360 )
 #pragma bitfield_order( push, lsb_to_msb )
@@ -884,7 +895,8 @@ struct dbrushside_t
 	unsigned short	planenum;		// facing out of the leaf
 	short			texinfo;
 	short			dispinfo;		// displacement info (BSPVERSION 7)
-	short			bevel;			// is the side a bevel plane? (BSPVERSION 7)
+	byte			bevel;			// is the side a bevel plane? (BSPVERSION 7)
+	byte			thin;			// is a thin side?
 };
 
 struct dbrush_t

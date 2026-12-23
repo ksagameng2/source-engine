@@ -68,7 +68,7 @@ class CHudChat;
 
 ConVar default_fov( "default_fov", "90", FCVAR_CHEAT );
 
-IClientMode *g_pClientMode = NULL;
+IClientMode *GetClientMode() = NULL;
 
 // This is a temporary entity used to render the player's model while drawing the class selection menu.
 CHandle<C_BaseAnimatingOverlay> g_ClassImagePlayer;	// player
@@ -237,14 +237,14 @@ IVModeManager *modemanager = ( IVModeManager * )&g_ModeManager;
 
 void CCSModeManager::Init()
 {
-	g_pClientMode = GetClientModeNormal();
+	GetClientMode() = GetClientModeNormal();
 	
 	PanelMetaClassMgr()->LoadMetaClassDefinitionFile( SCREEN_FILE );
 }
 
 void CCSModeManager::LevelInit( const char *newmap )
 {
-	g_pClientMode->LevelInit( newmap );
+	GetClientMode()->LevelInit( newmap );
 
 	SetBuyData( cl_autobuy, "autobuy.txt" );
 	SetBuyData( cl_rebuy, "rebuy.txt" );
@@ -276,7 +276,7 @@ void CCSModeManager::LevelInit( const char *newmap )
 
 void CCSModeManager::LevelShutdown( void )
 {
-	g_pClientMode->LevelShutdown();
+	GetClientMode()->LevelShutdown();
 }
 
 //-----------------------------------------------------------------------------

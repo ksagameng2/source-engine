@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -226,6 +226,8 @@ void CPropCannon::Precache( void )
 	PrecacheScriptSound( "HeadcrabCanister.LaunchSound" );
 	PrecacheScriptSound( "HeadcrabCanister.Explosion" );
 	PrecacheScriptSound( "Weapon_Mortar.Incomming" );
+
+	PrecacheEffect( "ThumperDust" );
 }
 
 

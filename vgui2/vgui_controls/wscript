@@ -84,6 +84,7 @@ def build(bld):
 		'subrectimage.cpp',
 		'TextEntry.cpp',
 		'TextImage.cpp',
+		'tgaimagepanel.cpp',
 		'ToggleButton.cpp',
 		'Tooltip.cpp',
 		'ToolWindow.cpp',

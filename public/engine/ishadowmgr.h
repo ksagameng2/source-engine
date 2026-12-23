@@ -27,7 +27,11 @@ class Vector2D;
 struct model_t;
 typedef unsigned short ModelInstanceHandle_t;
 class IClientRenderable;
+struct FlashlightInstance_t;
+typedef unsigned short ModelInstanceHandle_t;
 class ITexture;
+struct FlashlightInstance_t;
+struct FlashlightState_t;
 
 // change this when the new version is incompatable with the old
 #define ENGINE_SHADOWMGR_INTERFACE_VERSION	"VEngineShadowMgr002"
@@ -40,11 +44,13 @@ enum ShadowFlags_t
 {
 	SHADOW_FLAGS_FLASHLIGHT				= (1 << 0),
 	SHADOW_FLAGS_SHADOW					= (1 << 1),
+	SHADOW_FLAGS_SIMPLE_PROJECTION		= (1 << 2),
+
 	// Update this if you add flags
-	SHADOW_FLAGS_LAST_FLAG				= SHADOW_FLAGS_SHADOW
+	SHADOW_FLAGS_LAST_FLAG				= SHADOW_FLAGS_SIMPLE_PROJECTION
 };
 
-#define SHADOW_FLAGS_PROJECTED_TEXTURE_TYPE_MASK ( SHADOW_FLAGS_FLASHLIGHT | SHADOW_FLAGS_SHADOW )
+#define SHADOW_FLAGS_PROJECTED_TEXTURE_TYPE_MASK ( SHADOW_FLAGS_FLASHLIGHT | SHADOW_FLAGS_SHADOW | SHADOW_FLAGS_SIMPLE_PROJECTION )
 
 
 //-----------------------------------------------------------------------------
@@ -73,7 +79,9 @@ enum ShadowCreateFlags_t
 	SHADOW_CACHE_VERTS =  ( 1 << 0 ),
 	SHADOW_FLASHLIGHT =   ( 1 << 1 ),
 
-	SHADOW_LAST_FLAG = SHADOW_FLASHLIGHT,
+	SHADOW_SIMPLE_PROJECTION = ( 1 << 2 ),
+	SHADOW_ANY_SPLITSCREEN_SLOT = ( 1 << 3 ),
+	SHADOW_LAST_FLAG = SHADOW_ANY_SPLITSCREEN_SLOT,
 };
 
 
@@ -95,7 +103,9 @@ struct ShadowInfo_t
 	unsigned char	m_FalloffBias;
 };
 
-struct FlashlightState_t;
+typedef void (*ShadowDrawCallbackFn_t)( void * );
+
+typedef void (*ShadowDrawCallbackFn_t)( void * );
 
 //-----------------------------------------------------------------------------
 // The engine's interface to the shadow manager
@@ -175,14 +185,26 @@ public:
 
 	virtual void DrawFlashlightDepthTexture( ) = 0;
 
-	virtual void AddFlashlightRenderable( ShadowHandle_t shadow, IClientRenderable *pRenderable ) = 0;
-	virtual ShadowHandle_t CreateShadowEx( IMaterial* pMaterial, IMaterial* pModelMaterial, void* pBindProxy, int creationFlags ) = 0;
+	virtual ShadowHandle_t CreateShadowEx( IMaterial* pMaterial, IMaterial* pModelMaterial, void* pBindProxy, int creationFlags, int nEntIndex ) = 0;
 
 	virtual void SetFlashlightDepthTexture( ShadowHandle_t shadowHandle, ITexture *pFlashlightDepthTexture, unsigned char ucShadowStencilBit ) = 0;
 
 	virtual const FlashlightState_t &GetFlashlightState( ShadowHandle_t handle ) = 0;
 
 	virtual void SetFlashlightRenderState( ShadowHandle_t handle ) = 0;
+	virtual void AddFlashlightRenderable( ShadowHandle_t shadow, IClientRenderable *pRenderable ) = 0;
+	virtual void DrawVolumetrics() = 0;
+	virtual void SetSinglePassFlashlightRenderState( ShadowHandle_t handle ) = 0;
+	virtual void PushSinglePassFlashlightStateEnabled( bool bEnable ) = 0;
+	virtual void PopSinglePassFlashlightStateEnabled( void ) = 0;
+	virtual bool SinglePassFlashlightModeEnabled( void ) = 0;
+	virtual void RemoveAllDecalsFromShadow( ShadowHandle_t handle ) = 0;
+	virtual void SkipShadowForEntity( int nEntIndex ) = 0;
+	virtual void FlashlightDrawCallback( ShadowDrawCallbackFn_t pCallback, void *pData ) = 0; //used to draw each additive flashlight pass. The callback is called once per flashlight state for an additive pass.
+	virtual int SetupFlashlightRenderInstanceInfo( ShadowHandle_t *pUniqueFlashlights, uint32 *pModelUsageMask, int nUsageStride, int nInstanceCount, const ModelInstanceHandle_t *pInstance ) = 0;
+	virtual void GetFlashlightRenderInfo( FlashlightInstance_t *pFlashlightState, int nCount, const ShadowHandle_t *pHandles ) = 0;
+	virtual void PushFlashlightScissorBounds() {}
+	virtual void PopFlashlightScissorBounds() {}
 };
 
 

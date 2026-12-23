@@ -1,17 +1,23 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========== Copyright (c) Valve Corporation, All rights reserved. ==========//
 //
 // Purpose: 
 //
 // $NoKeywords: $
 //
-//=============================================================================//
+// Dummy build counter (used to force all shaders to be rebuilt): 33
+//
+//===========================================================================//
 #ifndef COMMON_FXC_H_
 #define COMMON_FXC_H_
+
+#if defined( _PS3 ) || defined( _X360 )
+#	define _GAMECONSOLE 1
+#endif
 
 #include "common_pragmas.h"
 #include "common_hlsl_cpp_consts.h"
 
-#ifdef NV3X
+#if defined( NV3X ) || defined( _PS3 )
 #	define HALF half
 #	define HALF2 half2
 #	define HALF3 half3
@@ -29,7 +35,13 @@
 #	define HALF3x4 float3x4
 #	define HALF4x3 float4x3
 #	define HALF_CONSTANT( _constant )	_constant
+#   define h4tex2D tex2D
+#   define h3tex2D tex2D
+#   define h3texCUBE texCUBE
+#   define h4texCUBE texCUBE
 #endif
+
+#define FP16_MAX	65504.0f
 
 // This is where all common code for both vertex and pixel shaders.
 #define OO_SQRT_3 0.57735025882720947f
@@ -49,7 +61,44 @@ static const HALF3 bumpBasisTranspose[3] = {
 //Note that the reversal happens in the viewport. So ONLY reading back from a depth texture should be affected. Projected math is unaffected.
 #endif
 
-HALF3 CalcReflectionVectorNormalized( HALF3 normal, HALF3 eyeVector )
+bool IsX360( void )
+{
+	#if defined( _X360 )
+		return true;
+	#else
+		return false;
+	#endif
+}
+
+bool IsSonyPS3( void )
+{
+#if defined( _PS3 )
+	return true;
+#else
+	return false;
+#endif
+}
+
+bool IsGameConsole( void )
+{
+#if defined( _GAMECONSOLE )
+	return true;
+#else
+	return false;
+#endif
+}
+
+#if defined( _PS3 )
+#define hlsl_float4x3_element( MATRIX,ROW4,COL3 ) ((MATRIX)[COL3][ROW4])
+#define hlsl_float4x3 float3x4
+#else
+#define hlsl_float4x3_element( MATRIX,ROW4,COL3 ) ((MATRIX)[ROW4][COL3])
+#define hlsl_float4x3 float4x3
+#endif
+
+
+
+float3 CalcReflectionVectorNormalized( float3 normal, float3 eyeVector )
 {
 	// FIXME: might be better of normalizing with a normalizing cube map and
 	// get rid of the dot( normal, normal )
@@ -57,7 +106,7 @@ HALF3 CalcReflectionVectorNormalized( HALF3 normal, HALF3 eyeVector )
 	return 2.0 * ( dot( normal, eyeVector ) / dot( normal, normal ) ) * normal - eyeVector;
 }
 
-HALF3 CalcReflectionVectorUnnormalized( HALF3 normal, HALF3 eyeVector )
+float3 CalcReflectionVectorUnnormalized( float3 normal, float3 eyeVector )
 {
 	// FIXME: might be better of normalizing with a normalizing cube map and
 	// get rid of the dot( normal, normal )
@@ -75,7 +124,7 @@ float3 HuePreservingColorClamp( float3 c )
 	return (c / maximum);
 }
 
-HALF3 HuePreservingColorClamp( HALF3 c, HALF maxVal )
+float3 HuePreservingColorClamp( float3 c, float maxVal )
 {
 	// Get the max of all of the color components and a specified maximum amount
 	float maximum = max( max( c.x, c.y ), max( c.z, maxVal ) );
@@ -83,34 +132,35 @@ HALF3 HuePreservingColorClamp( HALF3 c, HALF maxVal )
 }
 
 #if (AA_CLAMP==1)
-HALF2 ComputeLightmapCoordinates( HALF4 Lightmap1and2Coord, HALF2 Lightmap3Coord ) 
+float2 ComputeLightmapCoordinates( float4 Lightmap1and2Coord, float2 Lightmap3Coord ) 
 {
-    HALF2 result = saturate(Lightmap1and2Coord.xy) * Lightmap1and2Coord.wz * 0.99;
+    float2 result = saturate(Lightmap1and2Coord.xy) * Lightmap1and2Coord.wz * 0.99;
     result += Lightmap3Coord;
     return result;
 }
 
-void ComputeBumpedLightmapCoordinates( HALF4 Lightmap1and2Coord, HALF2 Lightmap3Coord,
-									  out HALF2 bumpCoord1,
-									  out HALF2 bumpCoord2,
-									  out HALF2 bumpCoord3 ) 
+
+void ComputeBumpedLightmapCoordinates( float4 Lightmap1and2Coord, float2 Lightmap3Coord,
+									  out float2 bumpCoord1,
+									  out float2 bumpCoord2,
+									  out float2 bumpCoord3 ) 
 {
-    HALF2 result = saturate(Lightmap1and2Coord.xy) * Lightmap1and2Coord.wz * 0.99;
+    float2 result = saturate(Lightmap1and2Coord.xy) * Lightmap1and2Coord.wz * 0.99;
     result += Lightmap3Coord;
-    bumpCoord1 = result + HALF2(Lightmap1and2Coord.z, 0);
-    bumpCoord2 = result + 2*HALF2(Lightmap1and2Coord.z, 0);
-    bumpCoord3 = result + 3*HALF2(Lightmap1and2Coord.z, 0);
+    bumpCoord1 = result + float2(Lightmap1and2Coord.z, 0);
+    bumpCoord2 = result + 2*float2(Lightmap1and2Coord.z, 0);
+    bumpCoord3 = result + 3*float2(Lightmap1and2Coord.z, 0);
 }
 #else
-HALF2 ComputeLightmapCoordinates( HALF4 Lightmap1and2Coord, HALF2 Lightmap3Coord ) 
+float2 ComputeLightmapCoordinates( float4 Lightmap1and2Coord, float2 Lightmap3Coord ) 
 {
     return Lightmap1and2Coord.xy;
 }
 
-void ComputeBumpedLightmapCoordinates( HALF4 Lightmap1and2Coord, HALF2 Lightmap3Coord,
-									  out HALF2 bumpCoord1,
-									  out HALF2 bumpCoord2,
-									  out HALF2 bumpCoord3 ) 
+void ComputeBumpedLightmapCoordinates( float4 Lightmap1and2Coord, float2 Lightmap3Coord,
+									  out float2 bumpCoord1,
+									  out float2 bumpCoord2,
+									  out float2 bumpCoord3 ) 
 {
     bumpCoord1 = Lightmap1and2Coord.xy;
     bumpCoord2 = Lightmap1and2Coord.wz; // reversed order!!!
@@ -126,7 +176,9 @@ void ComputeBumpedLightmapCoordinates( HALF4 Lightmap1and2Coord, HALF2 Lightmap3
 
 float3 mul3x3(float3 v, float3x3 m)
 {
-#if !defined( _X360 )
+#if defined( _PS3 )
+	return mul( m, v );
+#elif !defined( _X360 )
     return float3(dot(v, transpose(m)[0]), dot(v, transpose(m)[1]), dot(v, transpose(m)[2]));
 #else
 	// xbox360 fxc.exe (new back end) borks with transposes, generates bad code
@@ -134,9 +186,11 @@ float3 mul3x3(float3 v, float3x3 m)
 #endif
 }
 
-float3 mul4x3(float4 v, float4x3 m)
+float3 mul4x3(float4 v, hlsl_float4x3 m)
 {
-#if !defined( _X360 )
+#if defined( _PS3 )
+	return mul( m, v );
+#elif !defined( _X360 )
 	return float3(dot(v, transpose(m)[0]), dot(v, transpose(m)[1]), dot(v, transpose(m)[2]));
 #else
 	// xbox360 fxc.exe (new back end) borks with transposes, generates bad code
@@ -170,6 +224,11 @@ float4 CompressHDR( float3 input )
 	return output;
 }
 
+// 2.2 gamma conversion routines
+float LinearToGamma( const float f1linear )
+{
+	return pow( f1linear, 1.0f / 2.2f );
+}
 
 float3 LinearToGamma( const float3 f3linear )
 {
@@ -181,9 +240,9 @@ float4 LinearToGamma( const float4 f4linear )
 	return float4( pow( f4linear.xyz, 1.0f / 2.2f ), f4linear.w );
 }
 
-float LinearToGamma( const float f1linear )
+float GammaToLinear( const float gamma )
 {
-	return pow( f1linear, 1.0f / 2.2f );
+	return pow( gamma, 2.2f );
 }
 
 float3 GammaToLinear( const float3 gamma )
@@ -196,64 +255,70 @@ float4 GammaToLinear( const float4 gamma )
 	return float4( pow( gamma.xyz, 2.2f ), gamma.w );
 }
 
-float GammaToLinear( const float gamma )
+// sRGB gamma conversion routines
+float3 SrgbGammaToLinear( float3 vSrgbGammaColor )
 {
-	return pow( gamma, 2.2f );
+	// 15 asm instructions
+	float3 vLinearSegment = vSrgbGammaColor.rgb / 12.92f;
+	float3 vExpSegment = pow( ( ( vSrgbGammaColor.rgb / 1.055f ) + ( 0.055f / 1.055f ) ), 2.4f );
+
+	float3 vLinearColor = { ( vSrgbGammaColor.r <= 0.04045f ) ? vLinearSegment.r : vExpSegment.r,
+							( vSrgbGammaColor.g <= 0.04045f ) ? vLinearSegment.g : vExpSegment.g,
+							( vSrgbGammaColor.b <= 0.04045f ) ? vLinearSegment.b : vExpSegment.b };
+
+	return vLinearColor.rgb;
 }
 
-// These two functions use the actual sRGB math
-float SrgbGammaToLinear( float flSrgbGammaValue )
+HALF3 h3SrgbGammaToLinear( HALF3 vSrgbGammaColor )
 {
-	float x = saturate( flSrgbGammaValue );
-	return ( x <= 0.04045f ) ? ( x / 12.92f ) : ( pow( ( x + 0.055f ) / 1.055f, 2.4f ) );
+	// 15 asm instructions
+	HALF3 vLinearSegment = vSrgbGammaColor.rgb / 12.92h;
+	HALF3 vExpSegment = pow( ( ( vSrgbGammaColor.rgb / 1.055h) + ( 0.055h / 1.055h ) ), 2.4h );
+
+	HALF3 vLinearColor = { ( vSrgbGammaColor.r <= 0.04045h ) ? vLinearSegment.r : vExpSegment.r,
+							( vSrgbGammaColor.g <= 0.04045h ) ? vLinearSegment.g : vExpSegment.g,
+							( vSrgbGammaColor.b <= 0.04045h ) ? vLinearSegment.b : vExpSegment.b };
+
+	return vLinearColor.rgb;
 }
 
-float SrgbLinearToGamma( float flLinearValue )
+float3 SrgbLinearToGamma( float3 vLinearColor )
 {
-	float x = saturate( flLinearValue );
-	return ( x <= 0.0031308f ) ? ( x * 12.92f ) : ( 1.055f * pow( x, ( 1.0f / 2.4f ) ) ) - 0.055f;
+	// 15 asm instructions
+	float3 vLinearSegment = vLinearColor.rgb * 12.92f;
+	float3 vExpSegment = ( 1.055f * pow( vLinearColor.rgb, ( 1.0f / 2.4f ) ) ) - 0.055f;
+
+	float3 vGammaColor = {  ( vLinearColor.r <= 0.0031308f ) ? vLinearSegment.r : vExpSegment.r,
+							( vLinearColor.g <= 0.0031308f ) ? vLinearSegment.g : vExpSegment.g,
+							( vLinearColor.b <= 0.0031308f ) ? vLinearSegment.b : vExpSegment.b };
+
+	return vGammaColor.rgb;
 }
 
-// These twofunctions use the XBox 360's exact piecewise linear algorithm
-float X360GammaToLinear( float fl360GammaValue )
+// These two functions use the XBox 360's exact piecewise linear algorithm
+float3 X360GammaToLinear( float3 v360GammaColor )
 {
-	float flLinearValue;
+	// This code reduces the asm down to 11 instructions from the 63 instructions in the 360 XDK
+	float4 vTmpMul1 = {	1.0f, 2.0f, 4.0f, 8.0f };
+	float4 vTmpAdd1 = {	0.0f, ( -64.0f / 255.0f ), ( -96.0f / 255.0f ), ( -192.0f / 255.0f ) };
+	float4 vTmpAdd2 = {	0.0f, ( 64.0f / 255.0f ), ( 128.0f / 255.0f ), ( 513.0f / 255.0f ) };
 
-	fl360GammaValue = saturate( fl360GammaValue );
-	if ( fl360GammaValue < ( 96.0f / 255.0f ) )
-	{
-		if ( fl360GammaValue < ( 64.0f / 255.0f ) )
-		{
-			flLinearValue = fl360GammaValue * 255.0f;
-		}
-		else
-		{
-			flLinearValue = fl360GammaValue * ( 255.0f * 2.0f ) - 64.0f;
-			flLinearValue += floor( flLinearValue * ( 1.0f / 512.0f ) );
-		}
-	}
-	else
-	{
-		if( fl360GammaValue < ( 192.0f / 255.0f ) )
-		{
-			flLinearValue = fl360GammaValue * ( 255.0f * 4.0f ) - 256.0f;
-			flLinearValue += floor( flLinearValue * ( 1.0f / 256.0f ) );
-		}
-		else
-		{
-			flLinearValue = fl360GammaValue * ( 255.0f * 8.0f ) - 1024.0f;
-			flLinearValue += floor( flLinearValue * ( 1.0f / 128.0f ) );
-		}
-	}
+	float4 vRed   = ( v360GammaColor.r * vTmpMul1.xyzw * 0.25f ) + ( ( ( vTmpAdd1.xyzw * vTmpMul1.xyzw ) + vTmpAdd2.xyzw ) * 0.25f );
+	float4 vGreen = ( v360GammaColor.g * vTmpMul1.xyzw * 0.25f ) + ( ( ( vTmpAdd1.xyzw * vTmpMul1.xyzw ) + vTmpAdd2.xyzw ) * 0.25f );
+	float4 vBlue  = ( v360GammaColor.b * vTmpMul1.xyzw * 0.25f ) + ( ( ( vTmpAdd1.xyzw * vTmpMul1.xyzw ) + vTmpAdd2.xyzw ) * 0.25f );
 
-	flLinearValue *= 1.0f / 1023.0f;
+	float3 vMax1 = { max( vRed.x, vRed.y ), max( vGreen.x, vGreen.y ), max( vBlue.x, vBlue.y ) };
+	float3 vMax2 = { max( vRed.z, vRed.w ), max( vGreen.z, vGreen.w ), max( vBlue.z, vBlue.w ) };
+	float3 vLinearColor = max( vMax1.rgb, vMax2.rgb );
 
-	flLinearValue = saturate( flLinearValue );
-	return flLinearValue;
+	return vLinearColor.rgb;
 }
+
+#ifndef _PS3
 
 float X360LinearToGamma( float flLinearValue )
 {
+	// This needs to be optimized
 	float fl360GammaValue;
 
 	flLinearValue = saturate( flLinearValue );
@@ -277,10 +342,7 @@ float X360LinearToGamma( float flLinearValue )
 		else
 		{
 			fl360GammaValue = flLinearValue * ( ( 1023.0f /8.0f ) * ( 1.0f / 255.0f ) ) + ( 128.0f /255.0f ); // 1.0 -> 1.0034313725490196078431372549016
-			if ( fl360GammaValue > 1.0f )
-			{
-				fl360GammaValue = 1.0f;
-			}
+			fl360GammaValue = saturate( fl360GammaValue );
 		}
 	}
 
@@ -288,13 +350,100 @@ float X360LinearToGamma( float flLinearValue )
 	return fl360GammaValue;
 }
 
-float SrgbGammaTo360Gamma( float flSrgbGammaValue )
+float3 SrgbGammaTo360Gamma( float3 vSrgbGammaColor )
 {
-	float flLinearValue = SrgbGammaToLinear( flSrgbGammaValue );
-	float fl360GammaValue = X360LinearToGamma( flLinearValue );
-	return fl360GammaValue;
+	return X360LinearToGamma( SrgbGammaToLinear( vSrgbGammaColor.rgb ) );
 }
 
+#endif
+
+// Function to do srgb read in shader code
+#ifndef SHADER_SRGB_READ
+	#define SHADER_SRGB_READ 0
+#endif
+
+float4 tex2Dsrgb( sampler iSampler, float2 iUv )
+{
+	// This function is named as a hint that the texture is meant to be read with
+	// an sRGB->linear conversion. We have to do this in shader code on the 360 sometimes.
+	#if ( SHADER_SRGB_READ == 0 )
+	{
+		// Don't fake the srgb read in shader code
+		return tex2D( iSampler, iUv.xy );
+	}
+	#else
+	{
+		if ( IsX360() )
+		{
+			float4 vTextureValue = tex2D( iSampler, iUv.xy );
+			vTextureValue.rgb = X360GammaToLinear( vTextureValue.rgb );
+			return vTextureValue.rgba;
+		}
+		else
+		{
+			float4 vTextureValue = tex2D( iSampler, iUv.xy );
+			vTextureValue.rgb = SrgbGammaToLinear( vTextureValue.rgb );
+			return vTextureValue.rgba;
+		}
+	}
+	#endif
+}
+
+HALF3 h3tex2Dsrgb( sampler iSampler, float2 iUv )
+{
+	// This function is named as a hint that the texture is meant to be read with
+	// an sRGB->linear conversion. We have to do this in shader code on the 360 sometimes.
+	#if ( SHADER_SRGB_READ == 0 )
+	{
+		// Don't fake the srgb read in shader code
+		return h3tex2D( iSampler, iUv.xy );
+	}
+	#else
+	{
+		if ( IsX360() )
+		{
+			HALF3 vTextureValue = tex2D( iSampler, iUv.xy );
+			vTextureValue.rgb = X360GammaToLinear( vTextureValue.rgb );
+			return vTextureValue.rgb;
+		}
+		else
+		{
+			HALF3 vTextureValue = h3tex2D( iSampler, iUv.xy );
+			vTextureValue.rgb = h3SrgbGammaToLinear( vTextureValue.rgb );
+			return vTextureValue.rgb;
+		}
+	}
+	#endif
+}
+
+HALF4 h4tex2Dsrgb( sampler iSampler, float2 iUv )
+{
+	// This function is named as a hint that the texture is meant to be read with
+	// an sRGB->linear conversion. We have to do this in shader code on the 360 sometimes.
+	#if ( SHADER_SRGB_READ == 0 )
+	{
+		// Don't fake the srgb read in shader code
+		return h4tex2D( iSampler, iUv.xy );
+	}
+	#else
+	{
+		if ( IsX360() )
+		{
+			HALF4 vTextureValue = tex2D( iSampler, iUv.xy );
+			vTextureValue.rgb = X360GammaToLinear( vTextureValue.rgb );
+			return vTextureValue.rgba;
+		}
+		else
+		{
+			HALF4 vTextureValue = h4tex2D( iSampler, iUv.xy );
+			vTextureValue.rgb = h3SrgbGammaToLinear( vTextureValue.rgb );
+			return vTextureValue.rgba;
+		}
+	}
+	#endif
+}
+
+// Tangent transform helper functions
 float3 Vec3WorldToTangent( float3 iWorldVector, float3 iWorldNormal, float3 iWorldTangent, float3 iWorldBinormal )
 {
 	float3 vTangentVector;
@@ -321,6 +470,31 @@ float3 Vec3TangentToWorld( float3 iTangentVector, float3 iWorldNormal, float3 iW
 float3 Vec3TangentToWorldNormalized( float3 iTangentVector, float3 iWorldNormal, float3 iWorldTangent, float3 iWorldBinormal )
 {
 	return normalize( Vec3TangentToWorld( iTangentVector, iWorldNormal, iWorldTangent, iWorldBinormal ) );
+}
+
+// returns 1.0f for no fog, 0.0f for fully fogged
+float CalcRangeFogFactorFixedFunction( float3 worldPos, float3 eyePos, float flFogMaxDensity, float flFogEndOverRange, float flFogOORange )
+{
+	float dist = distance( eyePos.xyz, worldPos.xyz );
+	return max( flFogMaxDensity, ( -dist * flFogOORange ) + flFogEndOverRange );
+}
+
+// returns 0.0f for no fog, 1.0f for fully fogged which is opposite of what fixed function fog expects so that we don't have to do a "1-x" in the pixel shader.
+float CalcRangeFogFactorNonFixedFunction( float3 worldPos, float3 eyePos, float flFogMaxDensity, float flFogEndOverRange, float flFogOORange )
+{
+	float dist = distance( eyePos.xyz, worldPos.xyz );
+	return min( flFogMaxDensity, saturate( flFogEndOverRange + ( dist * flFogOORange ) ) );
+}
+
+float4 TransformFlashlightWorldToTexture( float3 vWorldPos, float4x4 vFlashlightWorldToTexture )
+{
+#ifdef _PS3
+	float4 vSpotTexCoord = mul( vFlashlightWorldToTexture, float4( vWorldPos, 1.0f ) );
+#else // _PS3
+	float4 vSpotTexCoord = mul( float4( vWorldPos, 1.0f ), vFlashlightWorldToTexture );
+#endif // !_PS3
+
+	return vSpotTexCoord;
 }
 
 #endif //#ifndef COMMON_FXC_H_

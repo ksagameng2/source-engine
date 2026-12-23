@@ -121,6 +121,8 @@ public:
 	virtual void SetKeyCodeState( KeyCode code, bool bPressed );
 	virtual void SetMouseCodeState( MouseCode code, MouseCodeState_t state );
 	virtual void UpdateButtonState( const InputEvent_t &event );
+	virtual bool ControllerModeActive() const { return m_bControllerModeActive; }
+	virtual void SetControllerModeActive( bool bActive ) { m_bControllerModeActive = bActive; }
 
 	virtual VPANEL GetAppModalSurface();
 	// set the modal dialog panel.
@@ -302,6 +304,7 @@ private:
 	HInputContext m_hContext; // current input context
 
 	CUtlLinkedList< InputContext_t, HInputContext > m_Contexts;
+	bool m_bControllerModeActive;
 
 #ifdef DO_IME
 	void			*_imeWnd;
@@ -323,6 +326,7 @@ vgui::IInputInternal *g_pInput = &g_Input;
 
 CInputSystem::CInputSystem()
 {
+	m_bControllerModeActive = false;
 	m_nDebugMessages = -1;
 #ifdef DO_IME
 	_imeWnd = null;

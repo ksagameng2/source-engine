@@ -30,7 +30,11 @@ enum VGuiPanel_t
 	PANEL_TOOLS,
 	PANEL_INGAMESCREENS,
 	PANEL_GAMEDLL,
-	PANEL_CLIENTDLL_TOOLS
+	PANEL_CLIENTDLL_TOOLS,
+	PANEL_GAMEUIBACKGROUND, // the console background, shows under all other stuff in 3d engine view
+	PANEL_PUZZLEMAKER,
+	PANEL_TRANSITIONEFFECT,
+	PANEL_STEAMOVERLAY,
 };
 
 // In-game panels are cropped to the current engine viewport size

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -36,7 +36,7 @@ public:
 							CDatatableStack( CSendTablePrecalc *pPrecalc, unsigned char *pStructBase, int objectID );
 
 	// This must be called before accessing properties.
-	void Init( bool bExplicitRoutes=false );
+	void Init( bool bExplicitRoutes=false, bool bLocalNetworkBackDoor=false );
 
 	// The stack is meant to be used by calling SeekToProp with increasing property
 	// numbers.
@@ -76,6 +76,7 @@ protected:
 	int m_ObjectID;
 
 	bool m_bInitted;
+	bool m_bLocalNetworkBackDoor;
 };
 
 inline bool CDatatableStack::IsPropProxyValid(int iProp ) const
@@ -139,6 +140,7 @@ inline unsigned char* UpdateRoutesExplicit_Template( DTStack *pStack, ProxyCalle
 			if ( !pStack->m_pProxies[iProxy] )
 			{
 				*pTest = NULL;
+				pStructBase = NULL;
 				break;
 			}			
 		}
@@ -237,11 +239,11 @@ public:
 class CServerDatatableStack : public CDatatableStack
 {
 public:
-						CServerDatatableStack( CSendTablePrecalc *pPrecalc, unsigned char *pStructBase, int objectID ) :
+						CServerDatatableStack( CSendTablePrecalc *pPrecalc, unsigned char *pStructBase, int objectID, CUtlMemory< CSendProxyRecipients > *pRecipients = NULL ) :
 							CDatatableStack( pPrecalc, pStructBase, objectID )
 						{
 							m_pPrecalc = pPrecalc;
-							m_pRecipients = NULL;
+							m_pRecipients = pRecipients;
 						}
 
 	inline unsigned char*	CallPropProxy( CSendNode *pNode, int iProp, unsigned char *pStructBase )
@@ -269,6 +271,9 @@ public:
 			pRecipients,
 			GetObjectID()
 			);
+
+		if ( m_bLocalNetworkBackDoor && (pRecipients != &s_Recipients) && !pRecipients->m_Bits.IsBitSet( 0 ) )
+			return NULL;
 	
 		return pRet;
 	}
@@ -302,13 +307,26 @@ public:
 		{
 			const SendProp *pProp = pStack->m_pPrecalc->GetDatatableProp( iDatatableProp );
 			
-			return (unsigned char*)pProp->GetDataTableProxyFn()( 
+			CSendProxyRecipients *pRecipients;
+			if ( pStack->m_bLocalNetworkBackDoor && pStack->m_pRecipients && pStack->m_pRecipients->Count() > 0 )
+			{
+				pRecipients = &pStack->m_pRecipients->Element( 0 );
+				pRecipients->SetAllRecipients();
+			}
+			else
+			{
+				pRecipients = &s_Recipients;
+			}
+			unsigned char *pRet = (unsigned char*)pProp->GetDataTableProxyFn()( 
 				pProp,
 				pStructBase, 
 				pStructBase + pProp->GetOffset(), 
-				&s_Recipients,
+				pRecipients,
 				pStack->GetObjectID()
 				);
+			if ( pStack->m_bLocalNetworkBackDoor && (pRecipients != &s_Recipients) && !pRecipients->m_Bits.IsBitSet( 0 ) )
+				return NULL;
+			return pRet;
 		}
 	};
 	

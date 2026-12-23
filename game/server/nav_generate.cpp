@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright � 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -859,7 +859,7 @@ void CNavMesh::RaiseAreasWithInternalObstacles()
 				corner[SOUTH_EAST].y = corner[NORTH_EAST].y + obstacleEndDist;
 				corner[NORTH_WEST].y += obstacleStartDist;
 				corner[NORTH_EAST].y += obstacleStartDist;
-				::V_swap( obstacleZ[0], obstacleZ[1] );			// swap left and right Z heights for obstacle so we can run common code below
+				V_swap( obstacleZ[0], obstacleZ[1] );			// swap left and right Z heights for obstacle so we can run common code below
 				break;
 			case EAST:
 				corner[NORTH_EAST].x = corner[NORTH_WEST].x + obstacleEndDist;
@@ -871,7 +871,7 @@ void CNavMesh::RaiseAreasWithInternalObstacles()
 				corner[SOUTH_WEST].x = corner[SOUTH_EAST].x - obstacleEndDist;				
 				corner[NORTH_EAST].x -= obstacleStartDist;
 				corner[SOUTH_EAST].x -= obstacleStartDist;
-				::V_swap( obstacleZ[0], obstacleZ[1] );			// swap left and right Z heights for obstacle so we can run common code below
+				V_swap( obstacleZ[0], obstacleZ[1] );			// swap left and right Z heights for obstacle so we can run common code below
 				break;
 			}
 
@@ -882,11 +882,9 @@ void CNavMesh::RaiseAreasWithInternalObstacles()
 			corner[SOUTH_WEST].z = obstacleZ[0];
 			
 			// move the area
-			RemoveNavArea( area );
 			area->Build( corner[NORTH_WEST], corner[NORTH_EAST], corner[SOUTH_EAST], corner[SOUTH_WEST] );
 			Assert( !area->IsDegenerate() );
-			AddNavArea( area );
-
+//			AddToSelectedSet( area );
 			// remove side-to-side connections if there are any so AI does try to do things like run along fencetops
 			area->RemoveOrthogonalConnections( obstacleDir );
 			area->SetAttributes( area->GetAttributes() | NAV_MESH_NO_MERGE | NAV_MESH_OBSTACLE_TOP );
@@ -1084,8 +1082,8 @@ bool CNavMesh::CreateObstacleTopAreaIfNecessary( CNavArea *area, CNavArea *areaO
 			// for south and west, swap "start" and "end" values of edges so we can use common code below
 			if ( dir == SOUTH || dir == WEST )
 			{
-				::V_swap( obstacleHeightStart, obstacleHeightEnd );
-				::V_swap( zStart, zEnd );
+				V_swap( obstacleHeightStart, obstacleHeightEnd );
+				V_swap( zStart, zEnd );
 			}					
 
 			// Enforce min area width for new area
@@ -1883,10 +1881,6 @@ void CNavMesh::StitchAreaIntoMesh( CNavArea *area, NavDirType dir, Functor &func
 */
 inline bool CheckCliff( const Vector *fromPos, NavDirType dir, bool bExhaustive = true )
 {
-	// cliffs are half-baked, not used by any existing AI, and create poorly behaved nav areas (ie: long, thin, strips) (MSB 8/7/09)
-	return false;
-
-
 	Vector toPos( fromPos->x, fromPos->y, fromPos->z );
 	AddDirectionVector( &toPos, dir, GenerationStepSize );
 
@@ -3763,10 +3757,10 @@ bool CNavMesh::UpdateGeneration( float maxTime )
 
 			Msg( "Finding sniper spots...DONE\n" );
 
-			m_generationState = COMPUTE_MESH_VISIBILITY;
-			m_generationIndex = 0;
-			BeginVisibilityComputations();
-			Msg( "Computing mesh visibility...\n" );
+				m_generationState = COMPUTE_MESH_VISIBILITY;
+				m_generationIndex = 0;
+				BeginVisibilityComputations();
+				Msg( "Computing mesh visibility...\n" );
 		
 			return true;
 		}
@@ -3967,6 +3961,7 @@ bool CNavMesh::UpdateGeneration( float maxTime )
 			m_generationIndex = 0;
 			ConVarRef mat_queue_mode( "mat_queue_mode" );
 			mat_queue_mode.SetValue( -1 );
+
 			host_thread_mode.SetValue( m_hostThreadModeRestoreValue );	// restore this
 			return true;
 		}

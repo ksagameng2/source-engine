@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright � 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -7,7 +7,7 @@
 //
 // This file contains a little interface to deal with static prop collisions
 //
-//=============================================================================//
+//===========================================================================//
 
 #ifndef STATICPROPMGR_H
 #define STATICPROPMGR_H
@@ -68,7 +68,9 @@ public:
 	// Returns the static prop index (useful for networking)
 	virtual int GetStaticPropIndex( IHandleEntity *pHandleEntity ) const = 0;
 
-	virtual bool PropHasBakedLightingDisabled( IHandleEntity *pHandleEntity) const = 0;
+	virtual void ConfigureSystemLevel( int nCPULevel, int nGPULevel ) = 0;
+
+	virtual void RestoreStaticProps() = 0;
 };
 
 

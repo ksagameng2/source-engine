@@ -1,0 +1,72 @@
+#! /usr/bin/env python
+# encoding: utf-8
+
+from waflib import Utils
+import os
+
+top = '.'
+PROJECT_NAME = 'tomt'
+
+def options(opt):
+	# stub
+	return
+
+def configure(conf):
+	conf.define('TOGL_DLL_EXPORT',1)
+	conf.env.append_unique('DEFINES',['strncpy=use_Q_strncpy_instead',
+		'_snprintf=use_Q_snprintf_instead'])
+
+def build(bld):
+	source = [
+		'linuxwin/dxasm2mt.cpp',
+		'metal/TomtBlitAndClear.cpp',
+		'metal/TomtPipelineManager.cpp',
+		'metal/TomtRenderPassPlanner.cpp',
+		'metal/TomtUploadRing.cpp',
+		'../appframework/MetalRenderer.cpp',
+		'linuxwin/dxabstract.cpp',
+		'linuxwin/glentrypoints.cpp',	
+		'linuxwin/glmgr.cpp',			
+		'linuxwin/glmgrbasics.cpp',	
+		'linuxwin/cglmtex.cpp',		
+		'linuxwin/cglmfbo.cpp',		
+		'linuxwin/cglmprogram.cpp',	
+		'linuxwin/cglmbuffer.cpp',	
+		'linuxwin/cglmquery.cpp',
+		'linuxwin/asanstubs.cpp'
+	]
+	if bld.env.DEST_OS == "darwin" and not bld.env.IOS:
+		source += [
+			'linuxwin/glmgrcocoa.mm',
+		]
+
+	includes = [
+		'.',
+		'../public',
+		'../public/tier0',
+		'../public/tier1',
+		'../public/metal-cpp'
+	] + bld.env.INCLUDES_SDL2
+
+	defines = []
+
+	libs = ['tier0','tier1','tier2','vstdlib','mathlib']
+
+	libs += ["FOUNDATION", "METAL", "QUARTZCORE", "OPENGL"]
+
+	install_path = bld.env.LIBDIR
+
+	bld.shlib(
+		source   = source,
+		target   = PROJECT_NAME,
+		name     = PROJECT_NAME,
+		features = 'c cxx',
+		includes = includes,
+		defines  = defines,
+		cxxflags = ['-std=c++17'],
+		use      = libs,
+		install_path = install_path,
+		subsystem = bld.env.MSVC_SUBSYSTEM,
+		idx      = bld.get_taskgen_count()
+	)
+

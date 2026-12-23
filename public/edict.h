@@ -59,6 +59,7 @@ public:
 	bool			teamplay;
 	// current maxentities
 	int				maxEntities;
+	edict_t			*pEdicts;
 
 	int				serverCount;
 };
@@ -67,6 +68,7 @@ inline CGlobalVars::CGlobalVars( bool bIsClient ) :
 	CGlobalVarsBase( bIsClient )
 {
 	serverCount = 0;
+	pEdicts = NULL;
 }
 
 

@@ -197,6 +197,9 @@ public:	// INetChannel interface
 	// Max # of payload bytes before we must split/fragment the packet
 	virtual void	SetMaxRoutablePayloadSize( int nSplitSize );
 	virtual int	GetMaxRoutablePayloadSize();
+	virtual bool	SetActiveChannel( INetChannel *pNewChannel );
+	virtual void	AttachSplitPlayer( int nSplitPlayerSlot, INetChannel *pChannel );
+	virtual void	DetachSplitPlayer( int nSplitPlayerSlot );
 
 	virtual int		GetProtocolVersion();
 
@@ -212,7 +215,28 @@ public:
 	void		DecrementQueuedPackets();
 	bool		HasQueuedPackets() const;
 
+public:
+	enum EBufType
+	{
+		BUF_RELIABLE = 0,
+		BUF_UNRELIABLE,
+		BUF_VOICE
+	};
+
+	bf_write &GetBuffer( EBufType eBufType );
+
 private:
+	struct SplitPlayer_t
+	{
+		SplitPlayer_t() : m_nSlot( -1 ), m_pChannel( NULL ) {}
+		int			m_nSlot;
+		INetChannel *m_pChannel;
+
+		static bool Less( const SplitPlayer_t &lhs, const SplitPlayer_t &rhs )
+		{
+			return lhs.m_nSlot < rhs.m_nSlot;
+		}
+	};
 	
 	void	FlowReset( void );
 	void	FlowUpdate( int flow, int addbytes  );
@@ -243,6 +267,14 @@ private:
 	void	SendTCPData( void );
 
 	INetMessage *FindMessage(int type);
+
+	char const *GetBufferDebugName( EBufType eBufType );
+
+	// If we have "slave" channels with data, this adds the appropriate NET_SplitScreenUser guards and combines the payloads
+	void	SplitUserCombineForSending();
+	void	MergeSplitUserBuffers( EBufType eBufType, bf_write &outbuf );
+	void	MaybeAppendBuffer( EBufType eBufType, bf_write &out, SplitPlayer_t &sp, bf_write &src, int *pnCurrentSlot );
+	void	ChangeSplitUser( bf_write &out, int slot );
 
 	static bool HandleUpload( dataFragments_t *data, INetChannelHandler *MessageHandler );
 
@@ -348,6 +380,11 @@ public:
 	bool						m_bStreamContainsChallenge;  // true if PACKET_FLAG_CHALLENGE was set when receiving packets from the sender
 
 	int							m_nProtocolVersion;		// PROTOCOL_VERSION if we're not playing a demo - otherwise, whatever was in the demo header's networkprotocol if the CNetChan instance was created by a demo player.
+
+	// For split screen support, if we get a message saying we're focusing on another client, then we need to switch to the appropriate handler objects
+	INetChannel					*m_pActiveChannel;
+
+	CUtlRBTree< SplitPlayer_t >	m_SplitPlayers;
 };
 
 

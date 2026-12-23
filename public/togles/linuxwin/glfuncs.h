@@ -65,11 +65,14 @@ GL_FUNC(OpenGL,true,GLenum,glClientWaitSync,(GLsync a, GLbitfield b, GLuint64 c)
 GL_FUNC_VOID(OpenGL,true,glWaitSync,(GLsync a, GLbitfield b, GLuint64 c),(a,b,c))
 GL_FUNC_VOID(OpenGL,true,glDeleteSync,(GLsync a),(a))
 GL_FUNC(OpenGL,true,GLsync,glFenceSync,(GLenum a, GLbitfield b),(a,b))
-#ifndef ANGLE //ifndef OSX // 10.6/GL 2.1 compatability
+#ifndef IOS //ifndef OSX // 10.6/GL 2.1 compatability
 GL_FUNC_VOID(OpenGL,true,glDrawRangeElementsBaseVertex,(GLenum a,GLuint b,GLuint c,GLsizei d,GLenum e,const GLvoid *f, GLenum g),(a,b,c,d,e,f,g))
 #elif ANGLE
 GL_FUNC_VOID(OpenGL,true,glDrawRangeElementsBaseVertexOES,(GLenum a,GLuint b,GLuint c,GLsizei d,GLenum e,const GLvoid *f, GLenum g),(a,b,c,d,e,f,g))
+GL_FUNC_VOID(OpenGL,true,glRequestExtensionANGLE,(const char *a),(a))
+GL_FUNC_VOID(OpenGL,true,glGetTexLevelParameterivANGLE,(GLenum a,GLint b,GLenum c,GLint *d),(a,b,c,d))
 #endif
+
 GL_FUNC_VOID(OpenGL,true,glEnable,(GLenum a),(a))
 GL_FUNC_VOID(OpenGL,true,glEnableVertexAttribArray,(GLuint a),(a))
 GL_FUNC_VOID(OpenGL,true,glFinish,(void),())
@@ -108,7 +111,6 @@ GL_FUNC_VOID(OpenGL,true,glClientActiveTexture,(GLenum a),(a))
 GL_FUNC_VOID(OpenGL,true,glStencilOpSeparate,(GLenum a,GLenum b,GLenum c,GLenum d),(a,b,c,d))
 GL_FUNC_VOID(OpenGL,true,glStencilFuncSeparate,(GLenum a,GLenum b,GLint c,GLuint d),(a,b,c,d))
 GL_FUNC_VOID(OpenGL,true,glGetTexLevelParameteriv,(GLenum a,GLint b,GLenum c,GLint *d),(a,b,c,d))
-GL_FUNC_VOID(OpenGL,true,glGetTexLevelParameterivANGLE,(GLenum a,GLint b,GLenum c,GLint *d),(a,b,c,d))
 GL_EXT(GL_EXT_framebuffer_object,-1,-1)
 GL_EXT(GL_EXT_framebuffer_blit,-1,-1)
 GL_EXT(GL_APPLE_fence,-1,-1)

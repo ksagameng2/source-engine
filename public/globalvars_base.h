@@ -24,6 +24,8 @@ public:
 	
 	// This can be used to filter debug output or to catch the client or server in the act.
 	bool IsClient() const;
+	bool IsRemoteClient() const { return m_bRemoteClient; }
+	bool m_bRemoteClient = false;
 
 	// for encoding m_flSimulationTime, m_flAnimTime
 	int GetNetworkBase( int nTick, int nEntity );

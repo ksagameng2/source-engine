@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -17,6 +17,10 @@ END_DATADESC();
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
+CAI_HolsterBehavior::CAI_HolsterBehavior()
+{
+	// m_AssaultCue = CUE_NO_ASSAULT;
+}
 
 
 //-----------------------------------------------------------------------------

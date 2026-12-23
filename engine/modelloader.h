@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright � 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -13,10 +13,10 @@
 struct model_t;
 class IMaterial;
 class IFileList;
-class IModelLoadCallback;
 
-#include "utlmemory.h"
 
+#include "tier1/utlmemory.h"
+#include "engine/ivmodelinfo.h"
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -41,12 +41,9 @@ public:
 		FMODELLOADER_STATICPROP	= (1<<4),
 		// The model is a detail prop
 		FMODELLOADER_DETAILPROP = (1<<5),
-		// The model is dynamically loaded
-		FMODELLOADER_DYNSERVER = (1<<6),
-		FMODELLOADER_DYNCLIENT = (1<<7),
-		FMODELLOADER_DYNAMIC = FMODELLOADER_DYNSERVER | FMODELLOADER_DYNCLIENT,
-
-		FMODELLOADER_REFERENCEMASK = (FMODELLOADER_SERVER | FMODELLOADER_CLIENT | FMODELLOADER_CLIENTDLL | FMODELLOADER_STATICPROP | FMODELLOADER_DETAILPROP | FMODELLOADER_DYNAMIC ),
+		// The model is the simple version of the world geometry
+		FMODELLOADER_SIMPLEWORLD = (1<<6),
+		FMODELLOADER_REFERENCEMASK = (FMODELLOADER_SERVER | FMODELLOADER_CLIENT | FMODELLOADER_CLIENTDLL | FMODELLOADER_STATICPROP | FMODELLOADER_DETAILPROP | FMODELLOADER_SIMPLEWORLD ),
 
 		// The model was touched by the preload method
 		FMODELLOADER_TOUCHED_BY_PRELOAD = (1<<15),
@@ -86,14 +83,11 @@ public:
 	virtual void		UnreferenceModel( model_t *model, REFERENCETYPE referencetype ) = 0;
 	// Unmasks the specified reference type across all models
 	virtual void		UnreferenceAllModels( REFERENCETYPE referencetype ) = 0;
-	// Set all models to last loaded on server count -1
-	virtual void		ResetModelServerCounts() = 0;
 
 	// For any models with referencetype blank, frees all memory associated with the model
 	//  and frees up the models slot
 	virtual void		UnloadUnreferencedModels( void ) = 0;
 	virtual void		PurgeUnusedModels( void ) = 0;
-	virtual void		UnloadModel( model_t *pModel ) = 0;
 
 	// On the client only, there is some information that is computed at the time we are just
 	//  about to render the map the first time.  If we don't change/unload the map, then we
@@ -108,7 +102,7 @@ public:
 	virtual void		Print( void ) = 0;
 
 	// Validate version/header of a .bsp file
-	virtual bool		Map_IsValid( char const *mapname, bool bQuiet = false ) = 0;
+	virtual bool		Map_IsValid( char const *pBaseMapName, bool bQuiet = false ) = 0;
 
 	// Recomputes surface flags
 	virtual void		RecomputeSurfaceFlags( model_t *mod ) = 0;
@@ -122,41 +116,10 @@ public:
 	virtual bool		LastLoadedMapHasHDRLighting( void ) = 0;
 
 	// See CL_HandlePureServerWhitelist for what this is for.
-	virtual void ReloadFilesInList( IFileList *pFilesToReload ) = 0;
-
-	virtual const char *GetActiveMapName( void ) = 0;
-
-	// Called by app system once per frame to poll and update dynamic models
-	virtual void		UpdateDynamicModels() = 0;
-
-	// Called by server and client engine code to flush unreferenced dynamic models
-	virtual void		FlushDynamicModels() = 0;
-
-	// Called by server and client engine code to flush unreferenced dynamic models
-	virtual void		ForceUnloadNonClientDynamicModels() = 0;
-
-	// Called by client code to load dynamic models, instead of GetModelForName.
-	virtual model_t		*GetDynamicModel( const char *name, bool bClientOnly ) = 0;
-
-	// Called by client code to query dynamic model state
-	virtual bool		IsDynamicModelLoading( model_t *pModel, bool bClientOnly ) = 0;
-
-	// Called by client code to refcount dynamic models
-	virtual void		AddRefDynamicModel( model_t *pModel, bool bClientSideRef ) = 0;
-	virtual void		ReleaseDynamicModel( model_t *pModel, bool bClientSideRef ) = 0;
-
-	// Called by client code
-	virtual bool		RegisterModelLoadCallback( model_t *pModel, bool bClientOnly, IModelLoadCallback *pCallback, bool bCallImmediatelyIfLoaded = true ) = 0;
-
-	// Called by client code or IModelLoadCallback destructor
-	virtual void		UnregisterModelLoadCallback( model_t *pModel, bool bClientOnly, IModelLoadCallback *pCallback ) = 0;
-
-	virtual void		Client_OnServerModelStateChanged( model_t *pModel, bool bServerLoaded ) = 0;
+	virtual void		ReloadFilesInList( IFileList *pFilesToReload ) = 0;
 };
 
 extern IModelLoader *modelloader;
-
-
 
 //-----------------------------------------------------------------------------
 // Purpose: Loads the lump to temporary memory and automatically cleans up the
@@ -166,7 +129,7 @@ extern IModelLoader *modelloader;
 class CMapLoadHelper
 {
 public:
-						CMapLoadHelper( int lumpToLoad );
+						CMapLoadHelper( int lumpToLoad, bool bUncompress = true );
 						~CMapLoadHelper( void );
 
 	// Get raw memory pointer
@@ -174,9 +137,13 @@ public:
 	int					LumpSize( void );
 	int					LumpOffset( void );
 	int					LumpVersion() const;
-	const char			*GetMapName( void );
+	const char			*GetMapPathName( void );
 	char				*GetLoadName( void );
+	char				*GetDiskName( void );
 	struct worldbrushdata_t	*GetMap( void );
+	// use these to explicitly manage compressed lumps (by default, decompression is done transparently):
+	int					UncompressedLumpSize( void );
+	void				UncompressLump( void *pExternalBuffer = NULL );
 
 	// Global setup/shutdown
 	static void			Init( model_t *pMapModel, const char *pLoadname );
@@ -202,17 +169,20 @@ private:
 	byte				*m_pRawData;
 	byte				*m_pData;
 	byte				*m_pUncompressedData;
+	int					m_nUncompressedLumpSize;
+	bool				m_bUncompressedDataExternal;
 
 	// Handling for lump files
 	int					m_nLumpID;
 	char				m_szLumpFilename[MAX_PATH];
 };
 
+
 //-----------------------------------------------------------------------------
 // Recomputes translucency for the model...
 //-----------------------------------------------------------------------------
+RenderableTranslucencyType_t Mod_ComputeTranslucencyType( model_t* mod, int nSkin, int nBody );
 
-void Mod_RecomputeTranslucency( model_t* mod, int nSkin, int nBody, void /*IClientRenderable*/ *pClientRenderable, float fInstanceAlphaModulate );
 
 //-----------------------------------------------------------------------------
 // game lumps
@@ -230,8 +200,6 @@ int Mod_GetModelMaterials( model_t* mod, int count, IMaterial** ppMaterial );
 
 bool Mod_MarkWaterSurfaces( model_t *pModel );
 
-void Mod_SetMaterialVarFlag( model_t *pModel, unsigned int flag, bool on );
-
 //-----------------------------------------------------------------------------
 // Hooks the cache notify into the MDL cache system 
 //-----------------------------------------------------------------------------
@@ -242,6 +210,19 @@ void DisconnectMDLCacheNotify( );
 // Initialize studiomdl state
 //-----------------------------------------------------------------------------
 void InitStudioModelState( model_t *pModel );
+
+//-----------------------------------------------------------------------------
+// Convert the full bsp name into the actual platform bsp name
+//-----------------------------------------------------------------------------
+char *GetMapPathNameOnDisk( char *pDiskName, const char *pFullMapName, unsigned int nDiskNameSize );
+
+// has the lightstyle lighting changed since last updated?
+bool Mod_NeedsLightstyleUpdate( model_t *pModel );
+
+// set the material system config for hdr or not
+void EnableHDR( bool bEnable );
+
+void DeallocateLightingData( worldbrushdata_t *pBrushData );
 
 extern bool g_bLoadedMapHasBakedPropLighting;
 extern bool g_bBakedPropLightingNoSeparateHDR;

@@ -1,0 +1,35 @@
+//-----------------------------------------------------------------------------
+//	MATHLIB.VPC
+//
+//	Project Script
+//-----------------------------------------------------------------------------
+
+$macro SRCDIR		".."
+
+$include "$SRCDIR\vpc_scripts\source_lib_base.vpc"
+
+
+$Configuration
+{
+	$Compiler
+	{
+		$AdditionalIncludeDirectories	"$BASE;..\public"
+	}
+}
+
+$Project "bonesetup"
+{
+	$Folder	"Source Files"
+	{
+		$File	"bone_setup.cpp"
+		$File	"bone_ik.cpp"
+		$File	"bone_utils.cpp"
+		$File	"bone_decode.cpp"
+		$File	"bone_constraint.cpp"
+	}
+
+	$Folder	"Public Header Files"
+	{
+		$File	"$SRCDIR\public\bone_setup.h"			[$WIN32||$POSIX]		
+	}
+}

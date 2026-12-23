@@ -31,6 +31,7 @@ public:
 	~ImagePanel();
 
 	virtual void SetImage(IImage *image);
+	int GetFrame() const { return 0; }
 	virtual void SetImage(const char *imageName);
 	virtual IImage *GetImage();
 	char *GetImageName();

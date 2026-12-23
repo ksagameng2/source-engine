@@ -49,7 +49,7 @@ ConVar default_fov( "default_fov", "90", FCVAR_CHEAT );
 
 ConVar dod_playwinmusic( "dod_playwinmusic", "1", FCVAR_ARCHIVE );
 
-IClientMode *g_pClientMode = NULL;
+IClientMode *GetClientMode() = NULL;
 
 void MsgFunc_KillCam(bf_read &msg) 
 {
@@ -106,14 +106,14 @@ IVModeManager *modemanager = ( IVModeManager * )&g_ModeManager;
 
 void CDODModeManager::Init()
 {
-	g_pClientMode = GetClientModeNormal();
+	GetClientMode() = GetClientModeNormal();
 	
 	PanelMetaClassMgr()->LoadMetaClassDefinitionFile( SCREEN_FILE );
 }
 
 void CDODModeManager::LevelInit( const char *newmap )
 {
-	g_pClientMode->LevelInit( newmap );
+	GetClientMode()->LevelInit( newmap );
 
 #if !defined( NO_ENTITY_PREDICTION )
 	if ( g_nKillCamMode > OBS_MODE_NONE )
@@ -129,7 +129,7 @@ void CDODModeManager::LevelInit( const char *newmap )
 
 void CDODModeManager::LevelShutdown( void )
 {
-	g_pClientMode->LevelShutdown();
+	GetClientMode()->LevelShutdown();
 }
 
 //-----------------------------------------------------------------------------

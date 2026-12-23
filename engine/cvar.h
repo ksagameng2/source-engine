@@ -32,7 +32,7 @@ public:
 
 	// Writes lines containing "set variable value" for all variables
 	// with the archive flag set to true.
-	void WriteVariables( CUtlBuffer &buff, bool bAllVars );
+	void WriteVariables( CUtlBuffer *buff, const int iSplitscreenSlot = -1, bool bSlotRequired = false, void *pConvarsList = 0 );
 
 	// Returns the # of cvars with the server flag set.
 	int	CountVariablesWithFlags( int flags );
@@ -66,3 +66,5 @@ extern CCvarUtilities *cv;
 
 
 #endif // CVAR_H
+
+void ResetGameConVarsToDefaults( void );

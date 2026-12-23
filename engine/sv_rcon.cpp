@@ -595,7 +595,7 @@ bool CRConServer::HandleFailedRconAuth( const netadr_t & adr )
 	if ( failedRcon->badPasswordCount > sv_rcon_maxfailures.GetInt() )
 	{
 		ConMsg( "Banning %s for rcon hacking attempts\n", failedRcon->adr.ToString( true ) );
-		Cbuf_AddText( va( "addip %i %s\n", sv_rcon_banpenalty.GetInt(), failedRcon->adr.ToString( true ) ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "addip %i %s\n", sv_rcon_banpenalty.GetInt(), failedRcon->adr.ToString( true ) ) );
 		Cbuf_Execute();
 		return true;
 	}
@@ -612,7 +612,7 @@ bool CRConServer::HandleFailedRconAuth( const netadr_t & adr )
 	if ( recentFailures > sv_rcon_minfailures.GetInt() )
 	{
 		ConMsg( "Banning %s for rcon hacking attempts\n", failedRcon->adr.ToString( true ) );
-		Cbuf_AddText( va( "addip %i %s\n", sv_rcon_banpenalty.GetInt(), failedRcon->adr.ToString( true ) ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "addip %i %s\n", sv_rcon_banpenalty.GetInt(), failedRcon->adr.ToString( true ) ) );
 		Cbuf_Execute();
 		return true;
 	}

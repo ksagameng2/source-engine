@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -6,7 +6,8 @@
 
 #include "cbase.h"
 
-#include "BasePropDoor.h"
+#include "game_timescale_shared.h"
+#include "basepropdoor.h"
 #include "portal_player.h"
 #include "te_effect_dispatch.h"
 #include "gameinterface.h"
@@ -21,11 +22,26 @@
 #include "weapon_portalgun_shared.h"
 #include "physicsshadowclone.h"
 #include "particle_parse.h"
+#include "portal_mp_gamerules.h"
 
+#ifdef PORTAL2
+#include "portal2/info_placement_helper.h"
+#endif // PORTAL2
 
 #define BLAST_SPEED_NON_PLAYER 1000.0f
 #define BLAST_SPEED 3000.0f
 
+#if defined( PORTAL2 ) && defined( USE_SLOWTIME )
+extern ConVar slowtime_speed;
+#endif // PORTAL2 && USE_SLOWTIME
+
+const char *CWeaponPortalgun::s_szGunEffectsThinkContext = "CWeaponPortalgun::GunEffectsThink";
+const char *CWeaponPortalgun::s_szTogglePotatosThinkContext = "CWeaponPortalgun::TogglePotatosThink";
+
+bool UTIL_TimeScaleIsNonStandard( void )
+{
+	return ( GameTimescale()->GetCurrentTimescale() != 1.0f );
+}
 
 IMPLEMENT_NETWORKCLASS_ALIASED( WeaponPortalgun, DT_WeaponPortalgun )
 
@@ -34,30 +50,36 @@ BEGIN_NETWORK_TABLE( CWeaponPortalgun, DT_WeaponPortalgun )
 	SendPropBool( SENDINFO( m_bCanFirePortal2 ) ),
 	SendPropInt( SENDINFO( m_iLastFiredPortal ) ),
 	SendPropBool( SENDINFO( m_bOpenProngs ) ),
-	SendPropFloat( SENDINFO( m_fCanPlacePortal1OnThisSurface ) ),
-	SendPropFloat( SENDINFO( m_fCanPlacePortal2OnThisSurface ) ),
 	SendPropFloat( SENDINFO( m_fEffectsMaxSize1 ) ), // HACK HACK! Used to make the gun visually change when going through a cleanser!
 	SendPropFloat( SENDINFO( m_fEffectsMaxSize2 ) ),
 	SendPropInt( SENDINFO( m_EffectState ) ),
+	SendPropEHandle( SENDINFO( m_hPrimaryPortal ) ),
+	SendPropEHandle( SENDINFO( m_hSecondaryPortal ) ),
+	SendPropVector( SENDINFO( m_vecBluePortalPos ) ),
+	SendPropVector( SENDINFO( m_vecOrangePortalPos ) ),
 END_NETWORK_TABLE()
 
 BEGIN_DATADESC( CWeaponPortalgun )
 
 	DEFINE_KEYFIELD( m_bCanFirePortal1, FIELD_BOOLEAN, "CanFirePortal1" ),
 	DEFINE_KEYFIELD( m_bCanFirePortal2, FIELD_BOOLEAN, "CanFirePortal2" ),
+	DEFINE_KEYFIELD( m_bShowingPotatos, FIELD_BOOLEAN, "ShowingPotatos" ),
+	DEFINE_KEYFIELD( m_nStartingTeamNum, FIELD_INTEGER, "StartingTeamNum" ),
 	DEFINE_FIELD( m_iLastFiredPortal, FIELD_INTEGER ),
 	DEFINE_FIELD( m_bOpenProngs, FIELD_BOOLEAN ),
-	DEFINE_FIELD( m_fCanPlacePortal1OnThisSurface, FIELD_FLOAT ),
-	DEFINE_FIELD( m_fCanPlacePortal2OnThisSurface, FIELD_FLOAT ),
 	DEFINE_FIELD( m_fEffectsMaxSize1, FIELD_FLOAT ),
 	DEFINE_FIELD( m_fEffectsMaxSize2, FIELD_FLOAT ),
 	DEFINE_FIELD( m_EffectState, FIELD_INTEGER ),
-	DEFINE_FIELD( m_iPortalLinkageGroupID, FIELD_CHARACTER	),
+	DEFINE_FIELD( m_iPortalLinkageGroupID, FIELD_CHARACTER ),
+	DEFINE_FIELD( m_hFreezeEntity, FIELD_EHANDLE ),
+
+	DEFINE_FIELD( m_vecBluePortalPos, FIELD_VECTOR ),
+	DEFINE_FIELD( m_vecOrangePortalPos, FIELD_VECTOR ),
 
 	DEFINE_INPUTFUNC( FIELD_VOID, "ChargePortal1", InputChargePortal1 ),
 	DEFINE_INPUTFUNC( FIELD_VOID, "ChargePortal2", InputChargePortal2 ),
-	DEFINE_INPUTFUNC( FIELD_VOID, "FirePortal1", FirePortal1 ),
-	DEFINE_INPUTFUNC( FIELD_VOID, "FirePortal2", FirePortal2 ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "FirePortal1", FirePortal1Helper ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "FirePortal2", FirePortal2Helper ),
 	DEFINE_INPUTFUNC( FIELD_VECTOR, "FirePortalDirection1", FirePortalDirection1 ),
 	DEFINE_INPUTFUNC( FIELD_VECTOR, "FirePortalDirection2", FirePortalDirection2 ),
 
@@ -66,7 +88,8 @@ BEGIN_DATADESC( CWeaponPortalgun )
 	DEFINE_OUTPUT ( m_OnFiredPortal1, "OnFiredPortal1" ),
 	DEFINE_OUTPUT ( m_OnFiredPortal2, "OnFiredPortal2" ),
 
-	DEFINE_FUNCTION( Think ),
+	DEFINE_THINKFUNC( GunEffectsThink ),
+	DEFINE_THINKFUNC( TogglePotatosThink ),
 
 END_DATADESC()
 
@@ -84,17 +107,24 @@ void CWeaponPortalgun::Spawn( void )
 
 	BaseClass::Spawn();
 
-	SetThink( &CWeaponPortalgun::Think );
-	SetNextThink( gpGlobals->curtime + 0.1 );
+	SetThink( NULL );
+	SetContextThink( &CWeaponPortalgun::GunEffectsThink, gpGlobals->curtime + 0.1, s_szGunEffectsThinkContext );
 
 	if( GameRules()->IsMultiplayer() )
 	{
 		CBaseEntity *pOwner = GetOwner();
 		if( pOwner && pOwner->IsPlayer() )
+		{
 			m_iPortalLinkageGroupID = pOwner->entindex();
+
+			m_hPrimaryPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, false, true );
+			m_hSecondaryPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, true, true );
+		}
 
 		Assert( (m_iPortalLinkageGroupID >= 0) && (m_iPortalLinkageGroupID < 256) );
 	}	
+
+	ChangeTeam( m_nStartingTeamNum );
 }
 
 void CWeaponPortalgun::Activate()
@@ -112,10 +142,17 @@ void CWeaponPortalgun::Activate()
 		OpenProngs( ( pHeldObject ) ? ( true ) : ( false ) );
 
 		if( GameRules()->IsMultiplayer() )
+		{
 			m_iPortalLinkageGroupID = pPlayer->entindex();
+
+			m_hPrimaryPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, false, true );
+			m_hSecondaryPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, true, true );
+		}
 
 		Assert( (m_iPortalLinkageGroupID >= 0) && (m_iPortalLinkageGroupID < 256) );
 	}
+
+	UpdatePortalAssociation();
 
 	// HACK HACK! Used to make the gun visually change when going through a cleanser!
 	m_fEffectsMaxSize1 = 4.0f;
@@ -132,11 +169,63 @@ void CWeaponPortalgun::OnPickedUp( CBaseCombatCharacter *pNewOwner )
 		Assert( (m_iPortalLinkageGroupID >= 0) && (m_iPortalLinkageGroupID < 256) );
 	}
 
+	m_hPrimaryPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, false, true );
+	m_hSecondaryPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, true, true );
+
+	ChangeTeam( pNewOwner->GetTeamNumber() );
+
+	EmitSound( "Portal.PortalgunActivate" );
+
 	BaseClass::OnPickedUp( pNewOwner );		
 }
 
+void CWeaponPortalgun::ChangeTeam( int iTeamNum )
+{
+	BaseClass::ChangeTeam( iTeamNum );
+
+	if( m_hPrimaryPortal )
+	{
+		m_hPrimaryPortal->ChangeTeam( iTeamNum );
+	}
+
+	if( m_hSecondaryPortal )
+	{
+		m_hSecondaryPortal->ChangeTeam( iTeamNum );
+	}
+}
+
+void CWeaponPortalgun::SetLinkageGroupID( unsigned char iNewID )
+{
+	m_iPortalLinkageGroupID = iNewID;
+
+	m_hPrimaryPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, false, true );
+	m_hSecondaryPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, true, true );
+}
+
+void CWeaponPortalgun::UpdatePortalAssociation( void )
+{
+	CProp_Portal *pPrimaryPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, false );
+	if ( !pPrimaryPortal || !pPrimaryPortal->IsActive() )
+	{
+		m_vecBluePortalPos = vec3_invalid;
+		if ( GetLastFiredPortal() == 1 )
+			SetLastFiredPortal( 0 );
+	}
+
+	CProp_Portal *pSecondaryPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, true );
+	if ( !pSecondaryPortal || !pSecondaryPortal->IsActive() )
+	{
+		m_vecOrangePortalPos = vec3_invalid;
+		if ( GetLastFiredPortal() == 2 )
+			SetLastFiredPortal( 0 );
+	}
+}
+
+
 void CWeaponPortalgun::CreateSounds()
 {
+#if 0
+	// Why are we playing a sound at zero volume?
 	if (!m_pMiniGravHoldSound)
 	{
 		CSoundEnvelopeController &controller = CSoundEnvelopeController::GetController();
@@ -146,6 +235,7 @@ void CWeaponPortalgun::CreateSounds()
 		m_pMiniGravHoldSound = controller.SoundCreate( filter, entindex(), "Weapon_Portalgun.HoldSound" );
 		controller.Play( m_pMiniGravHoldSound, 0, 100 );
 	}
+#endif 
 }
 
 void CWeaponPortalgun::StopLoopingSounds()
@@ -156,18 +246,6 @@ void CWeaponPortalgun::StopLoopingSounds()
 	m_pMiniGravHoldSound = NULL;
 
 	BaseClass::StopLoopingSounds();
-}
-
-void CWeaponPortalgun::DoEffectBlast( bool bPortal2, int iPlacedBy, const Vector &ptStart, const Vector &ptFinalPos, const QAngle &qStartAngles, float fDelay )
-{
-	CEffectData	fxData;
-	fxData.m_vOrigin = ptStart;
-	fxData.m_vStart = ptFinalPos;
-	fxData.m_flScale = gpGlobals->curtime + fDelay;
-	fxData.m_vAngles = qStartAngles;
-	fxData.m_nColor = ( ( bPortal2 ) ? ( 2 ) : ( 1 ) );
-	fxData.m_nDamageType = iPlacedBy;
-	DispatchEffect( "PortalBlast", fxData );
 }
 
 //-----------------------------------------------------------------------------
@@ -183,38 +261,42 @@ bool CWeaponPortalgun::PreThink( void )
 	return false;
 }
 
-void CWeaponPortalgun::Think( void )
+void CWeaponPortalgun::GunEffectsThink( void )
 {
 	//Allow descended classes a chance to do something before the think function
 	if ( PreThink() )
 		return;
 
-	SetNextThink( gpGlobals->curtime + 0.1f );
-
-	CPortal_Player *pPlayer = ToPortalPlayer( GetOwner() );
-
-	if ( !pPlayer || pPlayer->GetActiveWeapon() != this )
-	{
-		m_fCanPlacePortal1OnThisSurface = 1.0f;
-		m_fCanPlacePortal2OnThisSurface = 1.0f;
-		return;
-	}
-
-	// Test portal placement
-	m_fCanPlacePortal1OnThisSurface = ( ( m_bCanFirePortal1 ) ? ( FirePortal( false, 0, 1 ) ) : ( 0.0f ) );
-	m_fCanPlacePortal2OnThisSurface = ( ( m_bCanFirePortal2 ) ? ( FirePortal( true, 0, 2 ) ) : ( 0.0f ) );
-
+	SetContextThink( &CWeaponPortalgun::GunEffectsThink, gpGlobals->curtime + 0.1, s_szGunEffectsThinkContext );
+	
+#if 0
 	// Draw obtained portal color chips
 	int iSlot1State = ( ( m_bCanFirePortal1 ) ? ( 0 ) : ( 1 ) ); // FIXME: Portal gun might have only red but not blue;
 	int iSlot2State = ( ( m_bCanFirePortal2 ) ? ( 0 ) : ( 1 ) );
-
 	SetBodygroup( 1, iSlot1State );
 	SetBodygroup( 2, iSlot2State );
+#endif
+
+	CPortal_Player *pPlayer = ToPortalPlayer( GetOwner() );
+	if ( pPlayer == NULL )
+		return;
 
 	if ( pPlayer->GetViewModel() )
 	{
+#if 0
 		pPlayer->GetViewModel()->SetBodygroup( 1, iSlot1State );
 		pPlayer->GetViewModel()->SetBodygroup( 2, iSlot2State );
+#endif
+		if( GameRules()->IsMultiplayer() )
+		{
+			int nTeam = pPlayer->GetTeamNumber();
+			if ( nTeam == 2 )
+				m_nSkin = 2;
+			else
+				m_nSkin = 1;
+
+			pPlayer->GetViewModel()->m_nSkin = m_nSkin;
+		}
 	}
 
 	// HACK HACK! Used to make the gun visually change when going through a cleanser!
@@ -257,50 +339,52 @@ void CWeaponPortalgun::InputChargePortal2( inputdata_t &inputdata )
 	DispatchParticleEffect( "portal_2_charge", PATTACH_POINT_FOLLOW, this, "muzzle" );
 }
 
-void CWeaponPortalgun::FirePortal1( inputdata_t &inputdata )
+void CWeaponPortalgun::FreezeEntity( CBaseEntity *pFreezeEntity )
 {
-	FirePortal( false );
-	m_iLastFiredPortal = 1;
-
-	CBaseCombatCharacter *pOwner = GetOwner();
-
-	if( pOwner && pOwner->IsPlayer() )
+	if ( pFreezeEntity->GetMoveType() == MOVETYPE_VPHYSICS )
 	{
-		WeaponSound( SINGLE );
-	}
-	else
-	{
-		WeaponSound( SINGLE_NPC );
+		IPhysicsObject *pPhysObj = pFreezeEntity->VPhysicsGetObject();
+		if ( pPhysObj )
+		{
+			pPhysObj->EnableMotion(false);
+			m_hFreezeEntity = pFreezeEntity;
+		}
 	}
 }
 
-void CWeaponPortalgun::FirePortal2( inputdata_t &inputdata )
+void CWeaponPortalgun::UnfreezeEntity( )
 {
-	FirePortal( true );
-	m_iLastFiredPortal = 2;
-
-	CBaseCombatCharacter *pOwner = GetOwner();
-
-	if( pOwner && pOwner->IsPlayer() )
+	CBaseEntity *pFreezeEntity = m_hFreezeEntity.Get();
+	if ( pFreezeEntity )
 	{
-		WeaponSound( WPN_DOUBLE );
+		IPhysicsObject *pPhysObj = pFreezeEntity->VPhysicsGetObject();
+		if ( pPhysObj )
+		{
+			pPhysObj->EnableMotion(true);
+			pPhysObj->Wake();
+		}
 	}
-	else
-	{
-		WeaponSound( DOUBLE_NPC );
-	}
+	m_hFreezeEntity = NULL;
 }
 
 void CWeaponPortalgun::FirePortalDirection1( inputdata_t &inputdata )
 {
 	Vector vDirection;
 	inputdata.value.Vector3D( vDirection );
-	FirePortal( false, &vDirection );
-	m_iLastFiredPortal = 1;
+	PortalPlacementResult_t eResult = FirePortal( false, &vDirection );
+	if ( PortalPlacementSucceeded( eResult ) )
+	{
+		CProp_Portal *pPortal = m_hPrimaryPortal.Get();//CProp_Portal::FindPortal( m_iPortalLinkageGroupID, false );
+		if ( pPortal )
+		{
+			m_vecBluePortalPos = pPortal->m_vDelayedPosition;
+		}
+
+		SetLastFiredPortal( 1 );
+	}
 	
 	CBaseCombatCharacter *pOwner = GetOwner();
-
-	if( pOwner && pOwner->IsPlayer() )
+	if ( pOwner && pOwner->IsPlayer() )
 	{
 		WeaponSound( SINGLE );
 	}
@@ -314,12 +398,20 @@ void CWeaponPortalgun::FirePortalDirection2( inputdata_t &inputdata )
 {
 	Vector vDirection;
 	inputdata.value.Vector3D( vDirection );
-	FirePortal( true, &vDirection );
-	m_iLastFiredPortal = 2;
+	PortalPlacementResult_t eResult = FirePortal( true, &vDirection );
+	if ( PortalPlacementSucceeded( eResult ) )
+	{
+		CProp_Portal *pPortal = m_hSecondaryPortal.Get(); //CProp_Portal::FindPortal( m_iPortalLinkageGroupID, true );
+		if ( pPortal )
+		{
+			m_vecOrangePortalPos = pPortal->m_vDelayedPosition;
+		}
+
+		SetLastFiredPortal( 2 );
+	}
 	
 	CBaseCombatCharacter *pOwner = GetOwner();
-
-	if( pOwner && pOwner->IsPlayer() )
+	if ( pOwner && pOwner->IsPlayer() )
 	{
 		WeaponSound( WPN_DOUBLE );
 	}
@@ -329,311 +421,20 @@ void CWeaponPortalgun::FirePortalDirection2( inputdata_t &inputdata )
 	}
 }
 
-float CWeaponPortalgun::TraceFirePortal( bool bPortal2, const Vector &vTraceStart, const Vector &vDirection, trace_t &tr, Vector &vFinalPosition, QAngle &qFinalAngles, int iPlacedBy, bool bTest /*= false*/ )
+void CWeaponPortalgun::PortalPlaced( void )
 {
-	CTraceFilterSimpleClassnameList baseFilter( this, COLLISION_GROUP_NONE );
-	UTIL_Portal_Trace_Filter( &baseFilter );
-	CTraceFilterTranslateClones traceFilterPortalShot( &baseFilter );
+	CPortalMPGameRules *pRules = PortalMPGameRules();
+	if ( !pRules )
+		return;
 
-	Ray_t rayEyeArea;
-	rayEyeArea.Init( vTraceStart + vDirection * 24.0f, vTraceStart + vDirection * -24.0f );
-
-	float fMustBeCloserThan = 2.0f;
-
-	CProp_Portal *pNearPortal = UTIL_Portal_FirstAlongRay( rayEyeArea, fMustBeCloserThan );
-
-	if ( !pNearPortal )
-	{
-		// Check for portal near and infront of you
-		rayEyeArea.Init( vTraceStart + vDirection * -24.0f, vTraceStart + vDirection * 48.0f );
-
-		fMustBeCloserThan = 2.0f;
-
-		pNearPortal = UTIL_Portal_FirstAlongRay( rayEyeArea, fMustBeCloserThan );
-	}
-
-	if ( pNearPortal && pNearPortal->IsActivedAndLinked() )
-	{
-		iPlacedBy = PORTAL_PLACED_BY_PEDESTAL;
-
-		Vector vPortalForward;
-		pNearPortal->GetVectors( &vPortalForward, 0, 0 );
-
-		if ( vDirection.Dot( vPortalForward ) < 0.01f )
-		{
-			// If shooting out of the world, fizzle
-			if ( !bTest )
-			{
-				CProp_Portal *pPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, bPortal2, true );
-
-				pPortal->m_iDelayedFailure = ( ( pNearPortal->m_bIsPortal2 ) ? ( PORTAL_FIZZLE_NEAR_RED ) : ( PORTAL_FIZZLE_NEAR_BLUE ) );
-				VectorAngles( vPortalForward, pPortal->m_qDelayedAngles );
-				pPortal->m_vDelayedPosition = pNearPortal->GetAbsOrigin();
-
-				vFinalPosition = pPortal->m_vDelayedPosition;
-				qFinalAngles = pPortal->m_qDelayedAngles;
-
-				UTIL_TraceLine( vTraceStart - vDirection * 16.0f, vTraceStart + (vDirection * m_fMaxRange1), MASK_SHOT_PORTAL, &traceFilterPortalShot, &tr );
-
-				return PORTAL_ANALOG_SUCCESS_NEAR;
-			}
-
-			UTIL_TraceLine( vTraceStart - vDirection * 16.0f, vTraceStart + (vDirection * m_fMaxRange1), MASK_SHOT_PORTAL, &traceFilterPortalShot, &tr );
-
-			return PORTAL_ANALOG_SUCCESS_OVERLAP_LINKED;
-		}
-	}
-
-	// Trace to see where the portal hit
-	UTIL_TraceLine( vTraceStart, vTraceStart + (vDirection * m_fMaxRange1), MASK_SHOT_PORTAL, &traceFilterPortalShot, &tr );
-
-	if ( !tr.DidHit() || tr.startsolid )
-	{
-		// If it didn't hit anything, fizzle
-		if ( !bTest )
-		{
-			CProp_Portal *pPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, bPortal2, true );
-
-			pPortal->m_iDelayedFailure = PORTAL_FIZZLE_NONE;
-			VectorAngles( -vDirection, pPortal->m_qDelayedAngles );
-			pPortal->m_vDelayedPosition = tr.endpos;
-
-			vFinalPosition = pPortal->m_vDelayedPosition;
-			qFinalAngles = pPortal->m_qDelayedAngles;
-		}
-
-		return PORTAL_ANALOG_SUCCESS_PASSTHROUGH_SURFACE;
-	}
-
-	// Trace to the surface to see if there's a rotating door in the way
-	CBaseEntity *list[1024];
-
-	Ray_t ray;
-	ray.Init( vTraceStart, tr.endpos );
-
-	int nCount = UTIL_EntitiesAlongRay( list, 1024, ray, 0 );
-
-	// Loop through all entities along the ray between the gun and the surface
-	for ( int i = 0; i < nCount; i++ )
-	{
-		// If the entity is a rotating door
-		if( FClassnameIs( list[i], "prop_door_rotating" ) )
-		{
-			// Check more precise door collision
-			CBasePropDoor *pRotatingDoor = static_cast<CBasePropDoor *>( list[i] );
-
-			Ray_t rayDoor;
-			rayDoor.Init( vTraceStart, vTraceStart + (vDirection * m_fMaxRange1) );
-
-			trace_t trDoor;
-			pRotatingDoor->TestCollision( rayDoor, 0, trDoor );
-
-			if ( trDoor.DidHit() )
-			{
-				// There's a door in the way
-				tr = trDoor;
-
-				if ( sv_portal_placement_debug.GetBool() )
-				{
-					Vector vMin;
-					Vector vMax;
-					Vector vZero = Vector( 0.0f, 0.0f, 0.0f );
-					list[ i ]->GetCollideable()->WorldSpaceSurroundingBounds( &vMin, &vMax );
-					NDebugOverlay::Box( vZero, vMin, vMax, 0, 255, 0, 128, 0.5f );
-				}
-
-				if ( !bTest )
-				{
-					CProp_Portal *pPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, bPortal2, true );
-
-					pPortal->m_iDelayedFailure = PORTAL_FIZZLE_CANT_FIT;
-					VectorAngles( tr.plane.normal, pPortal->m_qDelayedAngles );
-					pPortal->m_vDelayedPosition = trDoor.endpos;
-
-					vFinalPosition = pPortal->m_vDelayedPosition;
-					qFinalAngles = pPortal->m_qDelayedAngles;
-				}
-
-				return PORTAL_ANALOG_SUCCESS_CANT_FIT;
-			}
-		}
-		else if ( FClassnameIs( list[i], "trigger_portal_cleanser" ) )
-		{
-			CBaseTrigger *pTrigger = static_cast<CBaseTrigger*>( list[i] );
-
-			if ( pTrigger && !pTrigger->m_bDisabled )
-			{
-				Vector vMin;
-				Vector vMax;
-				pTrigger->GetCollideable()->WorldSpaceSurroundingBounds( &vMin, &vMax );
-
-				IntersectRayWithBox( ray.m_Start, ray.m_Delta, vMin, vMax, 0.0f, &tr );
-
-				tr.plane.normal = -vDirection;
-
-				if ( !bTest )
-				{
-					CProp_Portal *pPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, bPortal2, true );
-
-					pPortal->m_iDelayedFailure = PORTAL_FIZZLE_CLEANSER;
-					VectorAngles( tr.plane.normal, pPortal->m_qDelayedAngles );
-					pPortal->m_vDelayedPosition = tr.endpos;
-
-					vFinalPosition = pPortal->m_vDelayedPosition;
-					qFinalAngles = pPortal->m_qDelayedAngles;
-				}
-
-				return PORTAL_ANALOG_SUCCESS_CLEANSER;
-			}
-		}
-	}
-
-	Vector vUp( 0.0f, 0.0f, 1.0f );
-	if( ( tr.plane.normal.x > -0.001f && tr.plane.normal.x < 0.001f ) && ( tr.plane.normal.y > -0.001f && tr.plane.normal.y < 0.001f ) )
-	{
-		//plane is a level floor/ceiling
-		vUp = vDirection;
-	}
-
-	// Check that the placement succeed
-	VectorAngles( tr.plane.normal, vUp, qFinalAngles );
-
-	vFinalPosition = tr.endpos;
-	return VerifyPortalPlacement( CProp_Portal::FindPortal( m_iPortalLinkageGroupID, bPortal2 ), vFinalPosition, qFinalAngles, iPlacedBy, bTest );
+	pRules->PortalPlaced();
 }
 
-float CWeaponPortalgun::FirePortal( bool bPortal2, Vector *pVector /*= 0*/, bool bTest /*= false*/ )
-{
-	bool bPlayer = false;
-	Vector vEye;
-	Vector vDirection;
-	Vector vTracerOrigin;
+ConVar sv_portal_shot_push( "sv_portal_shot_push", "-1", 0, "[PORTALMP] Amount of force to apply to a player if your shot hits them. <= 0 passes through the player" );
+ConVar sv_portal_shot_fizzles_enemy_portals( "sv_portal_shot_fizzles_enemy_portals", "0", 0, "[PORTALMP] Your portal shots will fizzle any enemy player portals that they hit" );
+ConVar sv_portal_shot_fizzles_friendly_portals( "sv_portal_shot_fizzles_friendly_portals", "1", 1, "[PORTALMP] Your portal shots will fizzle any friendly player portals that they hit" );
 
-	CBaseEntity *pOwner = GetOwner();
 
-	if ( pOwner && pOwner->IsPlayer() )
-	{
-		bPlayer = true;
-	}
-
-	if( bPlayer )
-	{
-		CPortal_Player *pPlayer = (CPortal_Player *)pOwner;
-
-		if ( !bTest && pPlayer )
-		{
-			pPlayer->DoAnimationEvent( PLAYERANIMEVENT_ATTACK_PRIMARY, 0 );
-		}
-
-		Vector forward, right, up;
-		AngleVectors( pPlayer->EyeAngles(), &forward, &right, &up );
-		pPlayer->EyeVectors( &vDirection, NULL, NULL );
-		vEye = pPlayer->EyePosition();
-
-		// Check if the players eye is behind the portal they're in and translate it
-		VMatrix matThisToLinked;
-		CProp_Portal *pPlayerPortal = pPlayer->m_hPortalEnvironment;
-
-		if ( pPlayerPortal )
-		{
-			Vector ptPortalCenter;
-			Vector vPortalForward;
-
-			ptPortalCenter = pPlayerPortal->GetAbsOrigin();
-			pPlayerPortal->GetVectors( &vPortalForward, NULL, NULL );
-
-			Vector vEyeToPortalCenter = ptPortalCenter - vEye;
-
-			float fPortalDist = vPortalForward.Dot( vEyeToPortalCenter );
-			if( fPortalDist > 0.0f )
-			{
-				// Eye is behind the portal
-				matThisToLinked = pPlayerPortal->MatrixThisToLinked();
-			}
-			else
-			{
-				pPlayerPortal = NULL;
-			}
-		}
-
-		if ( pPlayerPortal )
-		{
-			UTIL_Portal_VectorTransform( matThisToLinked, forward, forward );
-			UTIL_Portal_VectorTransform( matThisToLinked, right, right );
-			UTIL_Portal_VectorTransform( matThisToLinked, up, up );
-			UTIL_Portal_VectorTransform( matThisToLinked, vDirection, vDirection );
-			UTIL_Portal_PointTransform( matThisToLinked, vEye, vEye );
-
-			if ( pVector )
-			{
-				UTIL_Portal_VectorTransform( matThisToLinked, *pVector, *pVector );
-			}
-		}
-
-		vTracerOrigin = vEye
-			+ forward * 30.0f
-			+ right * 4.0f
-			+ up * (-5.0f);
-	}
-	else
-	{
-		// This portalgun is not held by the player-- Fire using the muzzle attachment
-		Vector vecShootOrigin;
-		QAngle angShootDir;
-		GetAttachment( LookupAttachment( "muzzle" ), vecShootOrigin, angShootDir );
-		vEye = vecShootOrigin;
-		vTracerOrigin = vecShootOrigin;
-		AngleVectors( angShootDir, &vDirection, NULL, NULL );
-	}
-
-	if ( !bTest )
-	{
-		SendWeaponAnim( ACT_VM_PRIMARYATTACK );
-	}
-
-	if ( pVector )
-	{
-		vDirection = *pVector;
-	}
-
-	Vector vTraceStart = vEye + (vDirection * m_fMinRange1);
-
-	Vector vFinalPosition;
-	QAngle qFinalAngles;
-
-	PortalPlacedByType ePlacedBy = ( bPlayer ) ? ( PORTAL_PLACED_BY_PLAYER ) : ( PORTAL_PLACED_BY_PEDESTAL );
-
-	trace_t tr;
-	float fPlacementSuccess = TraceFirePortal( bPortal2, vTraceStart, vDirection, tr, vFinalPosition, qFinalAngles, ePlacedBy, bTest );
-
-	if ( sv_portal_placement_never_fail.GetBool() )
-	{
-		fPlacementSuccess = 1.0f;
-	}
-
-	if ( !bTest )
-	{
-		CProp_Portal *pPortal = CProp_Portal::FindPortal( m_iPortalLinkageGroupID, bPortal2, true );
-
-		// If it was a failure, put the effect at exactly where the player shot instead of where the portal bumped to
-		if ( fPlacementSuccess < 0.5f )
-			vFinalPosition = tr.endpos;
-
-		pPortal->PlacePortal( vFinalPosition, qFinalAngles, fPlacementSuccess, true );
-
-		float fDelay = vTracerOrigin.DistTo( tr.endpos ) / ( ( bPlayer ) ? ( BLAST_SPEED ) : ( BLAST_SPEED_NON_PLAYER ) );
-
-		QAngle qFireAngles;
-		VectorAngles( vDirection, qFireAngles );
-		DoEffectBlast( pPortal->m_bIsPortal2, ePlacedBy, vTracerOrigin, vFinalPosition, qFireAngles, fDelay );
-
-		pPortal->SetContextThink( &CProp_Portal::DelayedPlacementThink, gpGlobals->curtime + fDelay, s_pDelayedPlacementContext ); 
-		pPortal->m_vDelayedPosition = vFinalPosition;
-		pPortal->m_hPlacedBy = this;
-	}
-
-	return fPlacementSuccess;
-}
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -688,22 +489,63 @@ void CWeaponPortalgun::DoEffectNone( void )
 	}
 }
 
+void CC_GivePortalGun( void )
+{
+	CPortal_Player *pPlayer = ToPortalPlayer( UTIL_GetCommandClient() );
+	if ( pPlayer == NULL )
+	{
+		return;
+	}
+
+	pPlayer->GivePlayerPortalGun(false, true);
+}
+
 void CC_UpgradePortalGun( void )
 {
 	CPortal_Player *pPlayer = ToPortalPlayer( UTIL_GetCommandClient() );
+	if ( pPlayer == NULL )
+	{
+		return;
+	}
 
 	CWeaponPortalgun *pPortalGun = static_cast<CWeaponPortalgun*>( pPlayer->Weapon_OwnsThisType( "weapon_portalgun" ) );
 	if ( pPortalGun )
 	{
+		DevMsg( "Upgrading Portalgun\n");
 		pPortalGun->SetCanFirePortal1();
 		pPortalGun->SetCanFirePortal2();
 	}
+	else
+	{
+		DevMsg( "Portalgun upgrade failed! Player not holding a portalgun.\n");
+	}
 }
 
-static ConCommand upgrade_portal("upgrade_portalgun", CC_UpgradePortalGun, "Equips the player with a single portal portalgun. Use twice for a dual portal portalgun.\n\tArguments:   	none ", FCVAR_CHEAT);
+void CC_UpgradePotatoGun( void )
+{
+	CPortal_Player *pPlayer = ToPortalPlayer( UTIL_GetCommandClient() );
+	if ( pPlayer == NULL )
+	{
+		return;
+	}
 
+	CWeaponPortalgun *pPortalGun = static_cast<CWeaponPortalgun*>( pPlayer->Weapon_OwnsThisType( "weapon_portalgun" ) );
+	if ( pPortalGun )
+	{
+		DevMsg( "Upgrading Portalgun with Potato\n");
+		pPortalGun->SetCanFirePortal1();
+		pPortalGun->SetCanFirePortal2();
+		pPortalGun->SetPotatosOnPortalgun( true );
+	}
+	else
+	{
+		DevMsg( "Potatogun upgrade failed! Player not holding a portalgun.\n");
+	}
+}
 
-
+static ConCommand give_portalgun("give_portalgun", CC_GivePortalGun, "Equips the player with a single portal portalgun.\n\tArguments:   	none ", FCVAR_CHEAT);
+static ConCommand upgrade_portal("upgrade_portalgun", CC_UpgradePortalGun, "Upgrades the portalgun to a dual portalgun.\n\tArguments:   	none ", FCVAR_CHEAT);
+static ConCommand upgrade_potatogun("upgrade_potatogun", CC_UpgradePotatoGun, "Upgrades to the portalgun to the dual portalgun with potatos attached", FCVAR_CHEAT);
 
 static void change_portalgun_linkage_id_f( const CCommand &args )
 {
@@ -712,8 +554,6 @@ static void change_portalgun_linkage_id_f( const CCommand &args )
 
 	if( args.ArgC() < 2 )
 		return;
-
-	unsigned char iNewID = (unsigned char)atoi( args[1] );
 
 	CPortal_Player *pPlayer = (CPortal_Player *)UTIL_GetCommandClient();
 
@@ -727,10 +567,67 @@ static void change_portalgun_linkage_id_f( const CCommand &args )
 		if( dynamic_cast<CWeaponPortalgun *>(pWeapon) != NULL )
 		{
 			CWeaponPortalgun *pPortalGun = (CWeaponPortalgun *)pWeapon;
-			pPortalGun->m_iPortalLinkageGroupID = iNewID;
+
+			unsigned char iNewID;
+			if( args.ArgC() > 2 )
+			{
+				unsigned char iLow = (unsigned char)atoi( args[1] );
+				unsigned char iHigh = (unsigned char)atoi( args[2] );
+				int iIncrement = (args.ArgC() >= 4) ? atoi( args[3] ) : 1;
+
+				int iTest = pPortalGun->GetLinkageGroupID() + iIncrement;
+				if( iTest > iHigh )
+				{
+					iNewID = iLow;
+				}
+				else if( iTest < iLow )
+				{
+					iNewID = iHigh;
+				}
+				else
+				{
+					iNewID = iTest;
+				}
+			}
+			else
+			{
+				iNewID = (unsigned char)atoi( args[1] );
+			}
+
+			pPortalGun->SetLinkageGroupID( iNewID );
 			break;
 		}
 	}
 }
 
-ConCommand change_portalgun_linkage_id( "change_portalgun_linkage_id", change_portalgun_linkage_id_f, "Changes the portal linkage ID for the portal gun held by the commanding player.", FCVAR_CHEAT );
+ConCommand change_portalgun_linkage_id( "change_portalgun_linkage_id", change_portalgun_linkage_id_f, "Changes the portal linkage ID for the portal gun held by the commanding player. Give it three numbers to cycle through a range (low, high, increment)", FCVAR_CHEAT );
+
+void CWeaponPortalgun::SetPotatosOnPortalgun( bool bShowPotatos )
+{
+	if ( bShowPotatos == m_bShowingPotatos )
+		return;
+
+	m_bShowingPotatos = bShowPotatos;
+	Holster();
+	SetContextThink( &CWeaponPortalgun::TogglePotatosThink, gpGlobals->curtime + 2.0f, CWeaponPortalgun::s_szTogglePotatosThinkContext );
+}
+
+void CWeaponPortalgun::TogglePotatosThink( void )
+{
+	SetContextThink( NULL, TICK_NEVER_THINK, CWeaponPortalgun::s_szTogglePotatosThinkContext );	
+	CPortal_Player *pPlayer = (CPortal_Player*)GetOwner();
+	Assert ( pPlayer && pPlayer->GetViewModel() );
+	if ( !pPlayer || !pPlayer->GetViewModel() )
+		return;
+
+	int iToggle = m_bShowingPotatos ? 1 : 0;
+	int iBodyGroup = pPlayer->GetViewModel()->FindBodygroupByName( "potatos_vmodel" );
+	// Toggle vmodel
+	pPlayer->GetViewModel()->SetBodygroup( iBodyGroup, iToggle );
+	
+	// Toggle wmodel
+	iBodyGroup = FindBodygroupByName( "potatos_vmodel" );
+	SetBodygroup( iBodyGroup, iToggle );
+
+	Deploy();
+}

@@ -1,0 +1,31 @@
+$include "$SRCDIR\vpc_scripts\protobuf_builder.vpc"
+
+$Project
+{
+	$Folder "Source Files"
+	{
+		$File "$SRCDIR\game\shared\base_gcmessages.cpp"
+	}
+
+	$Folder "Header Files"
+	{
+		$File "$SRCDIR\game\shared\base_gcmessages.h"
+	}
+	
+	$Folder "Protobuf Files"
+	{
+		$File "..\shared\base_gcmessages.proto"
+		$DynamicFile "$GENERATED_PROTO_DIR\base_gcmessages.pb.h"
+		$DynamicFile "$GENERATED_PROTO_DIR\base_gcmessages.pb.cc"
+		{
+			$Configuration
+			{
+				$Compiler
+				{
+					$Create/UsePrecompiledHeader	"Not Using Precompiled Headers"
+				}
+			}
+		}
+	}
+
+}

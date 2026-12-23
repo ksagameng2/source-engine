@@ -10,6 +10,7 @@
 #ifndef GL_MODEL_PRIVATE_H
 #define GL_MODEL_PRIVATE_H
 
+#include "memstack.h"
 #ifdef _WIN32
 #pragma once
 #endif
@@ -225,10 +226,12 @@ typedef CCubeMap< LightShadowZBufferSample_t, SHADOW_ZBUF_RES> lightzbuffer_t;
 #define MODELFLAG_STUDIOHDR_USES_ENV_CUBEMAP	0x0400	// persisted from studiohdr
 #define MODELFLAG_STUDIOHDR_AMBIENT_BOOST		0x0800	// persisted from studiohdr
 #define MODELFLAG_STUDIOHDR_DO_NOT_CAST_SHADOWS	0x1000	// persisted from studiohdr
+#define MODELFLAG_STUDIOHDR_IS_STATIC_PROP		0x2000	// persisted from studiohdr
 
 struct worldbrushdata_t
 {
 	int			numsubmodels;
+	int			nWorldFaceCount;
 
 	int			numplanes;
 	cplane_t	*planes;
@@ -280,8 +283,8 @@ struct worldbrushdata_t
 	msurface2_t	*surfaces2;
 	msurfacelighting_t *surfacelighting;
 	msurfacenormal_t *surfacenormals;
-
-	bool		unloadedlightmaps;
+	unsigned short *m_pSurfaceBrushes;
+	dfacebrushlist_t *m_pSurfaceBrushList;
 
 	int			numvertindices;
 	unsigned short *vertindices;
@@ -290,6 +293,7 @@ struct worldbrushdata_t
 	SurfaceHandle_t *marksurfaces;
 
 	ColorRGBExp32		*lightdata;
+	int					m_nLightingDataSize;
 
 	int			numworldlights;
 	dworldlight_t *worldlights;
@@ -323,6 +327,15 @@ struct worldbrushdata_t
 
 	mleafambientindex_t		*m_pLeafAmbient;
 	mleafambientlighting_t	*m_pAmbientSamples;
+
+	// specific technique that discards all the lightmaps after load
+	// no lightstyles or dlights are possible with this technique
+	bool		m_bUnloadedAllLightmaps;
+
+	CMemoryStack	*m_pLightingDataStack;
+
+	int              m_nBSPFileSize;
+
 #if 0
 	int			numportals;
 	mportal_t	*portals;
@@ -341,7 +354,14 @@ struct worldbrushdata_t
 struct brushdata_t
 {
 	worldbrushdata_t	*pShared;
-	int			firstmodelsurface, nummodelsurfaces;
+	int				firstmodelsurface;
+	int				nummodelsurfaces;
+
+	// track the union of all lightstyles on this brush.  That way we can avoid
+	// searching all faces if the lightstyle hasn't changed since the last update
+	int				nLightstyleLastComputedFrame;
+	unsigned short	nLightstyleIndex;	// g_ModelLoader actually holds the allocated data here
+	unsigned short	nLightstyleCount;
 
 	unsigned short	renderHandle;
 	unsigned short	firstnode;
@@ -371,7 +391,7 @@ struct model_t
 	// volume occupied by the model graphics	
 	Vector				mins, maxs;
 	float				radius;
-
+	KeyValues *m_pKeyValues = NULL;
 	union
 	{
 		brushdata_t		brush;
@@ -431,8 +451,8 @@ inline class IDispInfo *MLeaf_Disaplcement( mleaf_t *pLeaf, int index, worldbrus
 #define SURFDRAW_UNDERWATER		0x00020000
 #define SURFDRAW_ABOVEWATER		0x00040000
 #define SURFDRAW_HASDLIGHT		0x00080000	// Has some kind of dynamic light that must be checked
-#define SURFDRAW_DLIGHTPASS		0x00100000	// Must be drawn in the dlight pass
-#define SURFDRAW_UNUSED2		0x00200000	// unused
+#define SURFDRAW_NOPAINT		0x00100000	// nopaint
+#define SURFDRAW_PAINTED		0x00200000	// painted surface
 #define SURFDRAW_VERTCOUNT_MASK	0xFF000000	// 8 bits of vertex count
 #define SURFDRAW_SORTGROUP_MASK	0x00C00000	// 2 bits of sortgroup
 

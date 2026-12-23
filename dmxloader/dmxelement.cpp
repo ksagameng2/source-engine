@@ -340,20 +340,23 @@ void CDmxElement::RemoveAllElementsRecursive()
 //-----------------------------------------------------------------------------
 void CDmxElement::UnpackIntoStructure( void *pData, size_t DestSizeInBytes, const DmxElementUnpackStructure_t *pUnpack ) const
 {
-	void *pDataEnd = ( char * )pData + DestSizeInBytes;
+	bool bCheckSize = ( DestSizeInBytes != (size_t)-1 );
+	void *pDataEnd = bCheckSize ? ( ( char * )pData + DestSizeInBytes ) : NULL;
 
 	for ( ; pUnpack->m_AttributeType != AT_UNKNOWN; ++pUnpack )
 	{
 		char *pDest = (char*)pData + pUnpack->m_nOffset;
 
-		// NOTE: This does not work with array data at the moment
 		if ( IsArrayType( pUnpack->m_AttributeType ) )
 		{
-			AssertMsg( 0, ( "CDmxElement::UnpackIntoStructure: Array attribute types not currently supported!\n" ) );
-			continue;
+			if ( pUnpack->m_AttributeType == AT_STRING_ARRAY )
+			{
+				AssertMsg( 0, ( "CDmxElement::UnpackIntoStructure: String array attribute types not currently supported!\n" ) );
+				continue;
+			}
 		}
 
-		if ( pUnpack->m_AttributeType == AT_VOID )
+		if ( ( pUnpack->m_AttributeType == AT_VOID ) || ( pUnpack->m_AttributeType == AT_VOID_ARRAY ) )
 		{
 			AssertMsg( 0, ( "CDmxElement::UnpackIntoStructure: Binary blob attribute types not currently supported!\n" ) );
 			continue;
@@ -366,17 +369,23 @@ void CDmxElement::UnpackIntoStructure( void *pData, size_t DestSizeInBytes, cons
 			if ( !pUnpack->m_pDefaultString )
 				continue;
 
-			// Convert the default string into the target
-			int nLen = Q_strlen( pUnpack->m_pDefaultString );
-			if ( nLen > 0 )
+			if ( IsArrayType( pUnpack->m_AttributeType ) )
 			{
-				CUtlBuffer buf( pUnpack->m_pDefaultString, nLen, CUtlBuffer::READ_ONLY | CUtlBuffer::TEXT_BUFFER );
-				temp.Unserialize( pUnpack->m_AttributeType, buf );
+				temp.AllocateDataMemory_AndConstruct( pUnpack->m_AttributeType );
 			}
 			else
 			{
-				CUtlBuffer buf;
-				temp.Unserialize( pUnpack->m_AttributeType, buf );				
+				int nLen = Q_strlen( pUnpack->m_pDefaultString );
+				if ( nLen > 0 )
+				{
+					CUtlBuffer buf( pUnpack->m_pDefaultString, nLen, CUtlBuffer::READ_ONLY | CUtlBuffer::TEXT_BUFFER );
+					temp.Unserialize( pUnpack->m_AttributeType, buf );
+				}
+				else
+				{
+					CUtlBuffer buf;
+					temp.Unserialize( pUnpack->m_AttributeType, buf );
+				}
 			}
 			pAttribute = &temp;
 		}
@@ -389,7 +398,14 @@ void CDmxElement::UnpackIntoStructure( void *pData, size_t DestSizeInBytes, cons
 
 		if ( pAttribute->GetType() == AT_STRING )
 		{
-			if ( pDest + pUnpack->m_nSize > pDataEnd )
+			if ( pUnpack->m_nSize == UTL_STRING_SIZE )
+			{
+				// The destination is a CUtlString.
+				*(CUtlString *)pDest = pAttribute->GetValueString();
+				continue;
+			}
+
+			if ( bCheckSize && pDest + pUnpack->m_nSize > pDataEnd )
 			{
 				Warning( "ERROR Memory corruption: CDmxElement::UnpackIntoStructure string buffer overrun!\n" );
 				continue;
@@ -400,34 +416,57 @@ void CDmxElement::UnpackIntoStructure( void *pData, size_t DestSizeInBytes, cons
 			continue;
 		}
 
-		// special case - if data type is float, but dest size == 16, we are unpacking into simd by
-		// replication
-		if ( ( pAttribute->GetType() == AT_FLOAT ) && ( pUnpack->m_nSize == sizeof( fltx4 ) ) )
+		DmAttributeType_t basicType = CDmxAttribute::ArrayAttributeBasicType( pAttribute->GetType() );
+		if ( ( basicType == AT_FLOAT ) && ( pUnpack->m_nSize == sizeof( fltx4 ) ) )
 		{
-			if ( pDest + 4 * sizeof( float ) > pDataEnd )
+			if ( IsArrayType( pUnpack->m_AttributeType ) )
 			{
-				Warning( "ERROR Memory corruption: CDmxElement::UnpackIntoStructure float buffer overrun!\n" );
-				continue;
+				float *pfDest = (float *)pDest;
+				const CUtlVector< float > &floatVector = pAttribute->GetArray< float >();
+				for ( int i = 0; i < pUnpack->m_nArrayLength && i < floatVector.Count(); i++ )
+				{
+					for ( int j = 0; j < 4; j++ ) memcpy( pfDest++, &floatVector[ i ], sizeof( float ) );
+				}
 			}
-
-			memcpy( pDest + 0 * sizeof( float ) , pAttribute->m_pData, sizeof( float ) );
-			memcpy( pDest + 1 * sizeof( float ) , pAttribute->m_pData, sizeof( float ) );
-			memcpy( pDest + 2 * sizeof( float ) , pAttribute->m_pData, sizeof( float ) );
-			memcpy( pDest + 3 * sizeof( float ) , pAttribute->m_pData, sizeof( float ) );
+			else
+			{
+				if ( bCheckSize && pDest + 4 * sizeof( float ) > pDataEnd )
+				{
+					Warning( "ERROR Memory corruption: CDmxElement::UnpackIntoStructure float buffer overrun!\n" );
+					continue;
+				}
+				memcpy( pDest + 0 * sizeof( float ) , pAttribute->m_pData, sizeof( float ) );
+				memcpy( pDest + 1 * sizeof( float ) , pAttribute->m_pData, sizeof( float ) );
+				memcpy( pDest + 2 * sizeof( float ) , pAttribute->m_pData, sizeof( float ) );
+				memcpy( pDest + 3 * sizeof( float ) , pAttribute->m_pData, sizeof( float ) );
+			}
 		}
 		else
 		{
-			if ( pDest + pUnpack->m_nSize > pDataEnd )
+			int nDataTypeSize = pUnpack->m_nSize;
+			int nTotalSize = IsArrayType( pUnpack->m_AttributeType ) ? nDataTypeSize * pUnpack->m_nArrayLength : nDataTypeSize;
+			if ( bCheckSize && pDest + nTotalSize > pDataEnd )
 			{
 				Warning( "ERROR Memory corruption: CDmxElement::UnpackIntoStructure memcpy buffer overrun!\n" );
 				continue;
 			}
-
-			AssertMsg( pUnpack->m_nSize == CDmxAttribute::AttributeDataSize( pAttribute->GetType() ), 
+			AssertMsg( nDataTypeSize == CDmxAttribute::AttributeDataSize( basicType ),
 					   "CDmxElement::UnpackIntoStructure: Incorrect size to unpack data into in attribute \"%s\"!\n", pUnpack->m_pAttributeName );
-			memcpy( pDest, pAttribute->m_pData, pUnpack->m_nSize );
+			if ( IsArrayType( pUnpack->m_AttributeType ) )
+			{
+				pAttribute->GetArrayValue( pUnpack->m_AttributeType, pDest, nDataTypeSize, pUnpack->m_nArrayLength, pUnpack->m_pDefaultString );
+			}
+			else
+			{
+				memcpy( pDest, pAttribute->m_pData, pUnpack->m_nSize );
+			}
 		}
 	}
+}
+
+void CDmxElement::UnpackIntoStructure( void *pData, const DmxElementUnpackStructure_t *pUnpack ) const
+{
+	UnpackIntoStructure( pData, (size_t)-1, pUnpack );
 }
 
 
@@ -440,14 +479,16 @@ void CDmxElement::AddAttributesFromStructure_Internal( const void *pData, size_t
 	{
 		const char *pSrc = (const char*)pData + pUnpack->m_nOffset;
 
-		// NOTE: This does not work with array data at the moment
 		if ( IsArrayType( pUnpack->m_AttributeType ) )
 		{
-			AssertMsg( 0, "CDmxElement::AddAttributesFromStructure: Array attribute types not currently supported!\n" );
-			continue;
+			if ( pUnpack->m_AttributeType == AT_STRING_ARRAY )
+			{
+				AssertMsg( 0, "CDmxElement::AddAttributesFromStructure: String array attribute types not currently supported!\n" );
+				continue;
+			}
 		}
 
-		if ( pUnpack->m_AttributeType == AT_VOID )
+		if ( ( pUnpack->m_AttributeType == AT_VOID ) || ( pUnpack->m_AttributeType == AT_VOID_ARRAY ) )
 		{
 			AssertMsg( 0, "CDmxElement::AddAttributesFromStructure: Binary blob attribute types not currently supported!\n" );
 			continue;
@@ -460,7 +501,8 @@ void CDmxElement::AddAttributesFromStructure_Internal( const void *pData, size_t
 		}
 
 		{
-			if ( (size_t)(pUnpack->m_nOffset + pUnpack->m_nSize) > byteCount )
+			int nTotalSize = IsArrayType( pUnpack->m_AttributeType ) ? pUnpack->m_nSize * pUnpack->m_nArrayLength : ( pUnpack->m_nSize == UTL_STRING_SIZE ? (int)sizeof( CUtlString ) : pUnpack->m_nSize );
+			if ( (size_t)(pUnpack->m_nOffset + nTotalSize) > byteCount )
 			{
 				Msg( "Buffer underread! Mismatched type/type-descriptor.\n" );
 			}
@@ -468,21 +510,33 @@ void CDmxElement::AddAttributesFromStructure_Internal( const void *pData, size_t
 			CDmxAttribute *pAttribute = AddAttribute( pUnpack->m_pAttributeName );
 			if ( pUnpack->m_AttributeType == AT_STRING )
 			{
-				pAttribute->SetValue( pSrc );
+				if ( pUnpack->m_nSize == UTL_STRING_SIZE )
+				{
+					pAttribute->SetValue( (*(CUtlString *)pSrc).Get() );
+				}
+				else
+				{
+					pAttribute->SetValue( pSrc );
+				}
 			}
 			else
 			{
+				DmAttributeType_t basicType = CDmxAttribute::ArrayAttributeBasicType( pUnpack->m_AttributeType );
 				int nSize = pUnpack->m_nSize;
-
-				// handle float attrs stored as replicated fltx4's
-				if ( ( pUnpack->m_AttributeType == AT_FLOAT ) && ( nSize == sizeof( fltx4 ) ) )
+				if ( ( basicType == AT_FLOAT ) && ( nSize == sizeof( fltx4 ) ) )
 				{
 					nSize = sizeof( float );
 				}
-
-				AssertMsg( nSize == CDmxAttribute::AttributeDataSize( pUnpack->m_AttributeType ), 
+				AssertMsg( nSize == CDmxAttribute::AttributeDataSize( basicType ),
 						   "CDmxElement::UnpackIntoStructure: Incorrect size to unpack data into in attribute \"%s\"!\n", pUnpack->m_pAttributeName );
-				pAttribute->SetValue( pUnpack->m_AttributeType, pSrc, nSize );
+				if ( IsArrayType( pUnpack->m_AttributeType ) )
+				{
+					pAttribute->SetArrayValue( pUnpack->m_AttributeType, pSrc, nSize, pUnpack->m_nArrayLength, pUnpack->m_nSize );
+				}
+				else
+				{
+					pAttribute->SetValue( pUnpack->m_AttributeType, pSrc, nSize );
+				}
 			}
 		}
 	}

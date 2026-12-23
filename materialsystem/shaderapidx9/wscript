@@ -28,6 +28,7 @@ def configure(conf):
 
 def build(bld):
 	source = [
+		'cmatrixstack.cpp',
 		'colorformatdx8.cpp',
 		'../../public/filesystem_helpers.cpp',
 		'hardwareconfig.cpp',
@@ -67,7 +68,7 @@ def build(bld):
 
 	defines = []
 
-	libs = ['tier0','tier1','tier2','vstdlib','togl','bitmap','mathlib']
+	libs = ['tier0','tier1','tier2','vstdlib','tomt' if bld.env.MT else 'togl','bitmap','mathlib','videocfg']
 
 	if bld.env.DEST_OS == 'android':
 		libs += ['ANDROID_SUPPORT']

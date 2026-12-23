@@ -1,8 +1,8 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2008, Valve Corporation, All rights reserved. ====
 //
 // Purpose:		Player for HL2.
 //
-//=============================================================================//
+//=============================================================================
 
 #include "cbase.h"
 #include "hl2_player.h"
@@ -46,14 +46,16 @@
 #include "gamestats.h"
 #include "filters.h"
 #include "tier0/icommandline.h"
+#include "collisionutils.h"
+#include "logic_playerproxy.h"
 
 #ifdef HL2_EPISODIC
 #include "npc_alyx_episodic.h"
 #endif
 
-#ifdef PORTAL
-#include "portal_player.h"
-#endif // PORTAL
+#ifdef HL2_EP3
+#include "npc_advisor_roaming.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -85,15 +87,9 @@ ConVar hl2_sprintspeed( "hl2_sprintspeed", "320" );
 
 ConVar hl2_darkness_flashlight_factor ( "hl2_darkness_flashlight_factor", "1" );
 
-#ifdef HL2MP
-	#define	HL2_WALK_SPEED 150
-	#define	HL2_NORM_SPEED 190
-	#define	HL2_SPRINT_SPEED 320
-#else
-	#define	HL2_WALK_SPEED hl2_walkspeed.GetFloat()
-	#define	HL2_NORM_SPEED hl2_normspeed.GetFloat()
-	#define	HL2_SPRINT_SPEED hl2_sprintspeed.GetFloat()
-#endif
+#define	HL2_WALK_SPEED hl2_walkspeed.GetFloat()
+#define	HL2_NORM_SPEED hl2_normspeed.GetFloat()
+#define	HL2_SPRINT_SPEED hl2_sprintspeed.GetFloat()
 
 ConVar player_showpredictedposition( "player_showpredictedposition", "0" );
 ConVar player_showpredictedposition_timestep( "player_showpredictedposition_timestep", "1.0" );
@@ -106,10 +102,47 @@ ConVar sv_infinite_aux_power( "sv_infinite_aux_power", "0", FCVAR_CHEAT );
 ConVar autoaim_unlock_target( "autoaim_unlock_target", "0.8666" );
 
 ConVar sv_stickysprint("sv_stickysprint", "0", FCVAR_ARCHIVE | FCVAR_ARCHIVE_XBOX);
+ConVar sv_special_suit_abilities("sv_special_suit_abilities", "1", FCVAR_NONE );
+ConVar sv_special_suit_abilities_toggle( "sv_special_suit_abilities_toggle", "0", FCVAR_NONE, "Set this to have the ALT1 key toggle the suit ability on and off." );
 
 #define	FLASH_DRAIN_TIME	 1.1111	// 100 units / 90 secs
 #define	FLASH_CHARGE_TIME	 50.0f	// 100 units / 2 secs
 
+//------------------------------------------------------------------------------
+// Purpose: 
+//------------------------------------------------------------------------------
+void CC_MWheel_Up( void )
+{
+	CBasePlayer *pPlayer = UTIL_GetLocalPlayer();
+	if ( pPlayer == NULL )
+		return;
+
+	CBaseCombatWeapon *pWeapon = pPlayer->GetActiveWeapon();
+	if ( pWeapon == NULL )
+		return;
+
+	pWeapon->OnMouseWheel( MWHEEL_UP );
+}
+
+static ConCommand mwheel_up( "mwheel_up", CC_MWheel_Up, "Sends a mousewheel message to the currently held weapon", 0 );
+
+//------------------------------------------------------------------------------
+// Purpose: 
+//------------------------------------------------------------------------------
+void CC_MWheel_Down( void )
+{
+	CBasePlayer *pPlayer = UTIL_GetLocalPlayer();
+	if ( pPlayer == NULL )
+		return;
+
+	CBaseCombatWeapon *pWeapon = pPlayer->GetActiveWeapon();
+	if ( pWeapon == NULL )
+		return;
+
+	pWeapon->OnMouseWheel( MWHEEL_DOWN );
+}
+
+static ConCommand mwheel_down( "mwheel_down", CC_MWheel_Down, "Sends a mousewheel message to the currently held weapon", 0 );
 
 //==============================================================================================
 // CAPPED PLAYER PHYSICS DAMAGE TABLE
@@ -169,7 +202,7 @@ bool Flashlight_UseLegacyVersion( void )
 
 		g_bUseLegacyFlashlight = ( !Q_strcmp( modDir, "hl2" ) ||
 					   !Q_strcmp( modDir, "episodic" ) ||
-					   !Q_strcmp( modDir, "lostcoast" ) || !Q_strcmp( modDir, "hl1" ));
+		g_bUseLegacyFlashlight = ( !Q_strcmp( modDir, "hl2" ) || !Q_strcmp( modDir, "episodic" ) );
 
 		g_bCacheLegacyFlashlightStatus = false;
 	}
@@ -177,48 +210,6 @@ bool Flashlight_UseLegacyVersion( void )
 	// Return the results
 	return g_bUseLegacyFlashlight;
 }
-
-//-----------------------------------------------------------------------------
-// Purpose: Used to relay outputs/inputs from the player to the world and viceversa
-//-----------------------------------------------------------------------------
-class CLogicPlayerProxy : public CLogicalEntity
-{
-	DECLARE_CLASS( CLogicPlayerProxy, CLogicalEntity );
-
-private:
-
-	DECLARE_DATADESC();
-
-public:
-
-	COutputEvent m_OnFlashlightOn;
-	COutputEvent m_OnFlashlightOff;
-	COutputEvent m_PlayerHasAmmo;
-	COutputEvent m_PlayerHasNoAmmo;
-	COutputEvent m_PlayerDied;
-	COutputEvent m_PlayerMissedAR2AltFire; // Player fired a combine ball which did not dissolve any enemies. 
-
-	COutputInt m_RequestedPlayerHealth;
-
-	void InputRequestPlayerHealth( inputdata_t &inputdata );
-	void InputSetFlashlightSlowDrain( inputdata_t &inputdata );
-	void InputSetFlashlightNormalDrain( inputdata_t &inputdata );
-	void InputSetPlayerHealth( inputdata_t &inputdata );
-	void InputRequestAmmoState( inputdata_t &inputdata );
-	void InputLowerWeapon( inputdata_t &inputdata );
-	void InputEnableCappedPhysicsDamage( inputdata_t &inputdata );
-	void InputDisableCappedPhysicsDamage( inputdata_t &inputdata );
-	void InputSetLocatorTargetEntity( inputdata_t &inputdata );
-#ifdef PORTAL
-	void InputSuppressCrosshair( inputdata_t &inputdata );
-#endif // PORTAL2
-
-	void Activate ( void );
-
-	bool PassesDamageFilter( const CTakeDamageInfo &info );
-
-	EHANDLE m_hPlayer;
-};
 
 
 //------------------------------------------------------------------------------
@@ -291,15 +282,11 @@ void CC_ToggleDuck( void )
 
 static ConCommand toggle_duck("toggle_duck", CC_ToggleDuck, "Toggles duck" );
 
-#ifndef HL2MP
-#ifndef PORTAL
+#if !defined(PORTAL) && !defined(PAINT)
 LINK_ENTITY_TO_CLASS( player, CHL2_Player );
-#endif
 #endif
 
 PRECACHE_REGISTER(player);
-
-CBaseEntity *FindEntityForward( CBasePlayer *pMe, bool fHull );
 
 BEGIN_SIMPLE_DATADESC( LadderMove_t )
 	DEFINE_FIELD( m_bForceLadderMove, FIELD_BOOLEAN ),
@@ -355,6 +342,11 @@ BEGIN_DATADESC( CHL2_Player )
 	DEFINE_FIELD( m_flAdmireGlovesAnimTime, FIELD_TIME ),
 	DEFINE_FIELD( m_flNextFlashlightCheckTime, FIELD_TIME ),
 	DEFINE_FIELD( m_flFlashlightPowerDrainScale, FIELD_FLOAT ),
+	DEFINE_FIELD( m_bAlt1ToggledOn, FIELD_BOOLEAN ),
+	DEFINE_FIELD( m_bAlt1ToggledNotReady, FIELD_BOOLEAN ),
+
+	DEFINE_FIELD( m_hActiveSpecialSuitAbility, FIELD_EHANDLE ),
+
 	DEFINE_FIELD( m_bFlashlightDisabled, FIELD_BOOLEAN ),
 
 	DEFINE_FIELD( m_bUseCappedPhysicsDamageTable, FIELD_BOOLEAN ),
@@ -385,6 +377,10 @@ BEGIN_DATADESC( CHL2_Player )
 
 	//DEFINE_FIELD( m_hPlayerProxy, FIELD_EHANDLE ), //Shut up class check!
 
+#ifdef HL2_EP3
+	DEFINE_SOUNDPATCH( m_pWooshSound ),
+#endif
+
 END_DATADESC()
 
 CHL2_Player::CHL2_Player()
@@ -402,11 +398,7 @@ CHL2_Player::CHL2_Player()
 //
 #define SUITPOWER_CHARGE_RATE	12.5											// 100 units in 8 seconds
 
-#ifdef HL2MP
-	CSuitPowerDevice SuitDeviceSprint( bits_SUIT_DEVICE_SPRINT, 25.0f );				// 100 units in 4 seconds
-#else
-	CSuitPowerDevice SuitDeviceSprint( bits_SUIT_DEVICE_SPRINT, 12.5f );				// 100 units in 8 seconds
-#endif
+CSuitPowerDevice SuitDeviceSprint( bits_SUIT_DEVICE_SPRINT, 12.5f );				// 100 units in 8 seconds
 
 #ifdef HL2_EPISODIC
 	CSuitPowerDevice SuitDeviceFlashlight( bits_SUIT_DEVICE_FLASHLIGHT, 1.111 );	// 100 units in 90 second
@@ -435,6 +427,13 @@ void CHL2_Player::Precache( void )
 	PrecacheScriptSound( "HL2Player.TrainUse" );
 	PrecacheScriptSound( "HL2Player.Use" );
 	PrecacheScriptSound( "HL2Player.BurnPain" );
+	
+#ifdef HL2_EP3
+	PrecacheScriptSound( "HL2Player.FastMoveWind" );
+#endif
+	
+	PrecacheEffect( "waterripple" );
+	PrecacheEffect( "watersplash" );
 }
 
 //-----------------------------------------------------------------------------
@@ -442,7 +441,6 @@ void CHL2_Player::Precache( void )
 //-----------------------------------------------------------------------------
 void CHL2_Player::CheckSuitZoom( void )
 {
-//#ifndef _XBOX 
 	//Adrian - No zooming without a suit!
 	if ( IsSuitEquipped() )
 	{
@@ -455,7 +453,6 @@ void CHL2_Player::CheckSuitZoom( void )
 			StartZooming();
 		}
 	}
-//#endif//_XBOX
 }
 
 void CHL2_Player::EquipSuit( bool bPlayEffects )
@@ -485,6 +482,7 @@ void CHL2_Player::HandleSpeedChanges( void )
 	bool bCanSprint = CanSprint();
 	bool bIsSprinting = IsSprinting();
 	bool bWantSprint = ( bCanSprint && IsSuitEquipped() && (m_nButtons & IN_SPEED) );
+
 	if ( bIsSprinting != bWantSprint && (buttonsChanged & IN_SPEED) )
 	{
 		// If someone wants to sprint, make sure they've pressed the button to do so. We want to prevent the
@@ -862,13 +860,33 @@ void CHL2_Player::PreThink(void)
 			SetAbsVelocity( vec3_origin );
 		}
 	}
+
+	if ( m_afPhysicsFlags & PFLAG_IMMOBILIZED )
+	{
+		bool bImmobilizedReason =
+#ifdef HL2_EP3
+			AdvisorRoaming_IsPullingPlayer( this ) ||
+#endif
+			false; // other reasons to be immobilized go here
+
+		if ( !bImmobilizedReason )
+		{
+			Warning( "Player no longer immobilized?\n" );
+			Assert( 0 );
+			m_afPhysicsFlags &= ~PFLAG_IMMOBILIZED;
+		}
+		else
+		{
+			SetAbsVelocity( vec3_origin );
+		}
+	}
 	// StudioFrameAdvance( );//!!!HACKHACK!!! Can't be hit by traceline when not animating?
 
 	// Update weapon's ready status
 	UpdateWeaponPosture();
 
 	// Disallow shooting while zooming
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		if ( IsZooming() )
 		{
@@ -894,9 +912,43 @@ void CHL2_Player::PreThink(void)
 	}
 }
 
+
+#ifdef HL2_EP3
+//------------------------------------------------------------------------------
+// Plays a wind sound when the player is moving fast enough.
+//------------------------------------------------------------------------------
+ConVar hl2_player_wind_speed_min( "hl2_player_wind_speed_min", "350" );
+ConVar hl2_player_wind_speed_max( "hl2_player_wind_speed_max", "650" );
+void CHL2_Player::UpdateWooshSounds( void )
+{
+	if ( m_pWooshSound && ( GetMoveType() != MOVETYPE_NOCLIP ) )
+	{
+		CSoundEnvelopeController &controller = CSoundEnvelopeController::GetController();
+		float flWooshVolume = RemapValClamped( GetAbsVelocity().Length(), hl2_player_wind_speed_min.GetFloat(), hl2_player_wind_speed_max.GetFloat(), 0, 0.6 );
+		controller.SoundChangeVolume( m_pWooshSound, flWooshVolume, 0.1f );
+		
+		if ( ( flWooshVolume > 0 ) && !( GetFlags() & FL_ONGROUND ) )
+		{
+			controller.SoundChangePitch( m_pWooshSound, 130, 0.1f );
+		}
+		else
+		{
+			controller.SoundChangePitch( m_pWooshSound, 100, 0.1f );
+		}
+	}
+}
+#endif // HL2_EP3
+
+
+//------------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 void CHL2_Player::PostThink( void )
 {
 	BaseClass::PostThink();
+
+#ifdef HL2_EP3
+	UpdateWooshSounds();
+#endif // HL2_EP3
 
 	if ( !g_fGameOver && !IsPlayerLockedInPlace() && IsAlive() )
 	{
@@ -948,6 +1000,17 @@ void CHL2_Player::HandleAdmireGlovesAnimation( void )
 		m_flAdmireGlovesAnimTime = 0.0f;
 }
 
+void CHL2_Player::SetActiveSpecialSuitAbility( CBaseCombatWeapon *pAbility )
+{
+	m_hActiveSpecialSuitAbility = pAbility;
+}
+
+CBaseCombatWeapon *CHL2_Player::GetActiveSpecialSuitAbility( void ) const
+{
+	return m_hActiveSpecialSuitAbility;
+}
+
+
 #define HL2PLAYER_RELOADGAME_ATTACK_DELAY 1.0f
 
 void CHL2_Player::Activate( void )
@@ -981,9 +1044,6 @@ void CHL2_Player::Activate( void )
 }
 
 //------------------------------------------------------------------------------
-// Purpose :
-// Input   :
-// Output  :
 //------------------------------------------------------------------------------
 Class_T  CHL2_Player::Classify ( void )
 {
@@ -1016,6 +1076,8 @@ Class_T  CHL2_Player::Classify ( void )
 //-----------------------------------------------------------------------------
 bool CHL2_Player::HandleInteraction(int interactionType, void *data, CBaseCombatCharacter* sourceEnt)
 {
+#if !defined( PORTAL2 )
+
 	if ( interactionType == g_interactionBarnacleVictimDangle )
 		return false;
 	
@@ -1043,6 +1105,23 @@ bool CHL2_Player::HandleInteraction(int interactionType, void *data, CBaseCombat
 		ClearUseEntity();
 		return true;
 	}
+#ifdef HL2_EP3
+	else if ( interactionType == g_interactionAdvisorImmobilize )
+	{
+		m_afPhysicsFlags |= PFLAG_IMMOBILIZED;
+		ClearUseEntity();
+		return true;
+	}
+	else if ( interactionType == g_interactionAdvisorRelease )
+	{
+		m_afPhysicsFlags &= ~PFLAG_IMMOBILIZED;
+		SetMoveType( MOVETYPE_WALK );
+		return true;
+	}
+#endif
+
+#endif // PORTAL2
+
 	return false;
 }
 
@@ -1050,7 +1129,7 @@ bool CHL2_Player::HandleInteraction(int interactionType, void *data, CBaseCombat
 void CHL2_Player::PlayerRunCommand(CUserCmd *ucmd, IMoveHelper *moveHelper)
 {
 	// Handle FL_FROZEN.
-	if ( m_afPhysicsFlags & PFLAG_ONBARNACLE )
+	if ( ( m_afPhysicsFlags & ( PFLAG_ONBARNACLE | PFLAG_IMMOBILIZED ) ) != 0 )
 	{
 		ucmd->forwardmove = 0;
 		ucmd->sidemove = 0;
@@ -1109,11 +1188,7 @@ void CHL2_Player::PlayerRunCommand(CUserCmd *ucmd, IMoveHelper *moveHelper)
 void CHL2_Player::Spawn(void)
 {
 
-#ifndef HL2MP
-#ifndef PORTAL
 	SetModel( "models/player.mdl" );
-#endif
-#endif
 
 	BaseClass::Spawn();
 
@@ -1142,6 +1217,8 @@ void CHL2_Player::Spawn(void)
 	GetPlayerProxy();
 
 	SetFlashlightPowerDrainScale( 1.0f );
+
+	CreateSounds();
 }
 
 //-----------------------------------------------------------------------------
@@ -1658,7 +1735,7 @@ void CHL2_Player::CommanderExecute( CommanderCommand_t command )
 	//---------------------------------
 	// If the trace hits an NPC, send all ally NPCs a "target" order. Always
 	// goes to targeted one first
-#ifdef DBGFLAG_ASSERT
+#ifdef DEBUG
 	int nAIs = g_AI_Manager.NumAIs();
 #endif
 	CAI_BaseNPC * pTargetNpc = (goal.m_pGoalEntity) ? goal.m_pGoalEntity->MyNPCPointer() : NULL;
@@ -1826,9 +1903,7 @@ void CHL2_Player::SuitPower_Update( void )
 			{
 				if( FlashlightIsOn() )
 				{
-#ifndef HL2MP
 					FlashlightTurnOff();
-#endif
 				}
 			}
 		}
@@ -1838,9 +1913,7 @@ void CHL2_Player::SuitPower_Update( void )
 			// turn off flashlight a little bit after it hits below one aux power notch (5%)
 			if( m_HL2Local.m_flSuitPower < 4.8f && FlashlightIsOn() )
 			{
-#ifndef HL2MP
 				FlashlightTurnOff();
-#endif
 			}
 		}
 	}
@@ -2023,19 +2096,19 @@ int CHL2_Player::FlashlightIsOn( void )
 
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
-void CHL2_Player::FlashlightTurnOn( void )
+bool CHL2_Player::FlashlightTurnOn( bool playSound /*= false*/ )
 {
 	if( m_bFlashlightDisabled )
-		return;
+		return false;
 
 	if ( Flashlight_UseLegacyVersion() )
 	{
 		if( !SuitPower_AddDevice( SuitDeviceFlashlight ) )
-			return;
+			return false;
 	}
 #ifdef HL2_DLL
 	if( !IsSuitEquipped() )
-		return;
+		return false;
 #endif
 
 	AddEffects( EF_DIMLIGHT );
@@ -2044,12 +2117,13 @@ void CHL2_Player::FlashlightTurnOn( void )
 	variant_t flashlighton;
 	flashlighton.SetFloat( m_HL2Local.m_flSuitPower / 100.0f );
 	FirePlayerProxyOutput( "OnFlashlightOn", flashlighton, this, this );
+	return true;
 }
 
 
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
-void CHL2_Player::FlashlightTurnOff( void )
+void CHL2_Player::FlashlightTurnOff( bool playSound /*= false*/ )
 {
 	if ( Flashlight_UseLegacyVersion() )
 	{
@@ -2348,7 +2422,9 @@ int	CHL2_Player::OnTakeDamage( const CTakeDamageInfo &info )
 		playerDamage.AdjustPlayerDamageTakenForSkillLevel();
 	}
 
+#if !defined( NO_STEAM )
 	gamestats->Event_PlayerDamage( this, info );
+#endif
 
 	return BaseClass::OnTakeDamage( playerDamage );
 }
@@ -2389,6 +2465,15 @@ int CHL2_Player::OnTakeDamage_Alive( const CTakeDamageInfo &info )
 		}
 	}
 
+#ifdef HL2_EP3
+	//
+	//	For objects thrown by advisor remap the damage to avoid killing
+	//	player with heavy fast flying objects.
+	//
+	CTakeDamageInfo dmgNew( info );
+	if ( AdvisorRoaming_RemapPlayerPhysDmg( this, info, dmgNew ) )
+		return BaseClass::OnTakeDamage_Alive( dmgNew );
+#endif
 
 	// Call the base class implementation
 	return BaseClass::OnTakeDamage_Alive( info );
@@ -2498,7 +2583,7 @@ void CHL2_Player::GetAutoaimVector( autoaim_params_t &params )
 {
 	BaseClass::GetAutoaimVector( params );
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		if( IsInAVehicle() )
 		{
@@ -2629,14 +2714,12 @@ int CHL2_Player::GiveAmmo( int nCount, int nAmmoIndex, bool bSuppressSound)
 //-----------------------------------------------------------------------------
 bool CHL2_Player::Weapon_CanUse( CBaseCombatWeapon *pWeapon )
 {
-#ifndef HL2MP	
 	if ( pWeapon->ClassMatches( "weapon_stunstick" ) )
 	{
 		if ( ApplyBattery( 0.5 ) )
 			UTIL_Remove( pWeapon );
 		return false;
 	}
-#endif
 
 	return BaseClass::Weapon_CanUse( pWeapon );
 }
@@ -3347,53 +3430,6 @@ WeaponProficiency_t CHL2_Player::CalcWeaponProficiency( CBaseCombatWeapon *pWeap
 	return proficiency;
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: override how single player rays hit the player
-//-----------------------------------------------------------------------------
-
-bool LineCircleIntersection(
-	const Vector2D &center,
-	const float radius,
-	const Vector2D &vLinePt,
-	const Vector2D &vLineDir,
-	float *fIntersection1,
-	float *fIntersection2)
-{
-	// Line = P + Vt
-	// Sphere = r (assume we've translated to origin)
-	// (P + Vt)^2 = r^2
-	// VVt^2 + 2PVt + (PP - r^2)
-	// Solve as quadratic:  (-b  +/-  sqrt(b^2 - 4ac)) / 2a
-	// If (b^2 - 4ac) is < 0 there is no solution.
-	// If (b^2 - 4ac) is = 0 there is one solution (a case this function doesn't support).
-	// If (b^2 - 4ac) is > 0 there are two solutions.
-	Vector2D P;
-	float a, b, c, sqr, insideSqr;
-
-
-	// Translate circle to origin.
-	P[0] = vLinePt[0] - center[0];
-	P[1] = vLinePt[1] - center[1];
-	
-	a = vLineDir.Dot(vLineDir);
-	b = 2.0f * P.Dot(vLineDir);
-	c = P.Dot(P) - (radius * radius);
-
-	insideSqr = b*b - 4*a*c;
-	if(insideSqr <= 0.000001f)
-		return false;
-
-	// Ok, two solutions.
-	sqr = (float)FastSqrt(insideSqr);
-
-	float denom = 1.0 / (2.0f * a);
-	
-	*fIntersection1 = (-b - sqr) * denom;
-	*fIntersection2 = (-b + sqr) * denom;
-
-	return true;
-}
-
 static void Collision_ClearTrace( const Vector &vecRayStart, const Vector &vecRayDelta, CBaseTrace *pTrace )
 {
 	pTrace->startpos = vecRayStart;
@@ -3404,86 +3440,6 @@ static void Collision_ClearTrace( const Vector &vecRayStart, const Vector &vecRa
 	pTrace->fraction = 1.0f;
 	pTrace->contents = 0;
 }
-
-
-bool IntersectRayWithAACylinder( const Ray_t &ray, 
-	const Vector &center, float radius, float height, CBaseTrace *pTrace )
-{
-	Assert( ray.m_IsRay );
-	Collision_ClearTrace( ray.m_Start, ray.m_Delta, pTrace );
-
-	// First intersect the ray with the top + bottom planes
-	float halfHeight = height * 0.5;
-
-	// Handle parallel case
-	Vector vStart = ray.m_Start - center;
-	Vector vEnd = vStart + ray.m_Delta;
-
-	float flEnterFrac, flLeaveFrac;
-	if (FloatMakePositive(ray.m_Delta.z) < 1e-8)
-	{
-		if ( (vStart.z < -halfHeight) || (vStart.z > halfHeight) )
-		{
-			return false; // no hit
-		}
-		flEnterFrac = 0.0f; flLeaveFrac = 1.0f;
-	}
-	else
-	{
-		// Clip the ray to the top and bottom of box
-		flEnterFrac = IntersectRayWithAAPlane( vStart, vEnd, 2, 1, halfHeight);
-		flLeaveFrac = IntersectRayWithAAPlane( vStart, vEnd, 2, 1, -halfHeight);
-
-		if ( flLeaveFrac < flEnterFrac )
-		{
-			float temp = flLeaveFrac;
-			flLeaveFrac = flEnterFrac;
-			flEnterFrac = temp;
-		}
-
-		if ( flLeaveFrac < 0 || flEnterFrac > 1)
-		{
-			return false;
-		}
-	}
-
-	// Intersect with circle
-	float flCircleEnterFrac, flCircleLeaveFrac;
-	if ( !LineCircleIntersection( vec3_origin.AsVector2D(), radius,
-		vStart.AsVector2D(), ray.m_Delta.AsVector2D(), &flCircleEnterFrac, &flCircleLeaveFrac ) )
-	{
-		return false; // no hit
-	}
-
-	Assert( flCircleEnterFrac <= flCircleLeaveFrac );
-	if ( flCircleLeaveFrac < 0 || flCircleEnterFrac > 1)
-	{
-		return false;
-	}
-
-	if ( flEnterFrac < flCircleEnterFrac )
-		flEnterFrac = flCircleEnterFrac;
-	if ( flLeaveFrac > flCircleLeaveFrac )
-		flLeaveFrac = flCircleLeaveFrac;
-
-	if ( flLeaveFrac < flEnterFrac )
-		return false;
-
-	VectorMA( ray.m_Start, flEnterFrac , ray.m_Delta, pTrace->endpos );
-	pTrace->fraction = flEnterFrac;
-	pTrace->contents = CONTENTS_SOLID;
-
-	// Calculate the point on our center line where we're nearest the intersection point
-	Vector collisionCenter;
-	CalcClosestPointOnLineSegment( pTrace->endpos, center + Vector( 0, 0, halfHeight ), center - Vector( 0, 0, halfHeight ), collisionCenter );
-	
-	// Our normal is the direction from that center point to the intersection point
-	pTrace->plane.normal = pTrace->endpos - collisionCenter;
-	VectorNormalize( pTrace->plane.normal );
-
-	return true;
-}
-
 
 bool CHL2_Player::TestHitboxes( const Ray_t &ray, unsigned int fContentsMask, trace_t& tr )
 {
@@ -3515,7 +3471,7 @@ bool CHL2_Player::TestHitboxes( const Ray_t &ray, unsigned int fContentsMask, tr
 			mstudiobone_t *pBone = pStudioHdr->pBone(pbox->bone);
 			tr.surface.name = "**studio**";
 			tr.surface.flags = SURF_HITBOX;
-			tr.surface.surfaceProps = physprops->GetSurfaceIndex( pBone->pszSurfaceProp() );
+			tr.surface.surfaceProps = pBone->GetSurfaceProp();
 		}
 		
 		return true;
@@ -3585,7 +3541,6 @@ void CHL2_Player::PlayUseDenySound()
 	m_bPlayUseDenySound = true;
 }
 
-
 void CHL2_Player::ItemPostFrame()
 {
 	BaseClass::ItemPostFrame();
@@ -3595,6 +3550,89 @@ void CHL2_Player::ItemPostFrame()
 		m_bPlayUseDenySound = false;
 		EmitSound( "HL2Player.UseDeny" );
 	}
+
+	SpecialSuitAbilityPostFrame();
+}
+
+void CHL2_Player::SpecialSuitAbilityPostFrame()
+{
+	// Get the suit ability
+	CBaseCombatWeapon *pAbility = GetActiveSpecialSuitAbility();
+
+	// Bail if we don't have any abilities or we don't want to use them
+	if ( !pAbility || GetVehicle() )
+		return;
+
+	// Put the buttons in safe keeping
+	int iButtonsTemp = m_nButtons;
+	int afButtonReleasedTemp = m_afButtonReleased;
+
+	// Don't let actual attack keys interup us
+	m_nButtons = ( m_nButtons & (~IN_ATTACK) );
+	m_afButtonReleased = ( m_afButtonReleased & (~IN_ATTACK) );
+
+	bool bPressAttack = false;
+	bool bReleaseAttack = false;
+
+	if ( m_nButtons & IN_ALT1 )
+	{
+		if ( sv_special_suit_abilities_toggle.GetBool() )
+		{
+			if ( !m_bAlt1ToggledNotReady )
+			{
+				m_bAlt1ToggledOn = !m_bAlt1ToggledOn;
+				m_bAlt1ToggledNotReady = true;
+
+				if ( !m_bAlt1ToggledOn )
+				{
+					bReleaseAttack = true;
+				}
+			}
+		}
+		else
+		{
+			bPressAttack = true;
+		}
+	}
+
+	if ( m_afButtonReleased & IN_ALT1 )
+	{
+		if ( sv_special_suit_abilities_toggle.GetBool() )
+		{
+			m_bAlt1ToggledNotReady = false;
+		}
+		else
+		{
+			bReleaseAttack = true;
+		}
+	}
+
+	if ( sv_special_suit_abilities_toggle.GetBool() && m_bAlt1ToggledOn )
+	{
+		bPressAttack = true;
+	}
+
+	if ( bPressAttack )
+	{
+		// Fake attack
+		m_nButtons |= IN_ATTACK;
+	}
+
+	if ( bReleaseAttack )
+	{
+		// Fake attack release
+		m_afButtonReleased |= IN_ATTACK;
+	}
+
+	// Use it!
+	if ( bPressAttack || bReleaseAttack )
+	{
+		pAbility->ItemPostFrame();
+	}
+
+	// Back to what it was
+	m_nButtons = iButtonsTemp;
+	m_afButtonReleased = afButtonReleasedTemp;
 }
 
 
@@ -3643,10 +3681,12 @@ void CHL2_Player::StopWaterDeathSounds( void )
 //-----------------------------------------------------------------------------
 void CHL2_Player::MissedAR2AltFire()
 {
+#ifndef PORTAL2
 	if( GetPlayerProxy() != NULL )
 	{
 		GetPlayerProxy()->m_PlayerMissedAR2AltFire.FireOutput( this, this );
 	}
+#endif // PORTAL2
 }
 
 //-----------------------------------------------------------------------------
@@ -3682,6 +3722,16 @@ void CHL2_Player::StopLoopingSounds( void )
 		 (CSoundEnvelopeController::GetController()).SoundDestroy( m_sndWaterSplashes );
 		 m_sndWaterSplashes = NULL;
 	}
+
+#ifdef HL2_EP3
+	if ( m_pWooshSound != NULL )
+	{
+		CSoundEnvelopeController &controller = CSoundEnvelopeController::GetController();
+
+		controller.SoundDestroy( m_pWooshSound );
+		m_pWooshSound = NULL;
+	}
+#endif // HL2_EP3
 
 	BaseClass::StopLoopingSounds();
 }
@@ -3738,193 +3788,21 @@ void CHL2_Player::Splash( void )
 	}
 }
 
-CLogicPlayerProxy *CHL2_Player::GetPlayerProxy( void )
-{
-	CLogicPlayerProxy *pProxy = dynamic_cast< CLogicPlayerProxy* > ( m_hPlayerProxy.Get() );
 
-	if ( pProxy == NULL )
+//-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+void CHL2_Player::CreateSounds()
+{
+#ifdef HL2_EP3
+	if ( !m_pWooshSound )
 	{
-		pProxy = (CLogicPlayerProxy*)gEntList.FindEntityByClassname(NULL, "logic_playerproxy" );
+		CSoundEnvelopeController &controller = CSoundEnvelopeController::GetController();
 
-		if ( pProxy == NULL )
-			return NULL;
+		CPASAttenuationFilter filter( this );
 
-		pProxy->m_hPlayer = this;
-		m_hPlayerProxy = pProxy;
+		m_pWooshSound = controller.SoundCreate( filter, entindex(), "HL2Player.FastMoveWind" );
+		controller.Play( m_pWooshSound, 0, 100 );
 	}
-
-	return pProxy;
+#endif // HL2_EP3
 }
 
-void CHL2_Player::FirePlayerProxyOutput( const char *pszOutputName, variant_t variant, CBaseEntity *pActivator, CBaseEntity *pCaller )
-{
-	if ( GetPlayerProxy() == NULL )
-		return;
-
-	GetPlayerProxy()->FireNamedOutput( pszOutputName, variant, pActivator, pCaller );
-}
-
-LINK_ENTITY_TO_CLASS( logic_playerproxy, CLogicPlayerProxy);
-
-BEGIN_DATADESC( CLogicPlayerProxy )
-	DEFINE_OUTPUT( m_OnFlashlightOn, "OnFlashlightOn" ),
-	DEFINE_OUTPUT( m_OnFlashlightOff, "OnFlashlightOff" ),
-	DEFINE_OUTPUT( m_RequestedPlayerHealth, "PlayerHealth" ),
-	DEFINE_OUTPUT( m_PlayerHasAmmo, "PlayerHasAmmo" ),
-	DEFINE_OUTPUT( m_PlayerHasNoAmmo, "PlayerHasNoAmmo" ),
-	DEFINE_OUTPUT( m_PlayerDied,	"PlayerDied" ),
-	DEFINE_OUTPUT( m_PlayerMissedAR2AltFire, "PlayerMissedAR2AltFire" ),
-	DEFINE_INPUTFUNC( FIELD_VOID,	"RequestPlayerHealth",	InputRequestPlayerHealth ),
-	DEFINE_INPUTFUNC( FIELD_VOID,	"SetFlashlightSlowDrain",	InputSetFlashlightSlowDrain ),
-	DEFINE_INPUTFUNC( FIELD_VOID,	"SetFlashlightNormalDrain",	InputSetFlashlightNormalDrain ),
-	DEFINE_INPUTFUNC( FIELD_INTEGER, "SetPlayerHealth",	InputSetPlayerHealth ),
-	DEFINE_INPUTFUNC( FIELD_VOID,	"RequestAmmoState", InputRequestAmmoState ),
-	DEFINE_INPUTFUNC( FIELD_VOID,	"LowerWeapon", InputLowerWeapon ),
-	DEFINE_INPUTFUNC( FIELD_VOID,	"EnableCappedPhysicsDamage", InputEnableCappedPhysicsDamage ),
-	DEFINE_INPUTFUNC( FIELD_VOID,	"DisableCappedPhysicsDamage", InputDisableCappedPhysicsDamage ),
-	DEFINE_INPUTFUNC( FIELD_STRING,	"SetLocatorTargetEntity", InputSetLocatorTargetEntity ),
-#ifdef PORTAL
-	DEFINE_INPUTFUNC( FIELD_VOID,	"SuppressCrosshair", InputSuppressCrosshair ),
-#endif // PORTAL
-	DEFINE_FIELD( m_hPlayer, FIELD_EHANDLE ),
-END_DATADESC()
-
-void CLogicPlayerProxy::Activate( void )
-{
-	BaseClass::Activate();
-
-	if ( m_hPlayer == NULL )
-	{
-		m_hPlayer = AI_GetSinglePlayer();
-	}
-}
-
-bool CLogicPlayerProxy::PassesDamageFilter( const CTakeDamageInfo &info )
-{
-	if (m_hDamageFilter)
-	{
-		CBaseFilter *pFilter = (CBaseFilter *)(m_hDamageFilter.Get());
-		return pFilter->PassesDamageFilter(info);
-	}
-
-	return true;
-}
-
-void CLogicPlayerProxy::InputSetPlayerHealth( inputdata_t &inputdata )
-{
-	if ( m_hPlayer == NULL )
-		return;
-
-	m_hPlayer->SetHealth( inputdata.value.Int() );
-
-}
-
-void CLogicPlayerProxy::InputRequestPlayerHealth( inputdata_t &inputdata )
-{
-	if ( m_hPlayer == NULL )
-		return;
-
-	m_RequestedPlayerHealth.Set( m_hPlayer->GetHealth(), inputdata.pActivator, inputdata.pCaller );
-}
-
-void CLogicPlayerProxy::InputSetFlashlightSlowDrain( inputdata_t &inputdata )
-{
-	if( m_hPlayer == NULL )
-		return;
-
-	CHL2_Player *pPlayer = dynamic_cast<CHL2_Player*>(m_hPlayer.Get());
-
-	if( pPlayer )
-		pPlayer->SetFlashlightPowerDrainScale( hl2_darkness_flashlight_factor.GetFloat() );
-}
-
-void CLogicPlayerProxy::InputSetFlashlightNormalDrain( inputdata_t &inputdata )
-{
-	if( m_hPlayer == NULL )
-		return;
-
-	CHL2_Player *pPlayer = dynamic_cast<CHL2_Player*>(m_hPlayer.Get());
-
-	if( pPlayer )
-		pPlayer->SetFlashlightPowerDrainScale( 1.0f );
-}
-
-void CLogicPlayerProxy::InputRequestAmmoState( inputdata_t &inputdata )
-{
-	if( m_hPlayer == NULL )
-		return;
-
-	CHL2_Player *pPlayer = dynamic_cast<CHL2_Player*>(m_hPlayer.Get());
-
-	for ( int i = 0 ; i < pPlayer->WeaponCount(); ++i )
-	{
-		CBaseCombatWeapon* pCheck = pPlayer->GetWeapon( i );
-
-		if ( pCheck )
-		{
-			if ( pCheck->HasAnyAmmo() && (pCheck->UsesPrimaryAmmo() || pCheck->UsesSecondaryAmmo()))
-			{
-				m_PlayerHasAmmo.FireOutput( this, this, 0 );
-				return;
-			}
-		}
-	}
-
-	m_PlayerHasNoAmmo.FireOutput( this, this, 0 );
-}
-
-void CLogicPlayerProxy::InputLowerWeapon( inputdata_t &inputdata )
-{
-	if( m_hPlayer == NULL )
-		return;
-
-	CHL2_Player *pPlayer = dynamic_cast<CHL2_Player*>(m_hPlayer.Get());
-
-	pPlayer->Weapon_Lower();
-}
-
-void CLogicPlayerProxy::InputEnableCappedPhysicsDamage( inputdata_t &inputdata )
-{
-	if( m_hPlayer == NULL )
-		return;
-
-	CHL2_Player *pPlayer = dynamic_cast<CHL2_Player*>(m_hPlayer.Get());
-	pPlayer->EnableCappedPhysicsDamage();
-}
-
-void CLogicPlayerProxy::InputDisableCappedPhysicsDamage( inputdata_t &inputdata )
-{
-	if( m_hPlayer == NULL )
-		return;
-
-	CHL2_Player *pPlayer = dynamic_cast<CHL2_Player*>(m_hPlayer.Get());
-	pPlayer->DisableCappedPhysicsDamage();
-}
-
-void CLogicPlayerProxy::InputSetLocatorTargetEntity( inputdata_t &inputdata )
-{
-	if( m_hPlayer == NULL )
-		return;
-
-	CBaseEntity *pTarget = NULL; // assume no target
-	string_t iszTarget = MAKE_STRING( inputdata.value.String() );
-
-	if( iszTarget != NULL_STRING )
-	{
-		pTarget = gEntList.FindEntityByName( NULL, iszTarget );
-	}
-
-	CHL2_Player *pPlayer = dynamic_cast<CHL2_Player*>(m_hPlayer.Get());
-	pPlayer->SetLocatorTargetEntity(pTarget);
-}
-
-#ifdef PORTAL
-void CLogicPlayerProxy::InputSuppressCrosshair( inputdata_t &inputdata )
-{
-	if( m_hPlayer == NULL )
-		return;
-
-	CPortal_Player *pPlayer = ToPortalPlayer(m_hPlayer.Get());
-	pPlayer->SuppressCrosshair( true );
-}
-#endif // PORTAL

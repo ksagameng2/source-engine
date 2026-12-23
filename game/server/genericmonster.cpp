@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -12,8 +12,8 @@
 #include "npcevent.h"
 #include "ai_basenpc.h"
 #include "ai_hull.h"
-#include "KeyValues.h"
-#include "engine/IEngineSound.h"
+#include "keyvalues.h"
+#include "engine/ienginesound.h"
 #include "physics_bone_follower.h"
 #include "ai_baseactor.h"
 #include "ai_senses.h"
@@ -109,7 +109,7 @@ void CGenericNPC::TempGunEffect( void )
 //=========================================================
 void CGenericNPC::HandleAnimEvent( animevent_t *pEvent )
 {
-	switch( pEvent->event )
+	switch( pEvent->Event() )
 	{
 	case 1:
 		// TEMPORARLY. Makes the May 2001 sniper demo work (sjb)

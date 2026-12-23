@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -9,10 +9,10 @@
 #include "ai_basenpc.h"
 #include "ai_senses.h"
 #include "ai_memory.h"
-#include "engine/IEngineSound.h"
-#include "Sprite.h"
-#include "IEffects.h"						
-#include "prop_portal_shared.h"	
+#include "engine/ienginesound.h"
+#include "sprite.h"
+#include "ieffects.h"
+#include "portal_base2d_shared.h"	
 #include "te.h"	
 #include "te_effect_dispatch.h"
 #include "soundenvelope.h"			// for looping sound effects
@@ -22,6 +22,9 @@
 #include "smoke_trail.h"			// smoke trailers on the rocket
 #include "physics_bone_follower.h"	// For bone follower manager
 #include "physicsshadowclone.h"		// For translating hit entities shadow clones to real ent
+#include "weapon_physcannon.h"
+#include "info_placement_helper.h"
+#include "rocketprojectile.h"
 
 //#include "ndebugoverlay.h" 
 
@@ -43,18 +46,13 @@
 
 #define ROCKET_TURRET_DECAL_NAME "decals/scorchfade"
 #define ROCKET_TURRET_MODEL_NAME "models/props_bts/rocket_sentry.mdl"
-#define ROCKET_TURRET_PROJECTILE_NAME "models/props_bts/rocket.mdl"
 
 #define	ROCKET_TURRET_SOUND_LOCKING "NPC_RocketTurret.LockingBeep"
 #define	ROCKET_TURRET_SOUND_LOCKED "NPC_FloorTurret.LockedBeep"
 
-#define ROCKET_PROJECTILE_FIRE_SOUND "NPC_FloorTurret.RocketFire"
-#define ROCKET_PROJECTILE_LOOPING_SOUND "NPC_FloorTurret.RocketFlyLoop"
-#define ROCKET_PROJECTILE_DEFAULT_LIFE 20.0
 
 //Spawnflags
 #define SF_ROCKET_TURRET_START_INACTIVE		0x00000001
-
 // These bones have physics shadows
 const char *pRocketTurretFollowerBoneNames[] =
 {
@@ -152,16 +150,29 @@ protected:
 
 	bool	TestLOS( const Vector& vAimPoint );
 	bool	TestPortalsForLOS( Vector* pOutVec, bool bConsiderNonPortalAimPoint );
-	bool	FindAimPointThroughPortal( const CProp_Portal* pPortal, Vector* pVecOut );
+	bool	FindAimPointThroughPortal( const CPortal_Base2D* pPortal, Vector* pVecOut );
 	void	SyncPoseToAimAngles ( void );
 	void	LaserOn ( void );
 	void	LaserOff ( void );
-
+	bool	IsAlternativeTripwireTarget( CBaseEntity *pEnt );
+	void	CreatePlacementHelper( void );
+	void	UpdatePlacementHelperPosition( void );
 	bool	m_bEnabled;
 	bool	m_bHasSightOfEnemy;
+	bool	m_bTripwireMode;		// Aims in a fixed direction, doesn't follow player.
+	string_t m_iszTripwireAimTarget;
+	EHANDLE m_hTripwireAimTarget;
+
+	float	m_flRocketSpeed;
+	float	m_flRocketLifetime;
+
+	// Only on for tripwires right now..
+	CHandle<CInfoPlacementHelper> m_hPlacementHelper;
+
+	Vector	m_vecCurEndpoint;
 
 	QAngle	m_vecGoalAngles;
-	CNetworkVar( QAngle, m_vecCurrentAngles );
+	CNetworkQAngle( m_vecCurrentAngles );
 	QAngle  m_vecAnglesToEnemy;
 
 	enum
@@ -241,6 +252,13 @@ BEGIN_DATADESC( CNPC_RocketTurret )
 
 	DEFINE_EMBEDDED( m_BoneFollowerManager ),
 
+	DEFINE_KEYFIELD( m_bTripwireMode,	FIELD_BOOLEAN, "TripwireMode" ),
+	DEFINE_KEYFIELD( m_iszTripwireAimTarget,	FIELD_STRING, "TripwireAimTarget" ),
+	DEFINE_KEYFIELD( m_flRocketSpeed,	FIELD_FLOAT, "RocketSpeed" ),
+	DEFINE_KEYFIELD( m_flRocketLifetime,	FIELD_FLOAT, "RocketLifetime" ),
+	DEFINE_FIELD( m_hTripwireAimTarget, FIELD_EHANDLE ),
+	DEFINE_FIELD( m_hPlacementHelper, FIELD_EHANDLE ),
+
 	DEFINE_THINKFUNC( SearchThink ),
 	DEFINE_THINKFUNC( FollowThink ),
 	DEFINE_THINKFUNC( LockingThink ),
@@ -274,41 +292,8 @@ LINK_ENTITY_TO_CLASS( npc_rocket_turret, CNPC_RocketTurret );
 
 
 
-// Projectile class for this weapon, a rocket
-class CRocket_Turret_Projectile : public CMissile
-{
-	DECLARE_CLASS( CRocket_Turret_Projectile, CMissile );
-	DECLARE_DATADESC();
-public:
-	void Precache( void );
-	void Spawn( void );
 
-	virtual void NotifyLauncherOnDeath( void );
-	virtual void NotifySystemEvent( CBaseEntity *pNotify, notify_system_event_t eventType, const notify_system_event_params_t &params );
-	virtual void SetLauncher( EHANDLE hLauncher );
-	virtual void CreateSmokeTrail( void );		// overloaded from base
 
-	virtual void MissileTouch( CBaseEntity *pOther );
-
-	EHANDLE			m_hLauncher;
-	CSoundPatch		*m_pAmbientSound;
-protected:
-	virtual void DoExplosion( void );
-	virtual void CreateSounds( void );
-	virtual void StopLoopingSounds ( void );
-
-};
-
-BEGIN_DATADESC( CRocket_Turret_Projectile )
-
-	DEFINE_FIELD( m_hLauncher,		FIELD_EHANDLE ),
-
-	DEFINE_FUNCTION( MissileTouch ),
-	DEFINE_SOUNDPATCH( m_pAmbientSound ),
-
-END_DATADESC()
-
-LINK_ENTITY_TO_CLASS( rocket_turret_projectile, CRocket_Turret_Projectile );
 
 
 //-----------------------------------------------------------------------------
@@ -335,7 +320,8 @@ CNPC_RocketTurret::CNPC_RocketTurret( void )
 
 CNPC_RocketTurret::~CNPC_RocketTurret( void )
 {
-	
+	m_BoneFollowerManager.DestroyBoneFollowers();
+	UTIL_Remove( m_hPlacementHelper );
 }
 
 
@@ -349,12 +335,11 @@ void CNPC_RocketTurret::Precache( void )
 	
 	PrecacheScriptSound ( ROCKET_TURRET_SOUND_LOCKING );
 	PrecacheScriptSound ( ROCKET_TURRET_SOUND_LOCKED );
-	PrecacheScriptSound ( ROCKET_PROJECTILE_FIRE_SOUND );
-	PrecacheScriptSound ( ROCKET_PROJECTILE_LOOPING_SOUND );
 
 	UTIL_PrecacheDecal( ROCKET_TURRET_DECAL_NAME );
 	PrecacheModel( ROCKET_TURRET_MODEL_NAME );
-	PrecacheModel ( ROCKET_TURRET_PROJECTILE_NAME );
+
+	UTIL_PrecacheOther( "rocket_turret_projectile" );
 
 	BaseClass::Precache();
 }
@@ -384,6 +369,9 @@ void CNPC_RocketTurret::Spawn( void )
 
 	m_vecCurrentAngles = m_vecGoalAngles = GetAbsAngles();
 
+	// Model's forward is 90 deg off from the direction the barrel points.
+	m_vecGoalAngles += QAngle( 0, 90, 0 );
+
 	CreateVPhysics();
 
 	//Set our autostart state
@@ -410,6 +398,17 @@ void CNPC_RocketTurret::Spawn( void )
 	{
 		SetThink( &CNPC_RocketTurret::FollowThink );
 	}
+
+	if ( m_bTripwireMode && m_iszTripwireAimTarget != NULL_STRING )
+	{
+		m_hTripwireAimTarget = gEntList.FindEntityByName( NULL, m_iszTripwireAimTarget );
+		if ( !m_hTripwireAimTarget.Get() )
+		{
+			Warning ( "Rocket turret '%s' in tripwire mode has an invalid tripwire aim target!\n",GetDebugName() );
+		}
+	}
+
+	CreatePlacementHelper();
 	
 	SetNextThink( gpGlobals->curtime + ROCKET_TURRET_THINK_RATE );
 }
@@ -424,7 +423,7 @@ bool CNPC_RocketTurret::CreateVPhysics( void )
 void CNPC_RocketTurret::Activate( void )
 {
 	m_filterBeams.SetPassEntity( this );
-	m_filterBeams.SetPassEntity2( UTIL_GetLocalPlayer() );
+	m_filterBeams.SetPassEntity2( UTIL_PlayerByIndex( 1 ) );
 	BaseClass::Activate();
 }
 
@@ -436,6 +435,7 @@ ITraceFilter* CNPC_RocketTurret::GetBeamTraceFilter( void )
 void CNPC_RocketTurret::UpdateOnRemove( void )
 {
 	m_BoneFollowerManager.DestroyBoneFollowers();
+	UTIL_Remove( m_hPlacementHelper );
 	BaseClass::UpdateOnRemove();
 }
 
@@ -589,33 +589,41 @@ void CNPC_RocketTurret::SearchThink()
 //-----------------------------------------------------------------------------
 void CNPC_RocketTurret::FollowThink( void )
 {
-	// Default to player as enemy
-	if ( GetEnemy() == NULL )
-	{
-		SetEnemy( UTIL_GetLocalPlayer() );
-	}
-
 	SetSequence ( LookupSequence( "idle" ) );
 	//Allow descended classes a chance to do something before the think function
-	if ( PreThink() || GetEnemy() == NULL )
+	if ( PreThink() )
 	{
 		return;
 	}
 	//Update our think time
 	SetNextThink( gpGlobals->curtime + ROCKET_TURRET_THINK_RATE );
 
-	UpdateAimPoint();
-
-	m_vecGoalAngles = m_vecAnglesToEnemy;
-
-	// Chase enemy
-	if ( !m_bHasSightOfEnemy )
+	if ( m_bTripwireMode )
 	{
-		// Aim at the last known location
-		m_vecGoalAngles = m_vecCurrentAngles;
+		if ( m_hTripwireAimTarget.Get() )
+		{
+			QAngle angToTarget;
+			Vector vecToTarget = m_hTripwireAimTarget->GetLocalOrigin() - EyePosition();
+			VectorAngles( vecToTarget, angToTarget );
+			m_vecGoalAngles = angToTarget;
+		}
+	}
+	else
+	{
+		// It tripwire mode with no aim target, just keep looking the direction we spawned.
+		UpdateAimPoint();
+		
+		m_vecGoalAngles = m_vecAnglesToEnemy;
+		
+		// Chase enemy
+		if ( !m_bHasSightOfEnemy && !m_bTripwireMode )
+		{
+			// Aim at the last known location
+			m_vecGoalAngles = m_vecCurrentAngles;
 
-		// Lost sight, move to search think
-		SetThink( &CNPC_RocketTurret::SearchThink );
+			// Lost sight, move to search think
+			SetThink( &CNPC_RocketTurret::SearchThink );
+		}
 	}
 
 	//Turn to face
@@ -634,21 +642,65 @@ void CNPC_RocketTurret::FollowThink( void )
 	CTraceFilterSimple subfilter( this, COLLISION_GROUP_NONE );
 	CTraceFilterTranslateClones filter ( &subfilter );
 	float flRequiredParameter = 2.0f;
-	CProp_Portal* pFirstPortal = UTIL_Portal_FirstAlongRay( rayDmg, flRequiredParameter );
+	CPortal_Base2D* pFirstPortal = UTIL_Portal_FirstAlongRay( rayDmg, flRequiredParameter );
 	UTIL_Portal_TraceRay_Bullets( pFirstPortal, rayDmg, MASK_VISIBLE_AND_NPCS, &filter, &traceDmg, false );
 
+	// Ugh... this is bad. 
+	// Really want to use the beam trace but thats done on the client, and this 
+	// works well enough for tripwire modes.
+	if ( m_bTripwireMode && traceDmg.DidHit() && m_hPlacementHelper.Get() )
+	{
+		m_hPlacementHelper->SetAbsOrigin( traceDmg.endpos );	
+	}
+
+	// TODO: Any more special cases for tripwire, and we should probably make it a separate or decended class 
 	if ( traceDmg.m_pEnt )
 	{
-		// This thing we're hurting is our enemy
-		if ( traceDmg.m_pEnt == GetEnemy() )
+		// For non-tripwire rocket turrets, go to locking mode after we cross beams over an enemy
+		if ( m_bTripwireMode == false && traceDmg.m_pEnt == GetEnemy() && (gpGlobals->curtime - m_flTimeLastFired) > ROCKET_TURRET_ROCKET_FIRE_COOLDOWN_TIME )
 		{
-			// If we're past the cooldown time, fire another rocket
-			if ( (gpGlobals->curtime - m_flTimeLastFired) > ROCKET_TURRET_ROCKET_FIRE_COOLDOWN_TIME )
-			{
-				SetThink( &CNPC_RocketTurret::LockingThink );
-			}
+			SetThink( &CNPC_RocketTurret::LockingThink );
+		}
+		// For tripwires, shoot at any player or at objects the player might use to trigger the rocket
+		else if ( m_bTripwireMode == true && 
+				(traceDmg.m_pEnt->IsPlayer() || IsAlternativeTripwireTarget( traceDmg.m_pEnt )) )
+		{
+			// Set Locked sprite to 'rocket out' color
+			UpdateSkin( ROCKET_SKIN_LOCKED );
+			FireRocket();
+			SetThink ( &CNPC_RocketTurret::FiringThink );
+		}
+
+	}
+}
+
+// Determine if a rocket turret in tripwire mode should shoot at this 
+#define MIN_SPEED_SQR_TO_TRIP_WIRE 100.0f
+bool CNPC_RocketTurret::IsAlternativeTripwireTarget( CBaseEntity *pEnt )
+{
+	if ( !pEnt )
+		return false;
+
+	// Trip the tripwire if this is an object held by a player
+	if (GetPlayerHoldingEntity( pEnt ) != NULL )
+	{
+		return true;	
+	}
+	
+	// Any moving object, excluding moving brushes like doors or crushers.
+	if ( pEnt->GetMoveType() == MOVETYPE_VPHYSICS )
+	{
+		Vector vVel;
+		pEnt->GetVelocity( &vVel );
+
+		if ( vVel.LengthSqr() > MIN_SPEED_SQR_TO_TRIP_WIRE )
+		{
+			return true;
 		}
 	}
+
+
+	return false;
 }
 
 //-----------------------------------------------------------------------------
@@ -705,9 +757,9 @@ void CNPC_RocketTurret::FiringThink( void )
 	if ( pRocket )
 	{
 		// If this rocket has been out too long, detonate it and launch a new one
-		if ( (gpGlobals->curtime - m_flTimeLastFired) > ROCKET_PROJECTILE_DEFAULT_LIFE )
+		if ( (gpGlobals->curtime - m_flTimeLastFired) > m_flRocketLifetime )
 		{
-			pRocket->ShotDown();
+			pRocket->Explode();
 			m_flTimeLastFired = gpGlobals->curtime;
 			SetThink( &CNPC_RocketTurret::FollowThink );
 		}
@@ -738,18 +790,13 @@ void CNPC_RocketTurret::FireRocket ( void )
 
 	m_flTimeLastFired = gpGlobals->curtime;
 
-	EmitSound ( ROCKET_PROJECTILE_FIRE_SOUND );
 	ResetSequence(LookupSequence("fire"));
 
-	pRocket->SetThink( NULL );
-	pRocket->SetMoveType( MOVETYPE_FLY );
-
-	pRocket->CreateSmokeTrail();
-
-	pRocket->SetModel( ROCKET_TURRET_PROJECTILE_NAME );
+	// !! This sucks... any size and we get an initial touch
+	// with our launcher and die.
 	UTIL_SetSize( pRocket, vec3_origin, vec3_origin );
-
-	pRocket->SetAbsVelocity( vForward * 550 );
+	
+	pRocket->SetAbsVelocity( vForward * m_flRocketSpeed );
 	pRocket->SetLauncher ( this );
 }
 
@@ -974,7 +1021,7 @@ bool CNPC_RocketTurret::TestPortalsForLOS( Vector* pOutVec, bool bConsiderNonPor
 	}
 	Vector vAimPoint = pTarget->GetAbsOrigin() + (pTarget->WorldAlignMins() + pTarget->WorldAlignMaxs()) * 0.5f;
 
-	int iPortalCount = CProp_Portal_Shared::AllPortals.Count();
+	int iPortalCount = CPortal_Base2D_Shared::AllPortals.Count();
 	if( iPortalCount == 0 )
 	{
 		*pOutVec = vAimPoint;
@@ -985,7 +1032,7 @@ bool CNPC_RocketTurret::TestPortalsForLOS( Vector* pOutVec, bool bConsiderNonPor
 	AngleVectors( m_vecCurrentAngles.m_Value, &vCurAim );
 	vCurAim.NormalizeInPlace();
 
-	CProp_Portal **pPortals = CProp_Portal_Shared::AllPortals.Base();
+	CPortal_Base2D **pPortals = CPortal_Base2D_Shared::AllPortals.Base();
 	Vector *portalAimPoints = (Vector *)stackalloc( sizeof( Vector ) * iPortalCount );
 	bool *bUsable = (bool *)stackalloc( sizeof( bool ) * iPortalCount );
 	float *fPortalDot = (float *)stackalloc( sizeof( float ) * iPortalCount );
@@ -993,9 +1040,9 @@ bool CNPC_RocketTurret::TestPortalsForLOS( Vector* pOutVec, bool bConsiderNonPor
 	// Test through any active portals: This may be a shorter distance to the target
 	for( int i = 0; i != iPortalCount; ++i )
 	{
-		CProp_Portal *pTempPortal = pPortals[i];
+		CPortal_Base2D *pTempPortal = pPortals[i];
 
-		if( !pTempPortal->m_bActivated ||
+		if( !pTempPortal->IsActive() ||
 			(pTempPortal->m_hLinkedPortal.Get() == NULL) )
 		{
 			//portalAimPoints[i] = vec3_invalid;
@@ -1054,11 +1101,11 @@ bool CNPC_RocketTurret::TestPortalsForLOS( Vector* pOutVec, bool bConsiderNonPor
 // Input  : pPortal - The portal to look through
 // Output : Vector& output point in world space where the target *appears* to be as seen through the portal
 //-----------------------------------------------------------------------------
-bool CNPC_RocketTurret::FindAimPointThroughPortal( const CProp_Portal* pPortal, Vector* pVecOut )
+bool CNPC_RocketTurret::FindAimPointThroughPortal( const CPortal_Base2D* pPortal, Vector* pVecOut )
 { 
-	if ( pPortal && pPortal->m_bActivated )
+	if ( pPortal && pPortal->IsActive() )
 	{
-		CProp_Portal* pLinked = pPortal->m_hLinkedPortal.Get(); 
+		CPortal_Base2D* pLinked = pPortal->m_hLinkedPortal.Get(); 
 		CBaseEntity*  pTarget = GetEnemy();
 
 		// Require that the portal is facing towards the beam to test through it
@@ -1068,7 +1115,7 @@ bool CNPC_RocketTurret::FindAimPointThroughPortal( const CProp_Portal* pPortal, 
 		float fDot = DotProduct( vRocketToPortal, vPortalForward );
 
 		// Portal must be facing the turret, and have a linked partner
-		if ( fDot < 0.0f && pLinked && pLinked->m_bActivated && pTarget )
+		if ( fDot < 0.0f && pLinked && pLinked->IsActive() && pTarget )
 		{
 			VMatrix matToPortalView = pLinked->m_matrixThisToLinked;
 			Vector vTargetAimPoint = pTarget->GetAbsOrigin() + (pTarget->WorldAlignMins() + pTarget->WorldAlignMaxs()) * 0.5f;
@@ -1214,200 +1261,16 @@ void CNPC_RocketTurret::InputDestroy( inputdata_t &inputdata )
 	Destroy();
 }
 
-
-//-----------------------------------------------------------------------------
-// Projectile methods
-//-----------------------------------------------------------------------------
-void CRocket_Turret_Projectile::Spawn( void )
+void CNPC_RocketTurret::CreatePlacementHelper()
 {
-	Precache();
-	BaseClass::Spawn();
-	SetTouch ( &CRocket_Turret_Projectile::MissileTouch );
-	CreateSounds();
-}
-
-//-----------------------------------------------------------------------------
-// Purpose: 
-// Input  : *pOther - 
-//-----------------------------------------------------------------------------
-void CRocket_Turret_Projectile::MissileTouch( CBaseEntity *pOther )
-{
-	Assert( pOther );
-	Vector vVel = GetAbsVelocity();
-
-	// Touched a launcher, and is heading towards that launcher
-	if ( FClassnameIs( pOther, "npc_rocket_turret" ) )
+	CInfoPlacementHelper *pHelper = (CInfoPlacementHelper *) CreateEntityByName( "info_placement_helper" );
+	if ( pHelper != NULL )
 	{
-		Dissolve( NULL, gpGlobals->curtime + 0.1f, false, ENTITY_DISSOLVE_NORMAL );
-		Vector vBounceVel = Vector( -vVel.x, -vVel.y, 200 );
-		SetAbsVelocity (  vBounceVel * 0.1f );
-		QAngle vBounceAngles;
-		VectorAngles( vBounceVel, vBounceAngles );
-		SetAbsAngles ( vBounceAngles );
-		SetLocalAngularVelocity ( QAngle ( 180, 90, 45 ) );
-		UTIL_Remove ( m_hRocketTrail );
-
-		SetSolid ( SOLID_NONE );
-
-		if( m_hRocketTrail )
-		{
-			m_hRocketTrail->SetLifetime(0.1f);
-			m_hRocketTrail = NULL;
-		}
-
-		return;
+		pHelper->KeyValue( "radius", "52" );
+		pHelper->KeyValue( "force_placement", "1" );
+		DispatchSpawn( pHelper );
 	}
 
-	// Don't touch triggers (but DO hit weapons)
-	if ( pOther->IsSolidFlagSet(FSOLID_TRIGGER|FSOLID_VOLUME_CONTENTS) && pOther->GetCollisionGroup() != COLLISION_GROUP_WEAPON )
-		return;
-
-	Explode();
+	m_hPlacementHelper = pHelper;	
 }
 
-
-void CRocket_Turret_Projectile::Precache( void )
-{
-	BaseClass::Precache();
-
-	PrecacheScriptSound( ROCKET_PROJECTILE_LOOPING_SOUND );
-}
-
-void CRocket_Turret_Projectile::NotifyLauncherOnDeath( void )
-{
-	CNPC_RocketTurret* pLauncher = (CNPC_RocketTurret*)m_hLauncher.Get();
-
-	if ( pLauncher ) 
-	{
-		pLauncher->RocketDied();
-	}
-}
-
-// When teleported (usually by portal)
-void CRocket_Turret_Projectile::NotifySystemEvent(CBaseEntity *pNotify, notify_system_event_t eventType, const notify_system_event_params_t &params )
-{
-	// On teleport, we record a pointer to the portal we are arriving at
-	if ( eventType == NOTIFY_EVENT_TELEPORT )
-	{
-		// HACK: Clearing the owner allows collisions with launcher.
-		// Players have had trouble realizing a launcher's own rockets don't kill it
-		// because they didn't ever collide. We do this after a portal teleport so it avoids self-collisions on launch.
-		SetOwnerEntity( NULL );
-
-		// Restart smoke trail
-		UTIL_Remove( m_hRocketTrail );
-		m_hRocketTrail = NULL; // This shouldn't leak cause the pointer has been handed to the delete list
-		CreateSmokeTrail();
-	}
-}
-
-void CRocket_Turret_Projectile::SetLauncher ( EHANDLE hLauncher )
-{
-	m_hLauncher = hLauncher;
-}
-
-void CRocket_Turret_Projectile::DoExplosion( void )
-{
-	NotifyLauncherOnDeath();
-
-	StopLoopingSounds();
-
-	// Explode
-	ExplosionCreate( GetAbsOrigin(), GetAbsAngles(), GetOwnerEntity(), 200, 25, 
-		SF_ENVEXPLOSION_NOSPARKS | SF_ENVEXPLOSION_NODLIGHTS | SF_ENVEXPLOSION_NOSMOKE, 100.0f, this);
-
-	// Hackish: Knock turrets in the area
-	CBaseEntity* pTurretIter = NULL;
-
-	while ( (pTurretIter = gEntList.FindEntityByClassnameWithin( pTurretIter, "npc_portal_turret_floor", GetAbsOrigin(), 128 )) != NULL )
-	{
-		CTakeDamageInfo info( this, this, 200, DMG_BLAST );
-		info.SetDamagePosition( GetAbsOrigin() );
-		CalculateExplosiveDamageForce( &info, (pTurretIter->GetAbsOrigin() - GetAbsOrigin()), GetAbsOrigin() );
-
-		pTurretIter->VPhysicsTakeDamage( info );
-	}	
-}
-
-void CRocket_Turret_Projectile::CreateSounds()
-{
-	if (!m_pAmbientSound)
-	{
-		CSoundEnvelopeController &controller = CSoundEnvelopeController::GetController();
-
-		CPASAttenuationFilter filter( this );
-
-		m_pAmbientSound = controller.SoundCreate( filter, entindex(), ROCKET_PROJECTILE_LOOPING_SOUND );
-		controller.Play( m_pAmbientSound, 1.0, 100 );
-	}
-}
-
-
-void CRocket_Turret_Projectile::StopLoopingSounds()
-{
-	CSoundEnvelopeController &controller = CSoundEnvelopeController::GetController();
-
-	controller.SoundDestroy( m_pAmbientSound );
-	m_pAmbientSound = NULL;
-
-	BaseClass::StopLoopingSounds();
-}
-
-
-void CRocket_Turret_Projectile::CreateSmokeTrail( void )
-{
-	if ( m_hRocketTrail )
-		return;
-
-	// Smoke trail.
-	if ( (m_hRocketTrail = RocketTrail::CreateRocketTrail()) != NULL )
-	{
-		m_hRocketTrail->m_Opacity = 0.2f;
-		m_hRocketTrail->m_SpawnRate = 100;
-		m_hRocketTrail->m_ParticleLifetime = 0.8f;
-		m_hRocketTrail->m_StartColor.Init( 0.65f, 0.65f , 0.65f );
-		m_hRocketTrail->m_EndColor.Init( 0.0, 0.0, 0.0 );
-		m_hRocketTrail->m_StartSize = 8;
-		m_hRocketTrail->m_EndSize = 32;
-		m_hRocketTrail->m_SpawnRadius = 4;
-		m_hRocketTrail->m_MinSpeed = 2;
-		m_hRocketTrail->m_MaxSpeed = 16;
-		
-		m_hRocketTrail->SetLifetime( 999 );
-		m_hRocketTrail->FollowEntity( this, "0" );
-	}
-}
-
-
-
-
-
-
-static void fire_rocket_projectile_f( void )
-{
-	CBasePlayer *pPlayer = (CBasePlayer *)UTIL_GetCommandClient();
-
-	Vector ptEyes, vForward;
-	QAngle vLookAng;
-	ptEyes = pPlayer->EyePosition();
-	pPlayer->EyeVectors( &vForward );
-	vLookAng = pPlayer->EyeAngles();
-
-	CRocket_Turret_Projectile *pRocket = (CRocket_Turret_Projectile *) CBaseEntity::Create( "rocket_turret_projectile", ptEyes, vLookAng, pPlayer );
-
-	if ( !pRocket )
-		return;
-
-	pRocket->SetThink( NULL );
-	pRocket->SetMoveType( MOVETYPE_FLY );
-
-	pRocket->SetModel( ROCKET_TURRET_PROJECTILE_NAME );
-	UTIL_SetSize( pRocket, vec3_origin, vec3_origin );
-
-	pRocket->CreateSmokeTrail();
-
-	pRocket->SetAbsVelocity( vForward * 550 );
-	pRocket->SetLauncher ( NULL );
-}
-
-ConCommand fire_rocket_projectile( "fire_rocket_projectile", fire_rocket_projectile_f, "Fires a rocket turret projectile from the player's eyes for testing.", FCVAR_CHEAT );

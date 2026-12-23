@@ -20,14 +20,15 @@ public:
 	virtual bool		Should3DMix( void ) { return m_bSurround; }
 	virtual void		StopAllSounds( void ) {}
 
-	virtual int			PaintBegin( float, int soundtime, int paintedtime ) { return 0; }
+	virtual int64		PaintBegin( float, int64 soundtime, int64 paintedtime ) { return 0; }
 	virtual void		PaintEnd( void ) {}
 
-	virtual void		SpatializeChannel( int volume[CCHANVOLUMES/2], int master_vol, const Vector& sourceDir, float gain, float mono );
+	virtual void		SpatializeChannel( int nSlot, int volume[CCHANVOLUMES/2], int master_vol, const Vector& sourceDir, float gain, float mono, int nWaveType );
+	virtual void		SpatializeChannel( int nSlot, float volume[CCHANVOLUMES/2], const Vector& sourceDir, float mono, float flRearToStereoScale = 0.75 );
+
 	virtual void		ApplyDSPEffects( int idsp, portable_samplepair_t *pbuffront, portable_samplepair_t *pbufrear, portable_samplepair_t *pbufcenter, int samplecount );
 	virtual int			GetOutputPosition( void ) { return 0; }
 	virtual void		ClearBuffer( void ) {}
-	virtual void		UpdateListener( const Vector& position, const Vector& forward, const Vector& right, const Vector& up ) {}
 
 	virtual void		MixBegin( int sampleCount );
 	virtual void		MixUpsample( int sampleCount, int filtertype );
@@ -38,7 +39,7 @@ public:
 	virtual void		Mix16Stereo( channel_t *pChannel, short *pData, int outputOffset, int inputOffset, fixedint rateScaleFix, int outCount, int timecompress );
 
 	virtual void		ChannelReset( int entnum, int channelIndex, float distanceMod ) {}
-	virtual void		TransferSamples( int end ) {}
+	// virtual void		TransferSamples( int64 end ) {}
 	
 	virtual const char *DeviceName( void )			{ return NULL; }
 	virtual int			DeviceChannels( void )		{ return 0; }

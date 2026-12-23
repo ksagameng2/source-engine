@@ -1,16 +1,20 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
 // $Header: $
 // $NoKeywords: $
-//=============================================================================//
+//===========================================================================//
 
-#include "BaseVSShader.h"
+#include "basevsshader.h"
 #include "convar.h"
 
-#include "worldvertextransition_dx8_helper.h"
 #include "lightmappedgeneric_dx9_helper.h"
+#include "worldvertextransition_dx8_helper.h"
+
+// NOTE: This has to be the last file included!
+#include "tier0/memdbgon.h"
+
 
 static LightmappedGeneric_DX9_Vars_t s_info;
 
@@ -20,7 +24,6 @@ DEFINE_FALLBACK_SHADER( WorldVertexTransition, WorldVertexTransition_DX9 )
 BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 
 	BEGIN_SHADER_PARAMS
-		SHADER_PARAM( ALBEDO, SHADER_PARAM_TYPE_TEXTURE, "shadertest/BaseTexture", "albedo (Base texture with no baked lighting)" )
 		SHADER_PARAM( SELFILLUMTINT, SHADER_PARAM_TYPE_COLOR, "[1 1 1]", "Self-illumination tint" )
 		SHADER_PARAM( DETAIL, SHADER_PARAM_TYPE_TEXTURE, "shadertest/detail", "detail texture" )
 		SHADER_PARAM( DETAILFRAME, SHADER_PARAM_TYPE_INTEGER, "0", "frame number for $detail" )
@@ -50,35 +53,27 @@ BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 		SHADER_PARAM( BUMPMASK, SHADER_PARAM_TYPE_TEXTURE, "models/shadertest/shader1_normal", "bump map" )
 		SHADER_PARAM( BASETEXTURE2, SHADER_PARAM_TYPE_TEXTURE, "shadertest/detail", "detail texture" )
 		SHADER_PARAM( FRAME2, SHADER_PARAM_TYPE_INTEGER, "0", "frame number for $basetexture2" )
-		SHADER_PARAM( BASETEXTURENOENVMAP, SHADER_PARAM_TYPE_BOOL, "0", "" )
-		SHADER_PARAM( BASETEXTURE2NOENVMAP, SHADER_PARAM_TYPE_BOOL, "0", "" )
-		SHADER_PARAM( DETAIL_ALPHA_MASK_BASE_TEXTURE, SHADER_PARAM_TYPE_BOOL, "0", 
-			"If this is 1, then when detail alpha=0, no base texture is blended and when "
-			"detail alpha=1, you get detail*base*lightmap" )
-		SHADER_PARAM( LIGHTWARPTEXTURE, SHADER_PARAM_TYPE_TEXTURE, "", "light munging lookup texture" )
 		SHADER_PARAM( BLENDMODULATETEXTURE, SHADER_PARAM_TYPE_TEXTURE, "", "texture to use r/g channels for blend range for" )
-		SHADER_PARAM( BLENDMASKTRANSFORM, SHADER_PARAM_TYPE_MATRIX, "center .5 .5 scale 1 1 rotate 0 translate 0 0", "$blendmodulatetexture texcoord transform" )
-		SHADER_PARAM( MASKEDBLENDING, SHADER_PARAM_TYPE_INTEGER, "0", "blend using texture with no vertex alpha. For using texture blending on non-displacements" )
 		SHADER_PARAM( SSBUMP, SHADER_PARAM_TYPE_INTEGER, "0", "whether or not to use alternate bumpmap format with height" )
+		SHADER_PARAM( BUMP_FORCE_ON, SHADER_PARAM_TYPE_BOOL, "0", "force bump-mapping on, even for low-end machines" )
 		SHADER_PARAM( SEAMLESS_SCALE, SHADER_PARAM_TYPE_FLOAT, "0", "Scale factor for 'seamless' texture mapping. 0 means to use ordinary mapping" )
 	END_SHADER_PARAMS
 
-	void SetupVars( WorldVertexTransitionEditor_DX8_Vars_t& info )
-	{
-		info.m_nBaseTextureVar = BASETEXTURE;
-		info.m_nBaseTextureFrameVar = FRAME;
-		info.m_nBaseTextureTransformVar = BASETEXTURETRANSFORM;
-		info.m_nBaseTexture2Var = BASETEXTURE2;
-		info.m_nBaseTexture2FrameVar = FRAME2;
-		info.m_nBaseTexture2TransformVar = BASETEXTURETRANSFORM; // FIXME!!!!
-	}
+//	void SetupVars( WorldVertexTransitionEditor_DX8_Vars_t& info )
+//	{
+//		info.m_nBaseTextureVar = BASETEXTURE;
+//		info.m_nBaseTextureFrameVar = FRAME;
+//		info.m_nBaseTextureTransformVar = BASETEXTURETRANSFORM;
+//		info.m_nBaseTexture2Var = BASETEXTURE2;
+//		info.m_nBaseTexture2FrameVar = FRAME2;
+//		info.m_nBaseTexture2TransformVar = BASETEXTURETRANSFORM; // FIXME!!!!
+//	}
 
 	void SetupVars( LightmappedGeneric_DX9_Vars_t& info )
 	{
 		info.m_nBaseTexture = BASETEXTURE;
 		info.m_nBaseTextureFrame = FRAME;
 		info.m_nBaseTextureTransform = BASETEXTURETRANSFORM;
-		info.m_nAlbedo = ALBEDO;
 		info.m_nSelfIllumTint = SELFILLUMTINT;
 
 		info.m_nDetail = DETAIL;
@@ -107,25 +102,17 @@ BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 		info.m_nBaseTexture2Frame = FRAME2;
 		info.m_nBumpTransform2 = BUMPTRANSFORM2;
 		info.m_nBumpMask = BUMPMASK;
-		info.m_nBaseTextureNoEnvmap = BASETEXTURENOENVMAP;
-		info.m_nBaseTexture2NoEnvmap = BASETEXTURE2NOENVMAP;
-		info.m_nDetailAlphaMaskBaseTexture = DETAIL_ALPHA_MASK_BASE_TEXTURE;
 		info.m_nFlashlightTexture = FLASHLIGHTTEXTURE;
 		info.m_nFlashlightTextureFrame = FLASHLIGHTTEXTUREFRAME;
-		info.m_nLightWarpTexture = LIGHTWARPTEXTURE;
 		info.m_nBlendModulateTexture = BLENDMODULATETEXTURE;
-		info.m_nBlendMaskTransform = BLENDMASKTRANSFORM;
-		info.m_nMaskedBlending = MASKEDBLENDING;
 		info.m_nSelfShadowedBumpFlag = SSBUMP;
+		info.m_nForceBumpEnable = BUMP_FORCE_ON;
 		info.m_nSeamlessMappingScale = SEAMLESS_SCALE;
 		info.m_nAlphaTestReference = -1;
 	}
 
 	SHADER_FALLBACK
 	{
-		if( g_pHardwareConfig->GetDXSupportLevel() < 90 )
-			return "WorldVertexTransition_DX8";
-
 		return 0;
 	}
 
@@ -143,13 +130,13 @@ BEGIN_VS_SHADER( WorldVertexTransition_DX9, "Help for WorldVertexTransition" )
 
 	SHADER_DRAW
 	{
-		if ( UsingEditor( params ) )
-		{
-			WorldVertexTransitionEditor_DX8_Vars_t info;
-			SetupVars( info );
-			DrawWorldVertexTransitionEditor_DX8( this, params, pShaderAPI, pShaderShadow, info );
-			return;
-		}
+// 		if ( UsingEditor( params ) )
+// 		{
+// 			WorldVertexTransitionEditor_DX8_Vars_t info;
+// 			SetupVars( info );
+// 			DrawWorldVertexTransitionEditor_DX8( this, params, pShaderAPI, pShaderShadow, info );
+// 			return;
+// 		}
 
 		DrawLightmappedGeneric_DX9( this, params, pShaderAPI, pShaderShadow, s_info, pContextDataPtr );
 	}

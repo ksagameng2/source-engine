@@ -7,6 +7,7 @@
 
 
 #include "client_pch.h"
+#include "cl_splitscreen.h"
 #include "con_nprint.h"
 #include "iprediction.h"
 #include "cl_entityreport.h"
@@ -148,14 +149,14 @@ IClientNetworkable* CL_CreateDLLEntity( int iEnt, int iClass, int iSerialNum )
 #endif
 
 	ClientClass *pClientClass;
-	if ( ( pClientClass = cl.m_pServerClasses[iClass].m_pClientClass ) != NULL )
+	if ( ( pClientClass = GetBaseLocalClient().m_pServerClasses[iClass].m_pClientClass ) != NULL )
 	{
 		TRACE_DELTA( va( "Trace %i (%s): create\n", iEnt, pClientClass->m_pNetworkName ) );
 #ifndef _XBOX
 		CL_RecordAddEntity( iEnt );
 #endif		
 
-		if ( !cl.IsActive() )
+		if ( !GetBaseLocalClient().IsActive() )
 		{
 			COM_TimestampedLog( "cl:  create '%s'", pClientClass->m_pNetworkName );
 		}
@@ -257,7 +258,7 @@ static inline RecvTable* GetEntRecvTable( int entnum )
 //-----------------------------------------------------------------------------
 static inline bool CL_IsPlayerIndex( int index )
 {
-	return ( index >= 1 && index <= cl.m_nMaxClients );
+	return ( index >= 1 && index <= GetBaseLocalClient().m_nMaxClients );
 }
 
 
@@ -309,14 +310,14 @@ void CL_CopyNewEntity(
 	// If it's new, make sure we have a slot for it.
 	IClientNetworkable *ent = entitylist->GetClientNetworkable( u.m_nNewEntity );
 
-	if( iClass >= cl.m_nServerClasses )
+	if( iClass >= GetBaseLocalClient().m_nServerClasses )
 	{
 		Host_Error("CL_CopyNewEntity: invalid class index (%d).\n", iClass);
 		return;
 	}
 
 	// Delete the entity.
-	ClientClass *pClass = cl.m_pServerClasses[iClass].m_pClientClass;
+	ClientClass *pClass = GetBaseLocalClient().m_pServerClasses[iClass].m_pClientClass;
 	bool bNew = false;
 	if ( ent )
 	{
@@ -334,7 +335,7 @@ void CL_CopyNewEntity(
 		ent = CL_CreateDLLEntity( u.m_nNewEntity, iClass, iSerialNum );
 		if( !ent )
 		{
-			const char *pNetworkName = cl.m_pServerClasses[iClass].m_pClientClass ? cl.m_pServerClasses[iClass].m_pClientClass->m_pNetworkName : "";
+			const char *pNetworkName = GetBaseLocalClient().m_pServerClasses[iClass].m_pClientClass ? GetBaseLocalClient().m_pServerClasses[iClass].m_pClientClass->m_pNetworkName : "";
 			Host_Error( "CL_ParsePacketEntities:  Error creating entity %s(%i)\n", pNetworkName, u.m_nNewEntity );
 			return;
 		}
@@ -351,7 +352,7 @@ void CL_CopyNewEntity(
 	const void *pFromData;
 	int nFromBits;
 
-	PackedEntity *baseline = u.m_bAsDelta ? cl.GetEntityBaseline( u.m_nBaseline, u.m_nNewEntity ) : NULL;
+	PackedEntity *baseline = u.m_bAsDelta ? GetBaseLocalClient().GetEntityBaseline( u.m_nBaseline, u.m_nNewEntity ) : NULL;
 	if ( baseline && baseline->m_pClientClass == pClass )
 	{
 		Assert( !baseline->IsCompressed() );
@@ -362,7 +363,7 @@ void CL_CopyNewEntity(
 	{
 		// Every entity must have a static or an instance baseline when we get here.
 		ErrorIfNot(
-			cl.GetClassBaseline( iClass, &pFromData, &nFromBits ),
+			GetBaseLocalClient().GetClassBaseline( iClass, &pFromData, &nFromBits ),
 			("CL_CopyNewEntity: GetClassBaseline(%d) failed.", iClass)
 		);
 		
@@ -383,10 +384,10 @@ void CL_CopyNewEntity(
 		ALIGN4 char packedData[MAX_PACKEDENTITY_DATA] ALIGN4_POST;
 		bf_write writeBuf( "CL_CopyNewEntity->newBuf", packedData, sizeof(packedData) );
 
-		RecvTable_MergeDeltas( pRecvTable, &fromBuf, u.m_pBuf, &writeBuf, -1, NULL, true );
+		RecvTable_MergeDeltas( pRecvTable, &fromBuf, u.m_pBuf, &writeBuf, -1, true, NULL );
 
 		// set the other baseline
-		cl.SetEntityBaseline( (u.m_nBaseline==0)?1:0, pClass, u.m_nNewEntity, packedData, writeBuf.GetNumBytesWritten() );
+		GetBaseLocalClient().SetEntityBaseline( (u.m_nBaseline==0)?1:0, pClass, u.m_nNewEntity, packedData, writeBuf.GetNumBytesWritten() );
 
 		fromBuf.StartReading( packedData, writeBuf.GetNumBytesWritten() );
 
@@ -420,7 +421,7 @@ void CL_CopyNewEntity(
 #endif
 	if ( CL_IsPlayerIndex( u.m_nNewEntity ) )
 	{
-		if ( u.m_nNewEntity == cl.m_nPlayerSlot + 1 )
+		if ( u.m_nNewEntity == GetBaseLocalClient().m_nPlayerSlot + 1 )
 		{
 			u.m_nLocalPlayerBits += bit_count;
 		}
@@ -451,7 +452,7 @@ void CL_PreserveExistingEntity( int nOldEntity )
 		return;
 	}
 
-//	pEnt->OnDataUnchangedInPVS();
+	pEnt->OnDataUnchangedInPVS();
 }
 
 void CL_CopyExistingEntity( CEntityReadInfo &u )
@@ -493,7 +494,7 @@ void CL_CopyExistingEntity( CEntityReadInfo &u )
 #endif
 	if ( CL_IsPlayerIndex( u.m_nNewEntity ) )
 	{
-		if ( u.m_nNewEntity == cl.m_nPlayerSlot + 1 )
+		if ( u.m_nNewEntity == GetBaseLocalClient().m_nPlayerSlot + 1 )
 		{
 			u.m_nLocalPlayerBits += bit_count;
 		}
@@ -511,40 +512,45 @@ void CL_CopyExistingEntity( CEntityReadInfo &u )
 //-----------------------------------------------------------------------------
 void CL_MarkEntitiesOutOfPVS( CBitVec<MAX_EDICTS> *pvs_flags )
 {
-	int highest_index = entitylist->GetHighestEntityIndex();
+	PREFETCH360(pvs_flags, 0);
+	EntityCacheInfo_t *pInfo = entitylist->GetClientNetworkableArray();
+	int entityMax = entitylist->GetHighestEntityIndex() + 1;
 	// Note that we go up to and including the highest_index
-	for ( int i = 0; i <= highest_index; i++ )
+	bool bReport = cl_entityreport.GetBool();
+	for ( int i = 0; i < entityMax; i++ )
 	{
-		IClientNetworkable *ent = entitylist->GetClientNetworkable( i );
-		if ( !ent )
+		if ( !pInfo[i].m_pNetworkable )
 			continue;
 
 		// FIXME: We can remove IClientEntity here if we keep track of the
 		// last frame's entity_in_pvs
-		bool curstate = !ent->IsDormant();
+		bool curstate = !pInfo[i].m_bDormant;
 		bool newstate = pvs_flags->Get( i )  ? true : false;
 
 		if ( !curstate && newstate )
 		{
 			// Inform the client entity list that the entity entered the PVS
-			ent->NotifyShouldTransmit( SHOULDTRANSMIT_START );
+			pInfo[i].m_pNetworkable->NotifyShouldTransmit( SHOULDTRANSMIT_START );
 		}
 		else if ( curstate && !newstate )
 		{
 			// Inform the client entity list that the entity left the PVS
-			ent->NotifyShouldTransmit( SHOULDTRANSMIT_END );
-#ifndef _XBOX
-			CL_RecordLeavePVS( i );
-#endif
+			pInfo[i].m_pNetworkable->NotifyShouldTransmit( SHOULDTRANSMIT_END );
+			if ( bReport )
+			{
+				CL_RecordLeavePVS( i );
+			}
 		}
 	}
 }
 
 static void CL_CallPostDataUpdates( CEntityReadInfo &u )
 {
+	MDLCACHE_CRITICAL_SECTION_(g_pMDLCache);
+	int saveSlot = splitscreen->SetActiveSplitScreenPlayerSlot( 0 );
+	bool bSaveResolvable = splitscreen->SetLocalPlayerIsResolvable( __FILE__, __LINE__, false );
 	for ( int i=0; i < u.m_nPostDataUpdateCalls; i++ )
 	{
-		MDLCACHE_CRITICAL_SECTION_(g_pMDLCache);
 		CPostDataUpdateCall *pCall = &u.m_PostDataUpdateCalls[i];
 	
 		IClientNetworkable *pEnt = entitylist->GetClientNetworkable( pCall->m_iEnt );
@@ -553,6 +559,8 @@ static void CL_CallPostDataUpdates( CEntityReadInfo &u )
 
 		pEnt->PostDataUpdate( pCall->m_UpdateType );
 	}
+	splitscreen->SetActiveSplitScreenPlayerSlot( saveSlot );
+	splitscreen->SetLocalPlayerIsResolvable( __FILE__, __LINE__, bSaveResolvable );
 }
 
 static float g_flLastPerfRequest = 0.0f;
@@ -573,8 +581,8 @@ bool CL_ProcessPacketEntities ( SVC_PacketEntities *entmsg )
 
 	// Packed entities for that frame
 	// Allocate space for new packet info.
-	CClientFrame *newFrame = cl.AllocateFrame();
-	newFrame->Init( cl.GetServerTickCount() );
+	CClientFrame *newFrame = GetBaseLocalClient().AllocateFrame();
+	newFrame->Init( GetBaseLocalClient().GetServerTickCount() );
 	CClientFrame *oldFrame = NULL;
 
 	// if cl_flushentitypacket is set to N, the next N entity updates will be flushed
@@ -588,7 +596,7 @@ bool CL_ProcessPacketEntities ( SVC_PacketEntities *entmsg )
 
 	if ( entmsg->m_bIsDelta )
 	{
-		int nDeltaTicks = cl.GetServerTickCount() - entmsg->m_nDeltaFrom;
+		int nDeltaTicks = GetBaseLocalClient().GetServerTickCount() - entmsg->m_nDeltaFrom;
 		float flDeltaSeconds = TICKS_TO_TIME( nDeltaTicks );
 
 		// If we have cl_debug_player_perf set and we see a huge delta between what we've ack'd to the server and where it's at
@@ -599,17 +607,17 @@ bool CL_ProcessPacketEntities ( SVC_PacketEntities *entmsg )
 		{
 			g_flLastPerfRequest = realtime;
 			Warning( "Gap in server data, requesting connection perf data\n" );
-			cl.SendStringCmd( "playerperf\n" );
+			GetBaseLocalClient().SendStringCmd( "playerperf\n" );
 		}
 
-		if ( cl.GetServerTickCount() == entmsg->m_nDeltaFrom )
+		if ( GetBaseLocalClient().GetServerTickCount() == entmsg->m_nDeltaFrom )
 		{
 			Host_Error( "Update self-referencing, connection dropped.\n" );
 			return false;
 		}
 
 		// Otherwise, mark where we are valid to and point to the packet entities we'll be updating from.
-		oldFrame = cl.GetClientFrame( entmsg->m_nDeltaFrom );
+		oldFrame = GetBaseLocalClient().GetClientFrame( entmsg->m_nDeltaFrom );
 
 		if ( !oldFrame )
 		{
@@ -642,10 +650,10 @@ bool CL_ProcessPacketEntities ( SVC_PacketEntities *entmsg )
 	{
 		// server requested to use this snapshot as baseline update
 		int nUpdateBaseline = (entmsg->m_nBaseline == 0) ? 1 : 0;
-		cl.CopyEntityBaseline( entmsg->m_nBaseline, nUpdateBaseline );
+		GetBaseLocalClient().CopyEntityBaseline( entmsg->m_nBaseline, nUpdateBaseline );
 
 		// send new baseline acknowledgement(as reliable)
-		cl.m_NetChannel->SendNetMsg( CLC_BaselineAck( cl.GetServerTickCount(), entmsg->m_nBaseline ), true );
+		GetBaseLocalClient().m_NetChannel->SendNetMsg( CLC_BaselineAck( GetBaseLocalClient().GetServerTickCount(), entmsg->m_nBaseline ), true );
 		
 	}
 
@@ -659,7 +667,15 @@ bool CL_ProcessPacketEntities ( SVC_PacketEntities *entmsg )
 	u.m_bUpdateBaselines = entmsg->m_bUpdateBaseline;
 	
 	// update the entities
-	cl.ReadPacketEntities( u );
+	{
+		int saveSlot = splitscreen->SetActiveSplitScreenPlayerSlot( 0 );
+		bool bSaveResolvable = splitscreen->SetLocalPlayerIsResolvable( __FILE__, __LINE__, false );
+
+		GetBaseLocalClient().ReadPacketEntities( u );
+
+		splitscreen->SetActiveSplitScreenPlayerSlot( saveSlot );
+		splitscreen->SetLocalPlayerIsResolvable( __FILE__, __LINE__, bSaveResolvable );
+	}
 
 	ClientDLL_FrameStageNotify( FRAME_NET_UPDATE_POSTDATAUPDATE_START );
 
@@ -673,15 +689,15 @@ bool CL_ProcessPacketEntities ( SVC_PacketEntities *entmsg )
 
 	// adjust net channel stats
 
-	cl.m_NetChannel->UpdateMessageStats( INetChannelInfo::LOCALPLAYER, u.m_nLocalPlayerBits );
-	cl.m_NetChannel->UpdateMessageStats( INetChannelInfo::OTHERPLAYERS, u.m_nOtherPlayerBits );
-	cl.m_NetChannel->UpdateMessageStats( INetChannelInfo::ENTITIES, -(u.m_nLocalPlayerBits+u.m_nOtherPlayerBits) );
+	GetBaseLocalClient().m_NetChannel->UpdateMessageStats( INetChannelInfo::LOCALPLAYER, u.m_nLocalPlayerBits );
+	GetBaseLocalClient().m_NetChannel->UpdateMessageStats( INetChannelInfo::OTHERPLAYERS, u.m_nOtherPlayerBits );
+	GetBaseLocalClient().m_NetChannel->UpdateMessageStats( INetChannelInfo::ENTITIES, -(u.m_nLocalPlayerBits+u.m_nOtherPlayerBits) );
 
- 	cl.DeleteClientFrames( entmsg->m_nDeltaFrom );
+ 	GetBaseLocalClient().DeleteClientFrames( entmsg->m_nDeltaFrom );
 
 	// If the client has more than 64 frames, the host will start to eat too much memory.
 	// TODO: We should enforce this somehow.
-	if ( MAX_CLIENT_FRAMES < cl.AddClientFrame( newFrame ) )
+	if ( MAX_CLIENT_FRAMES < GetBaseLocalClient().AddClientFrame( newFrame ) )
 	{
 		DevMsg( 1, "CL_ProcessPacketEntities: frame window too big (>%i)\n", MAX_CLIENT_FRAMES );	
 	}
@@ -708,7 +724,7 @@ void CL_PreprocessEntities( void )
 {
 	// Zero latency!!! (single player or listen server?)
 	bool bIsUsingMultiplayerNetworking = NET_IsMultiplayer();
-	bool bLastOutgoingCommandEqualsLastAcknowledgedCommand = cl.lastoutgoingcommand == cl.command_ack;
+	bool bLastOutgoingCommandEqualsLastAcknowledgedCommand = GetBaseLocalClient().lastoutgoingcommand == GetBaseLocalClient().command_ack;
 
 	// We always want to re-run prediction when using the multiplayer networking, or if we're the listen server and we get a packet
 	//  before any frames have run
@@ -716,33 +732,34 @@ void CL_PreprocessEntities( void )
 		bLastOutgoingCommandEqualsLastAcknowledgedCommand )
 	{
 		//Msg( "%i/%i CL_ParseClientdata:  no latency server ack %i\n", 
-		//	host_framecount, cl.tickcount,
+		//	host_framecount, GetBaseLocalClient().tickcount,
 		//	command_ack );
 		CL_RunPrediction( PREDICTION_SIMULATION_RESULTS_ARRIVING_ON_SEND_FRAME );
 	}
 
 	// Copy some results from prediction back into right spot
 	// Anything not sent over the network from server to client must be specified here.
-	//if ( cl.last_command_ack  )
+	//if ( GetBaseLocalClient().last_command_ack  )
 	{
-		int number_of_commands_executed = ( cl.command_ack - cl.last_command_ack );
+		int number_of_commands_executed = ( GetBaseLocalClient().command_ack - GetBaseLocalClient().last_command_ack );
+		int number_of_simulation_ticks = ( GetBaseLocalClient().GetServerTickCount() - GetBaseLocalClient().last_server_tick );
 
 #if 0
 		COM_Log( "cl.log", "Receiving frame acknowledging %i commands\n",
 			number_of_commands_executed );
 
 		COM_Log( "cl.log", "  last command number executed %i\n",
-			cl.command_ack );
+			GetBaseLocalClient().command_ack );
 
 		COM_Log( "cl.log", "  previous last command number executed %i\n",
-			cl.last_command_ack );
+			GetBaseLocalClient().last_command_ack );
 
 		COM_Log( "cl.log", "  current world frame %i\n",
-			cl.m_nCurrentSequence );
+			GetBaseLocalClient().m_nCurrentSequence );
 #endif
 
 		// Copy last set of changes right into current frame.
-		g_pClientSidePrediction->PreEntityPacketReceived( number_of_commands_executed, cl.m_nCurrentSequence );
+		g_pClientSidePrediction->PreEntityPacketReceived( number_of_commands_executed, GetBaseLocalClient().m_nCurrentSequence, number_of_simulation_ticks );
 	}
 
 	CDebugOverlay::PurgeServerOverlays();

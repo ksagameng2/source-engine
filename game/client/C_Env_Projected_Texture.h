@@ -29,7 +29,7 @@ public:
 	virtual void OnDataChanged( DataUpdateType_t updateType );
 	void	ShutDownLightHandle( void );
 
-	virtual void Simulate();
+	virtual bool Simulate();
 
 	void	UpdateLight( bool bForceUpdate );
 

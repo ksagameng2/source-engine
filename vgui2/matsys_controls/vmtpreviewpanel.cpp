@@ -109,7 +109,7 @@ void CVMTPreviewPanel::SetupLightingState()
 
 	CMatRenderContextPtr pRenderContext( MaterialSystem() );
 
-	pRenderContext->SetLight( 0, desc );
+	// pRenderContext->SetLight( 0, desc );
 }
 
 	

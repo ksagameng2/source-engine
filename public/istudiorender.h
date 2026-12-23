@@ -18,6 +18,7 @@
 #include "tier1/utlvector.h"
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialsystem.h"
+#include "materialsystem/imaterialsystem.h"
 #include "appframework/IAppSystem.h"
 #include "datacache/imdlcache.h"
 #include "studio.h"
@@ -114,10 +115,10 @@ enum
 	STUDIORENDER_DRAW_ITEM_BLINK		= 0x100,
 
 	STUDIORENDER_SHADOWDEPTHTEXTURE		= 0x200,
+									
+	STUDIORENDER_UNUSED					= 0x400,
 
-	STUDIORENDER_SSAODEPTHTEXTURE				= 0x1000,
-
-	STUDIORENDER_GENERATE_STATS					= 0x8000,
+	STUDIORENDER_SKIP_DECALS			= 0x800,
 };
 
 
@@ -132,7 +133,7 @@ enum MaterialVertexFormat_t
 {
 	MATERIAL_VERTEX_FORMAT_MODEL_SKINNED		= (VertexFormat_t) VERTEX_POSITION | VERTEX_COLOR | VERTEX_NORMAL | VERTEX_TEXCOORD0_2D | VERTEX_BONEWEIGHT(2) | VERTEX_BONE_INDEX | VERTEX_USERDATA_SIZE(4),
 	MATERIAL_VERTEX_FORMAT_MODEL_SKINNED_DX7	= (VertexFormat_t) VERTEX_POSITION | VERTEX_COLOR | VERTEX_NORMAL | VERTEX_TEXCOORD0_2D | VERTEX_BONEWEIGHT(2) | VERTEX_BONE_INDEX,
-	MATERIAL_VERTEX_FORMAT_MODEL				= (VertexFormat_t) VERTEX_POSITION | VERTEX_COLOR | VERTEX_NORMAL | VERTEX_TEXCOORD0_2D | VERTEX_USERDATA_SIZE(4),
+	MATERIAL_VERTEX_FORMAT_MODEL				= (VertexFormat_t) VERTEX_POSITION | VERTEX_COLOR_STREAM_1 | VERTEX_NORMAL | VERTEX_TEXCOORD0_2D | VERTEX_USERDATA_SIZE(4),
 	MATERIAL_VERTEX_FORMAT_MODEL_DX7			= (VertexFormat_t) VERTEX_POSITION | VERTEX_COLOR | VERTEX_NORMAL | VERTEX_TEXCOORD0_2D,
 	MATERIAL_VERTEX_FORMAT_COLOR				= (VertexFormat_t) VERTEX_SPECULAR
 };
@@ -212,9 +213,64 @@ struct DrawModelInfo_t
 	int				m_Lod;
 	ColorMeshInfo_t	*m_pColorMeshes;
 	bool			m_bStaticLighting;
-	Vector			m_vecAmbientCube[6];		// ambient, and lights that aren't in locallight[]
-	int				m_nLocalLightCount;
-	LightDesc_t		m_LocalLightDescs[4];
+	MaterialLightingState_t	m_LightingState;
+
+	IMPLEMENT_OPERATOR_EQUAL( DrawModelInfo_t );
+};
+
+
+struct FlashlightInstance_t;
+struct ShaderStencilState_t;
+struct MaterialLightingState_t;
+enum { MAX_FLASHLIGHTS_PER_INSTANCE_DRAW_CALL = 32 };
+struct FlashlightInstance_t
+{
+	IMaterial *m_pDebugMaterial;
+	FlashlightState_t m_FlashlightState;
+	VMatrix m_WorldToTexture;
+	ITexture *m_pFlashlightDepthTexture;
+};
+
+struct StudioModelArrayInfo2_t
+{
+	int m_nFlashlightCount;
+	FlashlightInstance_t *m_pFlashlights;
+};
+
+struct StudioModelArrayInfo_t : public StudioModelArrayInfo2_t
+{
+	studiohdr_t *m_pStudioHdr;
+	studiohwdata_t *m_pHardwareData;
+};
+
+struct StudioArrayData_t
+{
+	studiohdr_t *m_pStudioHdr;
+	studiohwdata_t *m_pHardwareData;
+	void *m_pInstanceData;
+	int m_nCount;
+};
+
+struct StudioShadowArrayInstanceData_t
+{
+	int m_nLOD;
+	int m_nBody;
+	int m_nSkin;
+	matrix3x4a_t *m_pPoseToWorld;
+	float *m_pFlexWeights;
+	float *m_pDelayedFlexWeights;
+};
+
+struct StudioArrayInstanceData_t : public StudioShadowArrayInstanceData_t
+{
+	MaterialLightingState_t *m_pLightingState;
+	MaterialLightingState_t *m_pDecalLightingState;
+	ITexture *m_pEnvCubemapTexture;
+	StudioDecalHandle_t m_Decals;
+	uint32 m_nFlashlightUsage;
+	ShaderStencilState_t *m_pStencilState;
+	ColorMeshInfo_t *m_pColorMeshInfo;
+	Vector4D m_DiffuseModulation;
 };
 
 struct GetTriangles_Vertex_t
@@ -307,15 +363,6 @@ public:
 	virtual void SetViewState( const Vector& viewOrigin, const Vector& viewRight, 
 		const Vector& viewUp, const Vector& viewPlaneNormal ) = 0;
 	
-	// Allocates flex weights for use in rendering
-	// NOTE: Pass in a non-null second parameter to lock delayed flex weights
-	virtual void LockFlexWeights( int nWeightCount, float **ppFlexWeights, float **ppFlexDelayedWeights = NULL ) = 0;
-	virtual void UnlockFlexWeights() = 0;
-	
-	// Used to allocate bone matrices to be used to pass into DrawModel
-	virtual matrix3x4_t* LockBoneMatrices( int nBoneCount ) = 0;
-	virtual void UnlockBoneMatrices() = 0;
-	
 	// LOD stuff
 	virtual int GetNumLODs( const studiohwdata_t &hardwareData ) const = 0;
 	virtual float GetLODSwitchValue( const studiohwdata_t &hardwareData, int lod ) const = 0;
@@ -374,10 +421,21 @@ public:
 	// Returns materials used by a particular model
 	virtual int GetMaterialList( studiohdr_t *pStudioHdr, int count, IMaterial** ppMaterials ) = 0;
 	virtual int GetMaterialListFromBodyAndSkin( MDLHandle_t studio, int nSkin, int nBody, int nCountOutputMaterials, IMaterial** ppOutputMaterials ) = 0;
-	// draw an array of models with the same state
-	virtual void DrawModelArray( const DrawModelInfo_t &drawInfo, int arrayCount, model_array_instance_t *pInstanceData, int instanceStride, int flags = STUDIORENDER_DRAW_ENTIRE_MODEL ) = 0;
 
-	virtual void GetMaterialOverride( IMaterial** ppOutForcedMaterial, OverrideType_t* pOutOverrideType ) = 0;
+	// no debug modes, just fastest drawing path
+	virtual void DrawModelArrayStaticProp( const DrawModelInfo_t& drawInfo, int nInstanceCount, const MeshInstanceData_t *pInstanceData, ColorMeshInfo_t **pColorMeshes ) = 0;
+
+	// draw an array of models with the same state
+	virtual void DrawModelArray( const StudioModelArrayInfo_t &drawInfo, int nCount, 
+		StudioArrayInstanceData_t *pInstanceData, int nInstanceStride, int flags = STUDIORENDER_DRAW_ENTIRE_MODEL ) = 0;
+
+	// draw an array of models with the same state
+	virtual void DrawModelShadowArray( int nCount, StudioArrayData_t *pShadowData, 
+		int nInstanceStride, int flags = STUDIORENDER_DRAW_ENTIRE_MODEL ) = 0;
+
+	// draw an array of models with the same state
+	virtual void DrawModelArray( const StudioModelArrayInfo2_t &info, int nCount, StudioArrayData_t *pArrayData, 
+		int nInstanceStride, int flags = STUDIORENDER_DRAW_ENTIRE_MODEL ) = 0;
 };
 
 extern IStudioRender *g_pStudioRender;

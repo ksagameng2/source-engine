@@ -941,12 +941,7 @@ void CSteam3Server::SendUpdatedServerDetails()
 	}
 	else
 	{
-		const char *pszMap = NULL;
-		if ( g_iServerGameDLLVersion >= 9 )
-			pszMap = serverGameDLL->GetServerBrowserMapOverride();
-		if ( pszMap == NULL || *pszMap == '\0' )
-			pszMap = sv.GetMapName();
-		SteamGameServer()->SetMapName( pszMap );
+		SteamGameServer()->SetMapName( sv.GetMapName() );
 	}
 	if ( hltv && hltv->IsActive() )
 	{
@@ -965,9 +960,6 @@ void CSteam3Server::SendUpdatedServerDetails()
 
 	CUtlString sGameData;
 
-	// Start with whatever the game has
-	if ( g_iServerGameDLLVersion >= 9 )
-		sGameData = serverGameDLL->GetServerBrowserGameData();
 
 	// Add the value of our steam blocking flag
 	char rgchTag[32];

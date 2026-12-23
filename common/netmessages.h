@@ -48,6 +48,7 @@ class IClientMessageHandler;
 		const char		*ToString() const;					\
 		int				GetType() const { return msgtype; } \
 		const char		*GetName() const { return #msgtype;}\
+		size_t			GetSize() const { return sizeof( *this ); }\
 			
 #define DECLARE_NET_MESSAGE( name )			\
 	DECLARE_BASE_MESSAGE( net_##name );		\
@@ -68,6 +69,12 @@ class IClientMessageHandler;
 	DECLARE_BASE_MESSAGE( mm_##name );	\
 	IMatchmakingMessageHandler *m_pMessageHandler;\
 	bool Process() { return m_pMessageHandler->Process##name( this ); }\
+
+typedef struct cvar_s
+{
+	char	name[MAX_OSPATH];
+	char	value[MAX_OSPATH];
+} cvar_t;
 
 class CNetMessage : public INetMessage
 {
@@ -112,13 +119,6 @@ class NET_SetConVar : public CNetMessage
 	}
 
 public:	
-	
-	typedef struct cvar_s
-	{
-		char	name[MAX_OSPATH];
-		char	value[MAX_OSPATH];
-	} cvar_t;
-
 	CUtlVector<cvar_t> m_ConVars;
 };
 
@@ -187,6 +187,18 @@ public:
 	int			m_nSpawnCount;			// server spawn count (session number)
 };
 
+class NET_SplitScreenUser : public CNetMessage
+{
+public:
+	DECLARE_NET_MESSAGE( SplitScreenUser );
+
+	NET_SplitScreenUser();
+	NET_SplitScreenUser( int slot );
+	void SetSlot( int slot );
+
+public:
+	int							m_nSlot;
+};
 
 ///////////////////////////////////////////////////////////////////////////////////////
 // Client messages:
@@ -310,6 +322,14 @@ public:
 	int			m_nFileFraction;
 };
 
+class CLC_LoadingProgress : public CNetMessage
+{
+	DECLARE_CLC_MESSAGE( LoadingProgress );
+
+public:
+	int		m_nProgress;
+};
+
 class CLC_FileMD5Check : public CNetMessage
 {
 public:
@@ -318,6 +338,14 @@ public:
 	char		m_szPathID[MAX_PATH];
 	char		m_szFilename[MAX_PATH];
 	MD5Value_t	m_MD5;
+};
+
+class CLC_SplitPlayerConnect : public CNetMessage
+{
+public:
+	DECLARE_CLC_MESSAGE( SplitPlayerConnect );
+
+	CUtlVector<cvar_t> m_UserInfo;
 };
 
 class Base_CmdKeyValues : public CNetMessage
@@ -580,6 +608,7 @@ public:
 	bool			m_bProximity;
 	int				m_nLength;		// data length in bits
 	uint64			m_xuid;			// X360 player ID
+	bool			m_bAudible[ MAX_SPLITSCREEN_CLIENTS ]; // Which splitscreen clients can hear this talker?
 
 	bf_read			m_DataIn;
 	void			*m_DataOut;
@@ -902,6 +931,23 @@ public:
 	XNKEY	m_key;
 };
 
+class SVC_SplitScreen : public CNetMessage
+{
+public:
+	DECLARE_SVC_MESSAGE( SplitScreen );
+	enum ESplitScreenMessageType 
+	{
+		MSG_ADDUSER = 0,
+		MSG_REMOVEUSER,
+
+		MSG_TYPE_BITS = 1,
+	};
+
+	ESplitScreenMessageType		m_Type;
+	int							m_nSlot;
+	int							m_nPlayerIndex;
+};
+
 class SVC_GetCvarValue : public CNetMessage
 {
 public:
@@ -912,6 +958,19 @@ public:
 
 private:
 	char		m_szCvarNameBuffer[256];
+};
+
+
+class SVC_PaintmapData : public CNetMessage
+{
+public:
+	DECLARE_SVC_MESSAGE( PaintmapData );
+
+	int GetGroup() const { return INetChannelInfo::PAINTMAP; }
+
+	int m_nLength;
+	bf_read		m_DataIn;
+	bf_write	m_DataOut;
 };
 
 #endif // NETMESSAGES_H

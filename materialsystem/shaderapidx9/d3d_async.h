@@ -1,12 +1,10 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2008, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
 // $NoKeywords: $
 //
 //===========================================================================//
-
-#ifdef D3D_ASYNC_SUPPORTED
 
 #ifndef D3DASYNC_H
 #define D3DASYNC_H
@@ -16,8 +14,7 @@
 #endif
 
 // Set this to 1 to allow d3d calls to be buffered and played back on another thread
-// Slamming this off - it's causing very hot D3D9 function calls to not be inlined and contain a bunch of unused code. (Does this code even work/add real value any more?)
-#define SHADERAPI_USE_SMP 0
+#define SHADERAPI_USE_SMP 1
 
 // Set this to 1 to allow buffering of the whole frame to memory and then playback (singlethreaded).  
 // This is for debugging only and is used to test the performance of just calling D3D and rendering without other CPU overhead.
@@ -29,7 +26,11 @@
 
 #include "recording.h"
 #include "strtools.h"
-#include "glmgr/dxabstract.h"
+
+#if ( IS_WINDOWS_PC )
+	#define NO_STEREO_D3D10 1
+	#include "hl2stereo.h"
+#endif
 
 #ifdef NDEBUG
 #define DO_D3D(x) Dx9Device()->x
@@ -142,10 +143,14 @@ private:
 	TessellationMode_t m_nTessellationMode;
 
 #if SHADERAPI_USE_SMP
-	uintptr_t m_pASyncThreadHandle;
+	ThreadHandle_t m_pASyncThreadHandle;
 	PushBuffer *m_pCurPushBuffer;
 	uint32 *m_pOutputPtr;
 	size_t m_PushBufferFreeSlots;
+#endif
+
+#if ( IS_WINDOWS_PC )
+	nv::stereo::HL2StereoD3D9 *m_pStereoTexUpdater;
 #endif
 
 #if SHADERAPI_BUFFER_D3DCALLS
@@ -170,8 +175,7 @@ private:
 
 
 	void SubmitIfNotBusy(void);
-
-#if	SHADERAPI_USE_SMP	
+	
 	template<class T> FORCEINLINE void PushStruct( PushBufferCommand cmd, T const *str )
 	{
 		int nwords=N_DWORDS( T );
@@ -293,59 +297,6 @@ private:
 		m_pOutputPtr += 7;
 	}
 
-#else
-	template<class T> FORCEINLINE void PushStruct( PushBufferCommand cmd, T const *str )
-	{
-	}
-	
-	FORCEINLINE void AllocatePushBufferSpace(size_t nSlots)
-	{
-	}
-
-	// simple methods for pushing a few words into output buffer
-	FORCEINLINE void Push( PushBufferCommand cmd )
-	{
-	}
-
-	FORCEINLINE void Push( PushBufferCommand cmd, int arg1)
-	{
-	}
-
-	FORCEINLINE void Push( PushBufferCommand cmd, void *ptr )
-	{
-	}
-
-	FORCEINLINE void Push( PushBufferCommand cmd, void *ptr, void *ptr1 )
-	{
-	}
-
-	FORCEINLINE void Push( PushBufferCommand cmd, void *arg1, uint32 arg2, uint32 arg3, uint32 arg4,
-					  void *arg5)
-	{
-	}
-
-	FORCEINLINE void Push( PushBufferCommand cmd, uint32 arg1, void *ptr )
-	{
-	}
-
-	FORCEINLINE void Push( PushBufferCommand cmd, uint32 arg1, void *ptr, int arg2, int arg3 )
-	{
-	}
-
-	FORCEINLINE void Push( PushBufferCommand cmd, int arg1, int arg2)
-	{
-	}
-
-	FORCEINLINE void Push( PushBufferCommand cmd, int arg1, int arg2, int arg3)
-	{
-	}
-
-	FORCEINLINE void Push( PushBufferCommand cmd, int arg1, int arg2, int arg3, int arg4, int arg5, int arg6 )
-	{
-	}
-
-#endif
-
 	FORCEINLINE bool ASyncMode(void) const
 	{
 #if SHADERAPI_USE_SMP
@@ -379,6 +330,44 @@ private:
 	void HandleAsynchronousUnLockIBCommand( uint32 const *dptr );
 
 public:
+	D3DDeviceWrapper()
+		#if ( IS_WINDOWS_PC )
+			: m_pStereoTexUpdater( 0 )
+		#endif
+		{ }
+	~D3DDeviceWrapper()
+	{
+		#if ( IS_WINDOWS_PC )
+			delete m_pStereoTexUpdater;
+		#endif
+	}
+	void UpdateStereoTexture( IDirect3DTexture9 *pTex, bool devLost, bool *pStereoActiveThisFrame );
+	
+	bool IsStereoSupported() const
+	{
+		#if ( IS_WINDOWS_PC )
+			// NOTE: This is slow! Can take more than 1 ms!
+			return nv::stereo::IsStereoEnabled();
+		#else
+			return false;
+		#endif
+	}
+
+	bool IsStereoActivated() const 
+	{ 
+		#if ( IS_WINDOWS_PC )
+			return m_pStereoTexUpdater && m_pStereoTexUpdater->IsStereoActive();
+		#else
+			return false;
+		#endif
+	}
+
+#if ( IS_WINDOWS_PC )
+	void SetStereoTextureUpdater( nv::stereo::HL2StereoD3D9 *pStereoTexUpdater )
+	{
+		m_pStereoTexUpdater = pStereoTexUpdater;
+	}
+#endif
 
 #if SHADERAPI_BUFFER_D3DCALLS
 	void ExecuteAllWork( void );
@@ -439,13 +428,13 @@ public:
 		D3DPOOL Pool,
 		IDirect3DCubeTexture9 ** ppCubeTexture,
 		HANDLE* pSharedHandle,
-		char *debugLabel = NULL				// <-- OK to not pass this arg, only passed through on DX_TO_GL_ABSTRACTION
+		char *debugLabel = NULL				// <-- OK to not pass this arg, only passed through on opengl
 		)
 	{
 		Synchronize();
 		return m_pD3DDevice->CreateCubeTexture( EdgeLength, Levels, Usage, Format, Pool,
 												ppCubeTexture, pSharedHandle
-											#if defined( DX_TO_GL_ABSTRACTION )
+											#if PLATFORM_OPENGL
 												,debugLabel
 											#endif
 											  );
@@ -461,14 +450,14 @@ public:
 		D3DPOOL Pool,
 		IDirect3DVolumeTexture9** ppVolumeTexture,
 		HANDLE* pSharedHandle,
-		char *debugLabel = NULL				// <-- OK to not pass this arg, only passed through on DX_TO_GL_ABSTRACTION
+		char *debugLabel = NULL				// <-- OK to not pass this arg, only passed through on opengl
 		)
 	{
 		Synchronize();
 		return m_pD3DDevice->CreateVolumeTexture( Width, Height, Depth, Levels,
 												  Usage, Format, Pool, ppVolumeTexture,
 												  pSharedHandle
-											#if defined( DX_TO_GL_ABSTRACTION )
+											#if PLATFORM_OPENGL
 												,debugLabel
 											#endif
 												  );
@@ -495,13 +484,13 @@ public:
 		D3DPOOL Pool,
 		IDirect3DTexture9** ppTexture,
 		HANDLE* pSharedHandle,
-		char *debugLabel = NULL				// <-- OK to not pass this arg, only passed through on DX_TO_GL_ABSTRACTION
+		char *debugLabel = NULL				// <-- OK to not pass this arg, only passed through on opengl
 		)
 	{
 		Synchronize();
 		return m_pD3DDevice->CreateTexture( Width, Height, Levels, Usage, 
 											Format, Pool, ppTexture, pSharedHandle
-											#if defined( DX_TO_GL_ABSTRACTION )
+											#if PLATFORM_OPENGL
 												,debugLabel
 											#endif
 											);
@@ -578,7 +567,6 @@ public:
 		RECORD_FLOAT( pplane[1] );
 		RECORD_FLOAT( pplane[2] );
 		RECORD_FLOAT( pplane[3] );
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			AllocatePushBufferSpace( 6 );
@@ -588,7 +576,6 @@ public:
 			m_pOutputPtr += 6;
 		}
 		else
-#endif
 			DO_D3D( SetClipPlane( idx, pplane ) );
 	}
 
@@ -597,13 +584,11 @@ public:
 		RECORD_COMMAND( DX8_SET_VERTEX_DECLARATION, 1 );
 		RECORD_INT( ( int ) decl );
 
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			Push( PBCMD_SET_VERTEXDECLARATION, decl );
 		}
 		else
-#endif
 			DO_D3D( SetVertexDeclaration( decl ) );
 	}
 
@@ -612,11 +597,9 @@ public:
 		RECORD_COMMAND( DX8_SET_VIEWPORT, 1 );
 		RECORD_STRUCT( vp, sizeof( *vp ));
 
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 			PushStruct( PBCMD_SETVIEWPORT, vp );
 		else
-#endif
 			DO_D3D( SetViewport( vp ) );
 	}
 
@@ -716,29 +699,10 @@ public:
 			DO_D3D( SetRenderState( state, val ) );
 	}
 
-	FORCEINLINE void SetRenderStateInline( D3DRENDERSTATETYPE state, DWORD val )
-	{
-		//		Assert( state >= 0 && state < MAX_NUM_RENDERSTATES );
-		RECORD_RENDER_STATE( state, val ); 
-		if (ASyncMode())
-		{
-			SetRenderState( state, val );
-		}
-		else
-		{
-#ifdef DX_TO_GL_ABSTRACTION
-			DO_D3D( SetRenderStateInline( state, val ) );
-#else
-			DO_D3D( SetRenderState( state, val ) );
-#endif
-		}
-	}
-
 	FORCEINLINE void SetScissorRect( const RECT *pScissorRect )
 	{
 		RECORD_COMMAND( DX8_SET_SCISSOR_RECT, 1 );
 		RECORD_STRUCT( pScissorRect, 4 * sizeof(LONG) );
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			AllocatePushBufferSpace( 5 );
@@ -746,7 +710,6 @@ public:
 			memcpy( m_pOutputPtr + 1, pScissorRect, sizeof( *pScissorRect ) );
 		}
 		else
-#endif
 			DO_D3D( SetScissorRect( pScissorRect ) );
 	}
 
@@ -757,7 +720,6 @@ public:
 		RECORD_INT( StartRegister );
 		RECORD_INT( Vector4fCount );
 		RECORD_STRUCT( pConstantData, Vector4fCount * 4 * sizeof(float) );
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			AllocatePushBufferSpace(3+4*Vector4fCount);
@@ -768,7 +730,6 @@ public:
 			m_pOutputPtr+=3+4*Vector4fCount;
 		}
 		else
-#endif
 			DO_D3D( SetVertexShaderConstantF( StartRegister, pConstantData, Vector4fCount ) );
 	}
 
@@ -779,7 +740,6 @@ public:
 		RECORD_INT( StartRegister );
 		RECORD_INT( BoolCount );
 		RECORD_STRUCT( pConstantData, BoolCount * sizeof(int) );
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			AllocatePushBufferSpace(3+BoolCount);
@@ -790,7 +750,6 @@ public:
 			m_pOutputPtr+=3+BoolCount;
 		}
 		else
-#endif
 			DO_D3D( SetVertexShaderConstantB( StartRegister, pConstantData, BoolCount ) );
 	}
 
@@ -801,7 +760,6 @@ public:
 		RECORD_INT( StartRegister );
 		RECORD_INT( Vector4IntCount );
 		RECORD_STRUCT( pConstantData, Vector4IntCount * 4 * sizeof(int) );
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			AllocatePushBufferSpace(3+4*Vector4IntCount);
@@ -812,7 +770,6 @@ public:
 			m_pOutputPtr+=3+4*Vector4IntCount;
 		}
 		else
-#endif
 			DO_D3D( SetVertexShaderConstantI( StartRegister, pConstantData, Vector4IntCount ) );
 	}
 
@@ -823,7 +780,6 @@ public:
 		RECORD_INT( StartRegister );
 		RECORD_INT( Vector4fCount );
 		RECORD_STRUCT( pConstantData, Vector4fCount * 4 * sizeof(float) );
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			AllocatePushBufferSpace(3+4*Vector4fCount);
@@ -834,7 +790,6 @@ public:
 			m_pOutputPtr+=3+4*Vector4fCount;
 		}
 		else
-#endif
 			DO_D3D( SetPixelShaderConstantF( StartRegister, pConstantData, Vector4fCount ) );
 	}
 
@@ -845,7 +800,6 @@ public:
 		RECORD_INT( StartRegister );
 		RECORD_INT( BoolCount );
 		RECORD_STRUCT( pConstantData, BoolCount * sizeof(int) );
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			AllocatePushBufferSpace(3+BoolCount);
@@ -856,7 +810,6 @@ public:
 			m_pOutputPtr+=3+BoolCount;
 		}
 		else
-#endif
 			DO_D3D( SetPixelShaderConstantB( StartRegister, pConstantData, BoolCount ) );
 	}
 
@@ -867,7 +820,6 @@ public:
 		RECORD_INT( StartRegister );
 		RECORD_INT( Vector4IntCount );
 		RECORD_STRUCT( pConstantData, Vector4IntCount * 4 * sizeof(int) );
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			AllocatePushBufferSpace(3+4*Vector4IntCount);
@@ -878,7 +830,6 @@ public:
 			m_pOutputPtr+=3+4*Vector4IntCount;
 		}
 		else
-#endif
 			DO_D3D( SetPixelShaderConstantI( StartRegister, pConstantData, Vector4IntCount ) );
 	}
 
@@ -888,7 +839,6 @@ public:
 					  CONST RECT * pDestRect,
 					  D3DTEXTUREFILTERTYPE Filter )
 	{
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			AllocatePushBufferSpace(1+1+1+N_DWORDS( RECT )+1+1+N_DWORDS( RECT ) + 1);
@@ -909,7 +859,6 @@ public:
 			return S_OK;									// !bug!
 		}
 		else
-#endif
 			return m_pD3DDevice->
 				StretchRect( pSourceSurface, pSourceRect, pDestSurface, pDestRect, Filter );
 	}
@@ -942,13 +891,13 @@ public:
 		switch (hr)
 		{
 			case D3DERR_INVALIDCALL:
-				Warning( "D3DERR_INVALIDCALL - Vertex Buffer Lock Failed in %s on line %d(offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+				Warning( "D3DERR_INVALIDCALL - Vertex Buffer Lock Failed in %s on line %d(offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 				break;
 			case D3DERR_DRIVERINTERNALERROR:
-				Warning( "D3DERR_DRIVERINTERNALERROR - Vertex Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+				Warning( "D3DERR_DRIVERINTERNALERROR - Vertex Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 				break;
 			case D3DERR_OUTOFVIDEOMEMORY:
-				Warning( "D3DERR_OUTOFVIDEOMEMORY - Vertex Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+				Warning( "D3DERR_OUTOFVIDEOMEMORY - Vertex Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 				break;
 		}
 
@@ -974,13 +923,13 @@ public:
 			switch (hr)
 			{
 				case D3DERR_INVALIDCALL:
-					Warning( "D3DERR_INVALIDCALL - Vertex Buffer Lock Failed in %s on line %d(offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+					Warning( "D3DERR_INVALIDCALL - Vertex Buffer Lock Failed in %s on line %d(offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 					break;
 				case D3DERR_DRIVERINTERNALERROR:
-					Warning( "D3DERR_DRIVERINTERNALERROR - Vertex Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+					Warning( "D3DERR_DRIVERINTERNALERROR - Vertex Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 					break;
 				case D3DERR_OUTOFVIDEOMEMORY:
-					Warning( "D3DERR_OUTOFVIDEOMEMORY - Vertex Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+					Warning( "D3DERR_OUTOFVIDEOMEMORY - Vertex Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 					break;
 			}
 		}
@@ -998,13 +947,13 @@ public:
 		switch (hr)
 		{
 			case D3DERR_INVALIDCALL:
-				Warning( "D3DERR_INVALIDCALL - Index Buffer Lock Failed in %s on line %d(offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+				Warning( "D3DERR_INVALIDCALL - Index Buffer Lock Failed in %s on line %d(offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 				break;
 			case D3DERR_DRIVERINTERNALERROR:
-				Warning( "D3DERR_DRIVERINTERNALERROR - Index Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+				Warning( "D3DERR_DRIVERINTERNALERROR - Index Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 				break;
 			case D3DERR_OUTOFVIDEOMEMORY:
-				Warning( "D3DERR_OUTOFVIDEOMEMORY - Index Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+				Warning( "D3DERR_OUTOFVIDEOMEMORY - Index Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 				break;
 		}
 
@@ -1025,13 +974,13 @@ public:
 			switch (hr)
 			{
 				case D3DERR_INVALIDCALL:
-					Warning( "D3DERR_INVALIDCALL - Index Buffer Lock Failed in %s on line %d(offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+					Warning( "D3DERR_INVALIDCALL - Index Buffer Lock Failed in %s on line %d(offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 					break;
 				case D3DERR_DRIVERINTERNALERROR:
-					Warning( "D3DERR_DRIVERINTERNALERROR - Index Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+					Warning( "D3DERR_DRIVERINTERNALERROR - Index Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 					break;
 				case D3DERR_OUTOFVIDEOMEMORY:
-					Warning( "D3DERR_OUTOFVIDEOMEMORY - Index Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, offset, size, flags );
+					Warning( "D3DERR_OUTOFVIDEOMEMORY - Index Buffer Lock Failed in %s on line %d (offset %d, size %d, flags 0x%x)\n", V_UnqualifiedFileName(__FILE__), __LINE__, (int)offset, (int)size, flags );
 					break;
 			}
 		}
@@ -1039,7 +988,7 @@ public:
 		return hr;
 	}
 
-#ifndef DX_TO_GL_ABSTRACTION
+#if (! PLATFORM_OPENGL )
 	FORCEINLINE HRESULT  UpdateSurface(	IDirect3DSurface9* pSourceSurface, CONST RECT* pSourceRect, IDirect3DSurface9* pDestSurface, CONST POINT* pDestPoint )
 	{
 		return m_pD3DDevice->UpdateSurface( pSourceSurface, pSourceRect, pDestSurface, pDestPoint );
@@ -1077,7 +1026,6 @@ public:
 	FORCEINLINE void Unlock( IDirect3DVertexBuffer9* vb, LockedBufferContext *lb, size_t unlock_size)
 	{
 		// needed for d3d on pc only
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			AllocatePushBufferSpace( 1+N_DWORDS_IN_PTR+N_DWORDS( LockedBufferContext )+1 );
@@ -1089,7 +1037,6 @@ public:
 			*(m_pOutputPtr++)=unlock_size;
 		}
 		else
-#endif
 		{
 			HRESULT hr = vb->Unlock();
 
@@ -1119,7 +1066,6 @@ public:
 	FORCEINLINE void Unlock( IDirect3DIndexBuffer9* ib, LockedBufferContext *lb, size_t unlock_size)
 	{
 		// needed for d3d on pc only
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			AllocatePushBufferSpace( 1+N_DWORDS_IN_PTR+N_DWORDS( LockedBufferContext )+1 );
@@ -1131,7 +1077,6 @@ public:
 			*(m_pOutputPtr++)=unlock_size;
 		}
 		else
-#endif
 		{
 			HRESULT hr = ib->Unlock( );
 
@@ -1150,7 +1095,6 @@ public:
 
 	FORCEINLINE void Clear( int count, D3DRECT const *pRects, int Flags, D3DCOLOR color, float Z, int stencil)
 	{
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			int n_rects_words = count * N_DWORDS( D3DRECT );
@@ -1170,7 +1114,6 @@ public:
 			*(m_pOutputPtr++) = stencil;
 		}
 		else
-#endif
 			DO_D3D( Clear(count, pRects, Flags, color, Z, stencil) );
 	}
 	
@@ -1278,7 +1221,7 @@ public:
 		)
 	{
 		Synchronize();
-		#ifdef DX_TO_GL_ABSTRACTION
+		#if ( PLATFORM_OPENGL )
 			return m_pD3DDevice->CreateVertexShader( pFunction, ppShader, pShaderName, debugLabel );
 		#else
 			return m_pD3DDevice->CreateVertexShader( pFunction, ppShader );
@@ -1293,7 +1236,7 @@ public:
 		)
 	{
 		Synchronize();
-		#ifdef DX_TO_GL_ABSTRACTION
+		#if ( PLATFORM_OPENGL )
 			return m_pD3DDevice->CreatePixelShader( pFunction, ppShader, pShaderName, debugLabel );
 		#else
 			return m_pD3DDevice->CreatePixelShader( pFunction, ppShader );
@@ -1381,7 +1324,7 @@ public:
 		}
 	}
 
-#ifndef DX_TO_GL_ABSTRACTION
+#if (! PLATFORM_OPENGL )
 	FORCEINLINE void DrawTessellatedIndexedPrimitive( INT BaseVertexIndex, UINT MinIndex, UINT NumVertices,
 													  UINT StartIndex, UINT PrimitiveCount )
 	{
@@ -1455,7 +1398,7 @@ public:
 			DO_D3D( SetVertexShader( pShader ) );
 	}
 
-#ifdef DX_TO_GL_ABSTRACTION
+#ifdef POSIX
 	FORCEINLINE HRESULT LinkShaderPair( IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps )
 	{
 		Assert ( !ASyncMode() );
@@ -1467,13 +1410,6 @@ public:
 		Assert ( !ASyncMode() );
 		return DO_D3D( QueryShaderPair( index, infoOut ) );
 	}
-
-	void SetMaxUsedVertexShaderConstantsHint( uint nMaxReg )
-	{
-		Assert( !ASyncMode() );
-		DO_D3D( SetMaxUsedVertexShaderConstantsHint( nMaxReg ) );
-	}
-
 #endif
 
 	void EvictManagedResources( void )
@@ -1517,7 +1453,6 @@ public:
 		CONST RGNDATA * pDirtyRegion)
 	{
 		RECORD_COMMAND( DX8_PRESENT, 0 );
-#if SHADERAPI_USE_SMP
 		if ( ASyncMode() )
 		{
 			// need to deal with ret code here
@@ -1540,7 +1475,6 @@ public:
 			return S_OK;									// not good - caller wants to here about lost devices
 		}
 		else
-#endif
 			return m_pD3DDevice->Present( pSourceRect, pDestRect, 
 									  hDestWindowOverride, pDirtyRegion );
 	}
@@ -1562,6 +1496,6 @@ public:
 
 };
 
-#endif // D3DASYNC_H
 
-#endif // #if D3D_ASYNC_SUPPORTED
+
+#endif // D3DASYNC_H

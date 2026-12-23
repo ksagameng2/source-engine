@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
@@ -12,9 +12,9 @@
 
 #include "shareddefs.h"
 #include "tier1/utlstack.h"
+#include "tier2/tier2.h"
 #include "iviewrender.h"
 #include "view_shared.h"
-#include "replay/ireplayscreenshotsystem.h"
 
 
 //-----------------------------------------------------------------------------
@@ -30,8 +30,6 @@ class CClientViewSetup;
 class CViewRender;
 struct ClientWorldListInfo_t;
 class C_BaseEntity;
-struct WriteReplayScreenshotParams_t;
-class CReplayScreenshotTaker;
 
 #ifdef HL2_EPISODIC
 	class CStunEffect;
@@ -77,7 +75,6 @@ enum view_id_t
 	VIEW_INTRO_PLAYER = 5,
 	VIEW_INTRO_CAMERA = 6,
 	VIEW_SHADOW_DEPTH_TEXTURE = 7,
-	VIEW_SSAO = 8,
 	VIEW_ID_COUNT
 };
 view_id_t CurrentViewID();
@@ -154,9 +151,11 @@ struct WaterRenderInfo_t
 	bool m_bReflect : 1;
 	bool m_bRefract : 1;
 	bool m_bReflectEntities : 1;
+	bool m_bReflectOnlyMarkedEntities : 1;
 	bool m_bDrawWaterSurface : 1;
 	bool m_bOpaqueWater : 1;
-
+	bool m_bPseudoTranslucentWater : 1;
+	bool m_bReflect2DSkybox : 1;
 };
 
 //-----------------------------------------------------------------------------
@@ -180,7 +179,24 @@ protected:
 	// @MULTICORE (toml 8/11/2006): need to have per-view frustum. Change when move view stack to client
 	VPlane			*m_Frustum;
 	CViewRender *m_pMainView;
+	int				m_nSlot;
 };
+
+// Frustum cache.
+struct FrustumCache_t
+{
+	int			m_nFrameCount;
+	Frustum_t	m_Frustums[MAX_SPLITSCREEN_PLAYERS];
+
+	FrustumCache_t() { m_nFrameCount = 0; }
+
+	bool IsValid( void ) { return ( m_nFrameCount == gpGlobals->framecount ); }
+	void SetUpdated( void ) { m_nFrameCount = gpGlobals->framecount; }
+
+	void Add( const CViewSetup *pView, int iSlot );
+};
+
+FrustumCache_t *FrustumCache( void );
 
 //-----------------------------------------------------------------------------
 // Base class for 3d views
@@ -206,9 +222,7 @@ protected:
 	void			SetFogVolumeState( const VisibleFogVolumeInfo_t &fogInfo, bool bUseHeightFog );
 
 	// Draw setup
-	void			SetupRenderablesList( int viewID );
-
-	void			UpdateRenderablesOpacity();
+	void			SetupRenderablesList( int viewID, bool bFastEntityRendering = false, bool bDrawDepthViewNonCachedObjectsOnly = false );
 
 	// If iForceViewLeaf is not -1, then it uses the specified leaf as your starting area for setting up area portal culling.
 	// This is used by water since your reflected view origin is often in solid space, but we still want to treat it as though
@@ -216,31 +230,47 @@ protected:
 	void			BuildWorldRenderLists( bool bDrawEntities, int iForceViewLeaf = -1, bool bUseCacheIfEnabled = true, bool bShadowDepth = false, float *pReflectionWaterHeight = NULL );
 
 	// Purpose: Builds render lists for renderables. Called once for refraction, once for over water
-	void			BuildRenderableRenderLists( int viewID );
+	void			BuildRenderableRenderLists( int viewID, bool bFastEntityRendering = false, bool bDrawDepthViewNonCachedObjectsOnly = false );
 
 	// More concise version of the above BuildRenderableRenderLists().  Called for shadow depth map rendering
 	void			BuildShadowDepthRenderableRenderLists();
 
-	void			DrawWorld( float waterZAdjust );
+	void			DrawWorld( IMatRenderContext *pRenderContext, float waterZAdjust );
 
 	// Draws all opaque/translucent renderables in leaves that were rendered
-	void			DrawOpaqueRenderables( ERenderDepthMode DepthMode );
+	enum RenderablesRenderPath_t
+	{
+		RENDERABLES_RENDER_PATH_NORMAL							= 0,
+		RENDERABLES_RENDER_PATH_SHADOWDEPTH_DEFAULT				= ( 1 << 0 ),
+		RENDERABLES_RENDER_PATH_SHADOWDEPTH_BUILD_GEOCACHE		= ( 1 << 1 ),
+		RENDERABLES_RENDER_PATH_SHADOWDEPTH_USE_GEOCACHE		= ( 1 << 2 ),
+	};
+	void			DrawOpaqueRenderables( IMatRenderContext *pRenderContext, RenderablesRenderPath_t eRenderPath, CUtlVector< CClientRenderablesList::CEntry * > *pDeferClippedOpaqueRenderables_Out );
+	void			DrawDeferredClippedOpaqueRenderables( IMatRenderContext *pRenderContext, RenderablesRenderPath_t eRenderPath, CUtlVector< CClientRenderablesList::CEntry * > *pDeferClippedOpaqueRenderables );
 	void			DrawTranslucentRenderables( bool bInSkybox, bool bShadowDepth );
+
+#if defined( PORTAL )
+	void			DrawRecursivePortalViews( void );
+#endif
 
 	// Renders all translucent entities in the render list
 	void			DrawTranslucentRenderablesNoWorld( bool bInSkybox );
 
-	// Draws translucent renderables that ignore the Z buffer
+	// Renders all translucent entities in the render list that ignore the z-buffer
 	void			DrawNoZBufferTranslucentRenderables( void );
 
 	// Renders all translucent world surfaces in a particular set of leaves
-	void			DrawTranslucentWorldInLeaves( bool bShadowDepth );
+	void			DrawTranslucentWorldInLeaves( IMatRenderContext *pRenderContext, bool bShadowDepth );
 
 	// Renders all translucent world + detail objects in a particular set of leaves
-	void			DrawTranslucentWorldAndDetailPropsInLeaves( int iCurLeaf, int iFinalLeaf, int nEngineDrawFlags, int &nDetailLeafCount, LeafIndex_t* pDetailLeafList, bool bShadowDepth );
+	void			DrawTranslucentWorldAndDetailPropsInLeaves( IMatRenderContext *pRenderContext, int iCurLeaf, int iFinalLeaf, int nEngineDrawFlags, int &nDetailLeafCount, LeafIndex_t* pDetailLeafList, bool bShadowDepth );
 
 	// Purpose: Computes the actual world list info based on the render flags
 	void			PruneWorldListInfo();
+
+	// Sets up automatic z-prepass on the 360 and PS/3. No-op on PC.
+	void			BeginConsoleZPass();
+	void			EndConsoleZPass();
 
 #ifdef PORTAL
 	virtual bool	ShouldDrawPortals() { return true; }
@@ -294,15 +324,14 @@ public:
 // Purpose: Implements the interface to view rendering for the client .dll
 //-----------------------------------------------------------------------------
 
-class CViewRender : public IViewRender,
-					public IReplayScreenshotSystem
+class CViewRender : public IViewRender
 {
 	DECLARE_CLASS_NOBASE( CViewRender );
 public:
 	virtual void	Init( void );
 	virtual void	Shutdown( void );
 
-	const CViewSetup *GetPlayerViewSetup( ) const;
+	const CViewSetup *GetPlayerViewSetup( int nSlot = -1 ) const;
 
 	virtual void	StartPitchDrift( void );
 	virtual void	StopPitchDrift( void );
@@ -316,37 +345,35 @@ public:
 	static CViewRender *	GetMainView() { return assert_cast<CViewRender *>( view ); }
 
 	void			AddViewToScene( CRendering3dView *pView ) { m_SimpleExecutor.AddView( pView ); }
+
+	CMaterialReference &GetWhite();
+
+	virtual void	InitFadeData( void );
+
 protected:
-	// Sets up the view parameters for all views (left, middle and right eyes).
-    void            SetUpViews();
+	// Sets up the view parameters
+	void			SetUpView();
 
 	// Sets up the view parameters of map overview mode (cl_leveloverview)
 	void			SetUpOverView();
 
 	// generates a low-res screenshot for save games
-	virtual void	WriteSaveGameScreenshotOfSize( const char *pFilename, int width, int height, bool bCreatePowerOf2Padded = false, bool bWriteVTF = false );
+	virtual void	WriteSaveGameScreenshotOfSize( const char *pFilename, int width, int height );
 	void			WriteSaveGameScreenshot( const char *filename );
 
-	virtual IReplayScreenshotSystem *GetReplayScreenshotSystem() { return this; }
+	// This stores all of the view setup parameters that the engine needs to know about
 
-	// IReplayScreenshot implementation
-	virtual void	WriteReplayScreenshot( WriteReplayScreenshotParams_t &params );
-	virtual void	UpdateReplayScreenshotCache();
+	CViewSetup				&GetView( int nSlot = -1 );
+	const CViewSetup		&GetView( int nSlot = -1 ) const;
 
-    StereoEye_t		GetFirstEye() const;
-    StereoEye_t		GetLastEye() const;
-    CViewSetup &    GetView(StereoEye_t eEye);
-    const CViewSetup &    GetView(StereoEye_t eEye) const ;
-
-
-	// This stores all of the view setup parameters that the engine needs to know about.
-    // Best way to pick the right one is with ::GetView(), rather than directly.
-	CViewSetup		m_View;         // mono <- in stereo mode, this will be between the two eyes and is the "main" view.
-	CViewSetup		m_ViewLeft;     // left (unused for mono)
-	CViewSetup		m_ViewRight;    // right (unused for mono)
-
+	CViewSetup		m_UserView[ MAX_SPLITSCREEN_PLAYERS ];
+	bool			m_bAllowViewAccess;
 	// Pitch drifting data
 	CPitchDrift		m_PitchDrift;
+
+	virtual void	RenderPreScene( const CViewSetup &view ) { }
+	virtual void	PreViewDrawScene( const CViewSetup &view ) {}
+	virtual void	PostViewDrawScene( const CViewSetup &view ) {}
 
 public:
 					CViewRender();
@@ -360,7 +387,7 @@ public:
 
 	// Render functions
 	virtual	void	Render( vrect_t *rect );
-	virtual void	RenderView( const CViewSetup &view, int nClearFlags, int whatToDraw );
+	virtual void	RenderView( const CViewSetup &view, const CViewSetup &hudViewSetup, int nClearFlags, int whatToDraw );
 	virtual void	RenderPlayerSprites();
 	virtual void	Render2DEffectsPreHUD( const CViewSetup &view );
 	virtual void	Render2DEffectsPostHUD( const CViewSetup &view );
@@ -392,9 +419,7 @@ public:
 
 	void			GetWaterLODParams( float &flCheapWaterStartDistance, float &flCheapWaterEndDistance );
 
-	virtual void	QueueOverlayRenderView( const CViewSetup &view, int nClearFlags, int whatToDraw );
-
-	virtual void	GetScreenFadeDistances( float *min, float *max );
+	virtual void	GetScreenFadeDistances( float *pMin, float *pMax, float *pScale );
 
 	virtual C_BaseEntity *GetCurrentlyDrawingEntity();
 	virtual void		  SetCurrentlyDrawingEntity( C_BaseEntity *pEnt );
@@ -423,7 +448,7 @@ public:
 	{
 		m_UnderWaterOverlayMaterial.Init( pMaterial );
 	}
-private:
+protected:
 	int				m_BuildWorldListsNumber;
 
 
@@ -441,6 +466,13 @@ private:
 	void			DrawViewModels( const CViewSetup &view, bool drawViewmodel );
 
 	void			PerformScreenSpaceEffects( int x, int y, int w, int h );
+
+	// Perform image-space motion blur and depth of field:
+	void			DoImageSpaceMotionBlurAndDepthOfField( const CViewSetup &view );
+
+	// Full-screen effects (fade, smoke, HDR, colour-correction):
+	void			DoFullScreenProcessing( const CViewSetup &view );
+
 
 	// Overlays
 	void			SetScreenOverlayMaterial( IMaterial *pMaterial );
@@ -460,16 +492,24 @@ private:
 	void			Draw3dSkyboxworld_Portal( const CViewSetup &view, int &nClearFlags, bool &bDrew3dSkybox, SkyboxVisibility_t &nSkyboxVisible, ITexture *pRenderTarget = NULL );
 #endif // PORTAL
 
+#ifdef PORTAL2
+	void			ViewDrawPhoto( ITexture *pRenderTarget, C_BaseEntity *pEnt ); //need a photo of an entity
+#endif
+
 	// Determines what kind of water we're going to use
 	void			DetermineWaterRenderInfo( const VisibleFogVolumeInfo_t &fogVolumeInfo, WaterRenderInfo_t &info );
 
-	bool			UpdateRefractIfNeededByList( CUtlVector< IClientRenderable * > &list );
-	void			DrawRenderablesInList( CUtlVector< IClientRenderable * > &list, int flags = 0 );
+	bool			UpdateRefractIfNeededByList( CViewModelRenderablesList::RenderGroups_t &list );
+	void			DrawRenderablesInList( CViewModelRenderablesList::RenderGroups_t &list, int flags = 0 );
 
 	// Sets up, cleans up the main 3D view
-	void			SetupMain3DView( const CViewSetup &view, int &nClearFlags );
+	void			SetupMain3DView( int nSlot, const CViewSetup &view, const CViewSetup &hudViewSetup, int &nClearFlags, ITexture *pRenderTarget );
 	void			CleanupMain3DView( const CViewSetup &view );
 
+	void			GetLetterBoxRectangles( int nSlot, const CViewSetup &view, CUtlVector< vrect_t >& vecLetterBoxRectangles );
+	void			DrawLetterBoxRectangles( int nSlot, const CUtlVector< vrect_t >& vecLetterBoxRectangles );
+
+	void			EnableWaterDepthFeathing( IMaterial *pWaterMaterial, bool bEnable );
 
 	// This stores the current view
  	CViewSetup		m_CurrentView;
@@ -488,21 +528,12 @@ private:
 	CMaterialReference	m_ScreenOverlayMaterial;
 	CMaterialReference m_UnderWaterOverlayMaterial;
 
-	Vector			m_vecLastFacing;
-	float			m_flCheapWaterStartDistance;
-	float			m_flCheapWaterEndDistance;
-
-	CViewSetup			m_OverlayViewSetup;
-	int					m_OverlayClearFlags;
-	int					m_OverlayDrawFlags;
-	bool				m_bDrawOverlay;
+	Vector				m_vecLastFacing;
+	float				m_flCheapWaterStartDistance;
+	float				m_flCheapWaterEndDistance;
 
 	int					m_BaseDrawFlags;	// Set in ViewDrawScene and OR'd into m_DrawFlags as it goes.
 	C_BaseEntity		*m_pCurrentlyDrawingEntity;
-
-#if defined( CSTRIKE_DLL )
-	float				m_flLastFOV;
-#endif
 
 #ifdef PORTAL
 	friend class CPortalRender; //portal drawing needs muck with views in weird ways
@@ -517,12 +548,22 @@ private:
 	CBase3dView *m_pActiveRenderer;
 	CSimpleRenderExecutor m_SimpleExecutor;
 
-	bool			m_rbTakeFreezeFrame[ STEREO_EYE_MAX ];
-	float			m_flFreezeFrameUntil;
+	struct FreezeParams_t
+	{
+		FreezeParams_t() : m_bTakeFreezeFrame( false ), m_flFreezeFrameUntil( 0.0f ) {}
 
-#if defined( REPLAY_ENABLED )
-	CReplayScreenshotTaker	*m_pReplayScreenshotTaker;
-#endif
+		bool			m_bTakeFreezeFrame;
+		float			m_flFreezeFrameUntil;
+	};
+
+	FreezeParams_t		m_FreezeParams[ MAX_SPLITSCREEN_PLAYERS ];
+
+	FadeData_t			m_FadeData;
+
+	CMaterialReference	m_WhiteMaterial;
+
+	CON_COMMAND_MEMBER_F( CViewRender, "screenfademinsize", OnScreenFadeMinSize, "Modify global screen fade min size in pixels", FCVAR_CHEAT | FCVAR_DEVELOPMENTONLY );
+	CON_COMMAND_MEMBER_F( CViewRender, "screenfademaxsize", OnScreenFadeMaxSize, "Modify global screen fade max size in pixels", FCVAR_CHEAT | FCVAR_DEVELOPMENTONLY );
 };
 
 #endif // VIEWRENDER_H

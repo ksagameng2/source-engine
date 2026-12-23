@@ -46,11 +46,26 @@ public:
 		AddRef( pObj );
 	}
 
+	FORCEINLINE CUtlReference( const CUtlReference<T>& other )
+	{
+		m_pNext = m_pPrev = NULL;
+		m_pObject = NULL;
+		if ( other.IsValid() )
+		{
+			AddRef( (T*)other.GetObject() );
+		}
+	}
+
 	FORCEINLINE ~CUtlReference(void)
 	{
 		KillRef();
 	}
   
+	FORCEINLINE bool IsValid() const { return m_pObject != NULL; }
+
+	FORCEINLINE T *GetObject( void ) { return m_pObject; }
+	FORCEINLINE const T *GetObject( void ) const { return m_pObject; }
+
 	FORCEINLINE void Set(T *pObj)
 	{
 		if ( m_pObject != pObj )

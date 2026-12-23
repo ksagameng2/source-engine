@@ -16,9 +16,6 @@
 #include "demo.h"
 #include "sv_packedentities.h"
 
-#ifndef DEDICATED
-#include "renamed_recvtable_compat.h"
-#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -27,35 +24,6 @@ extern CUtlLinkedList< CClientSendTable*, unsigned short > g_ClientSendTables;
 extern CUtlLinkedList< CRecvDecoder *, unsigned short > g_RecvDecoders;
 
 RecvTable* FindRecvTable( const char *pName );
-
-RecvTable *DataTable_FindRenamedTable( const char *pOldTableName )
-{
-#ifdef DEDICATED
-	return NULL;
-#else
-	extern IBaseClientDLL *g_ClientDLL;
-	if ( !g_ClientDLL )
-		return NULL;
-
-	// Get the renamed receive table list from the client DLL and see if we can find
-	// a new name (assuming it was renamed at all).
-	const CRenamedRecvTableInfo *pCur = g_ClientDLL->GetRenamedRecvTableInfos();
-
-	// This should be a very short list, so we'll do string compares until 2020 when
-	// someone finds this code and the list has grown to 10,000.
-	while ( pCur && pCur->m_pOldName && pCur->m_pNewName )
-	{
-		if ( !V_stricmp( pCur->m_pOldName, pOldTableName ) )
-		{
-			return FindRecvTable( pCur->m_pNewName );
-		}
-
-		pCur = pCur->m_pNext;
-	}
-
-	return NULL;
-#endif
-}
 
 bool DataTable_SetupReceiveTableFromSendTable( SendTable *sendTable, bool bNeedsDecoder )
 {
@@ -76,13 +44,8 @@ bool DataTable_SetupReceiveTableFromSendTable( SendTable *sendTable, bool bNeeds
 		RecvTable *pRecvTable = FindRecvTable( pTable->m_pNetTableName );
 		if ( !pRecvTable )
 		{
-			// Attempt to find a renamed version of the table.
-			pRecvTable = DataTable_FindRenamedTable( pTable->m_pNetTableName );
-			if ( !pRecvTable )
-			{
-				DataTable_Warning( "No matching RecvTable for SendTable '%s'.\n", pTable->m_pNetTableName );
-				return false;
-			}
+			DataTable_Warning( "No matching RecvTable for SendTable '%s'.\n", pTable->m_pNetTableName );
+			return false;
 		}
 
 		pRecvTable->m_pDecoder = pDecoder;
@@ -110,6 +73,7 @@ bool DataTable_SetupReceiveTableFromSendTable( SendTable *sendTable, bool bNeeds
 		pProp->m_Type = (SendPropType)pSendTableProp->m_Type;
 		pProp->m_pVarName = COM_StringCopy( pSendTableProp->GetName() );
 		pProp->SetFlags( pSendTableProp->GetFlags() );
+		pProp->SetPriority( pSendTableProp->GetPriority() );
 
 		if ( CommandLine()->FindParm("-dti" ) && pSendTableProp->GetParentArrayPropName() )
 		{
@@ -416,5 +380,5 @@ bool DataTable_LoadDataTablesFromBuffer( bf_read *pBuf, int nDemoProtocol )
 
 
 	// Now create all of the server classes locally, too
-	return DataTable_ParseClassInfosFromBuffer( &cl, pBuf );
+	return DataTable_ParseClassInfosFromBuffer( &GetBaseLocalClient(), pBuf );
 }

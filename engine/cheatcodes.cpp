@@ -145,9 +145,9 @@ void CheckCheatCodes()
 			// Every part of the code was correct
 			DevMsg( "Cheat code \"%s\" activated!", pCheatCode->szName );
 
-			Cbuf_AddText( "sv_cheats 1\n" );
-			Cbuf_AddText( pCheatCode->szCommand );
-			Cbuf_AddText( "\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "sv_cheats 1\n" );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), pCheatCode->szCommand );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), "\n" );
 
 			ResetKeyLogging();
 			return;

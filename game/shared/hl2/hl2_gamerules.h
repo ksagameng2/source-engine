@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Game rules for Half-Life 2.
 //
@@ -76,6 +76,9 @@ private:
 	virtual float			GetAmmoDamage( CBaseEntity *pAttacker, CBaseEntity *pVictim, int nAmmoType );
 
 	virtual bool			ShouldBurningPropsEmitLight();
+
+	virtual float			FlPlayerFallDamage( CBasePlayer *pPlayer );
+
 public:
 
 	bool AllowDamage( CBaseEntity *pVictim, const CTakeDamageInfo &info );
@@ -106,9 +109,8 @@ private:
 //-----------------------------------------------------------------------------
 inline CHalfLife2* HL2GameRules()
 {
-#if ( !defined( HL2_DLL ) && !defined( HL2_CLIENT_DLL ) ) || defined( HL2MP )
-	Assert( 0 );	// g_pGameRules is NOT an instance of CHalfLife2 and bad things happen
-#endif
+	// This means you're calling the game rules from the wrong project! (eg. HL2 rules from Portal)
+	Assert( dynamic_cast<CHalfLife2*>(g_pGameRules) != NULL );
 
 	return static_cast<CHalfLife2*>(g_pGameRules);
 }

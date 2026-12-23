@@ -56,6 +56,31 @@ public:
 		return i;
 	}
 
+	template <typename T>
+	T &Copy( T &item )
+	{
+		T *pCopy = (T *)m_Allocator.Alloc( sizeof(T) );
+		memcpy( pCopy, &item, sizeof(T) );
+		return *pCopy;
+	}
+
+	template <typename T>
+	T *CopyArray( T *p, int n )
+	{
+		T *pCopy = (T *)m_Allocator.Alloc( sizeof(T) * n );
+		memcpy( (void *)pCopy, p, sizeof(T) * n );
+		return pCopy;
+	}
+
+	template <const char *>
+	const char *Copy( const char *psz )
+	{
+		int len = V_strlen( psz );
+		char *pCopy = (char *)m_Allocator.Alloc( len + 1 );
+		memcpy( pCopy, psz, len + 1 );
+		return pCopy;
+	}
+
 	void CallQueued()
 	{
 		if ( !m_pHead )
@@ -178,6 +203,8 @@ private:
 };
 
 
+#define MATCONFIG_FLAGS_SUPPORT_EDITOR ( 1 << 0 )
+#define MATCONFIG_FLAGS_SUPPORT_GBUFFER ( 1 << 1 )
 class IMaterialProxy;
 
 
@@ -210,14 +237,13 @@ public:
 
 	// Can we use editor materials?
 	virtual bool CanUseEditorMaterials() const = 0;
+	virtual int GetConfigurationFlags( void ) const = 0;
 	virtual const char *GetForcedTextureLoadPathID() = 0;
 
 	virtual CMatCallQueue *GetRenderCallQueue() = 0;
 
 	virtual void UnbindMaterial( IMaterial *pMaterial ) = 0;
 	virtual ThreadId_t GetRenderThreadId() const = 0 ;
-
-	virtual IMaterialProxy	*DetermineProxyReplacements( IMaterial *pMaterial, KeyValues *pFallbackKeyValues ) = 0;
 };
 
 

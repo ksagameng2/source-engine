@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: This is a panel which is rendered image on top of an entity
 //
@@ -9,9 +9,9 @@
 #ifndef VGUI_IMAGEHEALTHPANEL_H
 #define VGUI_IMAGEHEALTHPANEL_H
 
-#include "vgui_EntityPanel.h"
-#include "vgui_EntityImagePanel.h"
-#include "vgui_HealthBar.h"
+#include "vgui_entitypanel.h"
+#include "vgui_entityimagepanel.h"
+#include "vgui_healthbar.h"
 #include "vgui_bitmappanel.h"
 
 //-----------------------------------------------------------------------------

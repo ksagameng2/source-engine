@@ -76,6 +76,7 @@ public:
 	FORCEINLINE unsigned char GetPixelSize() RESTRICT { return m_Size; }	
 
 	FORCEINLINE bool IsUsingFloatFormat() RESTRICT const;
+	FORCEINLINE bool IsUsing16BitFloatFormat() RESTRICT const;
 	FORCEINLINE unsigned char *GetCurrentPixel() { return m_pBits; }
 
 private:
@@ -111,6 +112,11 @@ private:
 FORCEINLINE_PIXEL bool CPixelWriter::IsUsingFloatFormat() RESTRICT const
 {
 	return (m_nFlags & PIXELWRITER_USING_FLOAT_FORMAT) != 0;
+}
+
+FORCEINLINE_PIXEL bool CPixelWriter::IsUsing16BitFloatFormat() RESTRICT const
+{
+	return (m_nFlags & PIXELWRITER_USING_16BIT_FLOAT_FORMAT) != 0;
 }
 
 FORCEINLINE_PIXEL void CPixelWriter::SetPixelMemory( ImageFormat format, void* pMemory, int stride )
@@ -519,7 +525,8 @@ FORCEINLINE_PIXEL void CPixelWriter::WritePixelNoAdvance( int r, int g, int b, i
 			{
 				if ( IsPC() || !IsX360() )
 				{
-					((unsigned char *)m_pBits)[0] = (unsigned char)((val & 0xffff));
+					m_pBits[0] = (unsigned char)(val & 0xff);
+					m_pBits[1] = (unsigned char)((val >> 8) & 0xff);
 					m_pBits[2] = (unsigned char)((val >> 16) & 0xff);
 				}
 				else

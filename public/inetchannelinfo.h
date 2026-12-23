@@ -39,6 +39,7 @@ public:
 		MOVE,			// client move cmds
 		STRINGCMD,		// string command
 		SIGNON,			// various signondata
+		PAINTMAP,			// paintmap data
 		TOTAL,			// must be last and is not a real group
 	};
 	

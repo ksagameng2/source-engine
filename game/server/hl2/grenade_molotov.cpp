@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Flaming bottle thrown from the hand
 //
@@ -24,7 +24,7 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-extern short	g_sModelIndexFireball;
+extern int	g_sModelIndexFireball;
 
 extern ConVar    sk_plr_dmg_molotov;
 extern ConVar    sk_npc_dmg_molotov;
@@ -49,6 +49,7 @@ void CGrenade_Molotov::Spawn( void )
 	SetMoveType( MOVETYPE_FLYGRAVITY, MOVECOLLIDE_FLY_BOUNCE );
 	SetSolid( SOLID_BBOX ); 
 	SetCollisionGroup( COLLISION_GROUP_PROJECTILE );
+	RemoveEffects( EF_NOINTERP );
 
 	SetModel( "models/weapons/w_molotov.mdl");
 
@@ -122,7 +123,7 @@ void CGrenade_Molotov::Detonate( void )
 		SetLocalOrigin( trace.endpos + (trace.plane.normal * (m_flDamage - 24) * 0.6) );
 	}
 
-	int contents = UTIL_PointContents ( GetAbsOrigin() );
+	int contents = UTIL_PointContents ( GetAbsOrigin(), MASK_WATER );
 	
 	if ( (contents & MASK_WATER) )
 	{

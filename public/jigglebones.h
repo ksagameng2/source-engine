@@ -47,7 +47,8 @@ struct JiggleData
 	}
 
 	int bone;
-
+	int id;
+	
 	float lastUpdate;	// based on gpGlobals->realtime
 
 	Vector basePos;		// position of the base of the jiggle bone

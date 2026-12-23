@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose:		Antlion Grub - cannon fodder
 //
@@ -433,7 +433,7 @@ inline bool CAntlionGrub::ProbeSurface( const Vector &vecTestPos, const Vector &
 {
 	// Trace down to find a surface
 	trace_t tr;
-	UTIL_TraceLine( vecTestPos, vecTestPos + (vecDir*256.0f), MASK_NPCSOLID&(~CONTENTS_MONSTER), this, COLLISION_GROUP_NONE, &tr );
+	UTIL_TraceLine( vecTestPos, vecTestPos + (vecDir*256.0f), MASK_NPCSOLID_BRUSHONLY, this, COLLISION_GROUP_NONE, &tr );
 
 	if ( vecResult )
 	{

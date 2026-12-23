@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Implements visual effects entities: sprites, beams, bubbles, etc.
 //
@@ -6,11 +6,11 @@
 //=============================================================================//
 
 #include "cbase.h"
-#include "EnvMessage.h"
-#include "engine/IEngineSound.h"
-#include "KeyValues.h"
+#include "envmessage.h"
+#include "engine/ienginesound.h"
+#include "keyvalues.h"
 #include "filesystem.h"
-#include "Color.h"
+#include "color.h"
 #include "gamestats.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -118,7 +118,9 @@ void CPortalCredits::InputRollOutroCredits( inputdata_t &inputdata )
 	// In case we save restore
 	m_bRolledOutroCredits = true;
 
+	#if !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
 	gamestats->Event_Credits();
+	#endif
 }
 
 void CPortalCredits::RollPortalOutroCredits()
@@ -142,7 +144,9 @@ void CPortalCredits::InputRollPortalOutroCredits( inputdata_t &inputdata )
 	// In case we save restore
 	m_bRolledOutroCredits = true;
 
+	#if !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
 	gamestats->Event_Credits();
+	#endif
 }
 
 

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -6,29 +6,22 @@
 //=============================================================================//
 
 #include "cbase.h"
-#include "ai_basenpc.h"
-#include "ai_senses.h"
-#include "ai_memory.h"
-#include "engine/IEngineSound.h"
+#include "npc_security_camera.h"
+#include "engine/ienginesound.h"
 #include "ammodef.h"
-#include "Sprite.h"
-#include "hl2/hl2_player.h"
 #include "soundenvelope.h"
 #include "explode.h"
-#include "IEffects.h"
+#include "ieffects.h"
 #include "animation.h"
-#include "props.h"
-#include "rope.h"
-#include "rope_shared.h"
 #include "basehlcombatweapon_shared.h"
 #include "iservervehicle.h"
 #include "physics_prop_ragdoll.h"
-#include "portal_util_shared.h"
-#include "prop_portal.h"
-#include "portal_player.h"
 #include "world.h"
 #include "ai_baseactor.h"		// for Glados ent playing VCDs
 #include "sceneentity.h"		// precacheing vcds
+#include "portal_gamestats.h"
+#include "portal_mp_gamerules.h"
+#include "portal_player.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -41,7 +34,6 @@
 #define	SECURITY_CAMERA_MAX_WAIT	5
 #define	SECURITY_CAMERA_PING_TIME	1.0f	//LPB!!
 
-#define SECURITY_CAMERA_NUM_ROPES 2
 #define SECURITY_CAMERA_GLOW_SPRITE	"sprites/glow1.vmt"
 
 //Aiming variables
@@ -62,19 +54,9 @@
 
 //Heights
 #define	SECURITY_CAMERA_YAW_SPEED	7.0f
+#define	SECURITY_CAMERA_YAW_SPEED_PING	8.0f
 
 #define SECURITY_CAMERA_TOTAL_TO_KNOCK_DOWN 33
-
-//Turret states
-enum turretState_e
-{
-	TURRET_SEARCHING,
-	TURRET_AUTO_SEARCHING,
-	TURRET_ACTIVE,
-	TURRET_DEPLOYING,
-	TURRET_RETIRING,
-	TURRET_DEAD,
-};
 
 // Forces glados actor to play reaction scenes when player dismounts camera.
 void PlayDismountSounds( void );
@@ -84,118 +66,9 @@ void PlayDismountSounds( void );
 // Security Camera
 //
 
-class CNPC_SecurityCamera : public CNPCBaseInteractive<CAI_BaseNPC>, public CDefaultPlayerPickupVPhysics
-{
-	DECLARE_CLASS( CNPC_SecurityCamera, CNPCBaseInteractive<CAI_BaseNPC> );
-public:
-	
-	CNPC_SecurityCamera( void );
-	~CNPC_SecurityCamera( void );
-
-	void			Precache( void );
-	virtual void	CreateSounds( void );
-	virtual void	StopLoopingSounds( void );
-	virtual void	Spawn( void );
-	virtual void	Activate( void );
-	bool			CreateVPhysics( void );
-	virtual void	UpdateOnRemove( void );
-	virtual void	NotifySystemEvent( CBaseEntity *pNotify, notify_system_event_t eventType, const notify_system_event_params_t &params );
-	virtual int		ObjectCaps( void );
-	void			Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value );
-
-	// Think functions
-	void	Retire( void );
-	void	Deploy( void );
-	void	ActiveThink( void );
-	void	SearchThink( void );
-	void	DeathThink( void );
-
-	// Inputs
-	void	InputToggle( inputdata_t &inputdata );
-	void	InputEnable( inputdata_t &inputdata );
-	void	InputDisable( inputdata_t &inputdata );
-	void	InputRagdoll( inputdata_t &inputdata );
-
-	void	SetLastSightTime();
-
-	int		OnTakeDamage( const CTakeDamageInfo &inputInfo );
-	virtual void	PlayerPenetratingVPhysics( void );
-	bool	OnAttemptPhysGunPickup( CBasePlayer *pPhysGunUser, PhysGunPickup_t reason );
-
-	bool	ShouldSavePhysics() { return true; }
-
-	virtual bool CanBeAnEnemyOf( CBaseEntity *pEnemy );
-
-	Class_T	Classify( void ) 
-	{
-		if( m_bEnabled ) 
-			return CLASS_COMBINE;
-
-		return CLASS_NONE;
-	}
-	
-	bool	FVisible( CBaseEntity *pEntity, int traceMask = MASK_BLOCKLOS, CBaseEntity **ppBlocker = NULL );
-
-	Vector	EyeOffset( Activity nActivity ) 
-	{
-		Vector vForward;
-
-		GetVectors( &vForward, 0, 0 );
-
-		return vForward * 10.0f;
-	}
-
-	Vector	EyePosition( void )
-	{
-		return GetAbsOrigin() + EyeOffset(GetActivity());
-	}
-
-
-protected:
-	
-	bool	PreThink( turretState_e state );
-	void	Ping( void );	
-	void	Toggle( void );
-	void	Enable( void );
-	void	Disable( void );
-
-	void	RopesOn( void );
-	void	RopesOff( void );
-	void	EyeOn( void );
-	void	EyeOff( void );
-
-	bool	UpdateFacing( void );
-
-private:
-
-	CHandle<CRopeKeyframe>	m_hRopes[ SECURITY_CAMERA_NUM_ROPES ];
-	CHandle<CSprite>		m_hEyeGlow;
-
-	bool	m_bAutoStart;
-	bool	m_bActive;		//Denotes the turret is deployed and looking for targets
-	bool	m_bBlinkState;
-	bool	m_bEnabled;		//Denotes whether the turret is able to deploy or not
-	
-	float	m_flLastSight;
-	float	m_flPingTime;
-
-	QAngle	m_vecGoalAngles;
-	QAngle	m_vecCurrentAngles;
-	Vector	m_vNoisePos;
-	int		m_iTicksTillNextNoise;
-
-	CSoundPatch		*m_pMovementSound;
-
-	COutputEvent m_OnDeploy;
-	COutputEvent m_OnRetire;
-
-	DECLARE_DATADESC();
-};
-
 //Datatable
 BEGIN_DATADESC( CNPC_SecurityCamera )
 
-	DEFINE_ARRAY( m_hRopes, FIELD_EHANDLE, SECURITY_CAMERA_NUM_ROPES ),
 	DEFINE_FIELD( m_hEyeGlow,		FIELD_EHANDLE ),
 
 	DEFINE_FIELD( m_bAutoStart,			FIELD_BOOLEAN ),
@@ -208,12 +81,18 @@ BEGIN_DATADESC( CNPC_SecurityCamera )
 	DEFINE_FIELD( m_vecCurrentAngles,	FIELD_VECTOR ),
 	DEFINE_FIELD( m_vNoisePos,			FIELD_VECTOR ),
 	DEFINE_FIELD( m_iTicksTillNextNoise, FIELD_INTEGER ),
+	DEFINE_FIELD( m_vecPingLocation,			FIELD_VECTOR ),
+
+	DEFINE_KEYFIELD( m_bLookAtPlayerPings, FIELD_BOOLEAN, "LookAtPlayerPings" ),
+	DEFINE_KEYFIELD( m_nTeamToLookAt, FIELD_INTEGER, "TeamToLookAt" ),
+	DEFINE_KEYFIELD( m_nTeamPlayerToLookAt, FIELD_INTEGER, "TeamPlayerToLookAt" ),
 
 	DEFINE_SOUNDPATCH( m_pMovementSound ),
 
 	DEFINE_THINKFUNC( Retire ),
 	DEFINE_THINKFUNC( Deploy ),
 	DEFINE_THINKFUNC( ActiveThink ),
+	DEFINE_THINKFUNC( DormantThink ),
 	DEFINE_THINKFUNC( SearchThink ),
 	DEFINE_THINKFUNC( DeathThink ),
 
@@ -222,9 +101,18 @@ BEGIN_DATADESC( CNPC_SecurityCamera )
 	DEFINE_INPUTFUNC( FIELD_VOID, "Enable", InputEnable ),
 	DEFINE_INPUTFUNC( FIELD_VOID, "Disable", InputDisable ),
 	DEFINE_INPUTFUNC( FIELD_VOID, "Ragdoll", InputRagdoll ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "LookAtBlue", InputLookAtBlue ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "LookAtOrange", InputLookAtOrange ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "LookAllTeams", InputLookAllTeams ),
 
 	DEFINE_OUTPUT( m_OnDeploy, "OnDeploy" ),
 	DEFINE_OUTPUT( m_OnRetire, "OnRetire" ),
+	DEFINE_OUTPUT( m_OnTaunted, "OnTaunted" ),
+	DEFINE_OUTPUT( m_OnTauntedBlue, "OnTauntedBlue" ),
+	DEFINE_OUTPUT( m_OnTauntedOrange, "OnTauntedOrange" ),
+	DEFINE_OUTPUT( m_OnTauntedFinished, "OnTauntedFinished" ),
+	DEFINE_OUTPUT( m_OnTauntedBlueFinished, "OnTauntedBlueFinished" ),
+	DEFINE_OUTPUT( m_OnTauntedOrangeFinished, "OnTauntedOrangeFinished" ),
 
 END_DATADESC()
 
@@ -242,6 +130,7 @@ CNPC_SecurityCamera::CNPC_SecurityCamera( void )
 	m_bBlinkState		= false;
 	m_bEnabled			= false;
 	m_vecCurrentAngles	= QAngle( 0.0f, 0.0f, 0.0f );
+	m_vecPingLocation	= Vector( 0.0f, 0.0f, 0.0f );
 
 	m_vecGoalAngles.Init();
 	m_vNoisePos = Vector( 0.0f, 0.0f, 0.0f );
@@ -249,6 +138,8 @@ CNPC_SecurityCamera::CNPC_SecurityCamera( void )
 
 	m_pMovementSound = NULL;
 	m_hEyeGlow = NULL;
+
+	m_bDetectedNewPing = false;
 }
 
 CNPC_SecurityCamera::~CNPC_SecurityCamera( void )
@@ -264,12 +155,15 @@ void CNPC_SecurityCamera::Precache( void )
 
 	PrecacheScriptSound( "Portalgun.pedestal_rotate_loop" );
 
+	// Not playing the glados scolding VO in p2, dont precache them.
+#if !defined ( PORTAL2 )
 	// Scenes for when the player dismounts a security camera. Spoken only if Aperture_AI actor is in the 
 	PrecacheInstancedScene( CAMERA_DESTROYED_SCENE_1 );
 	PrecacheInstancedScene( CAMERA_DESTROYED_SCENE_2 );
 	PrecacheInstancedScene( CAMERA_DESTROYED_SCENE_3 );
 	PrecacheInstancedScene( CAMERA_DESTROYED_SCENE_4 );
 	PrecacheInstancedScene( CAMERA_DESTROYED_SCENE_5 );
+#endif
 	
 	BaseClass::Precache();
 }
@@ -335,11 +229,22 @@ void CNPC_SecurityCamera::Spawn( void )
 	{
 		SetThink( &CNPC_SecurityCamera::SearchThink );
 	}
+	else
+	{
+		SetThink( &CNPC_SecurityCamera::DormantThink );
+	}
 
 	//Stagger our starting times
 	SetNextThink( gpGlobals->curtime + random->RandomFloat( 0.1f, 0.3f ) );
 
+	if ( m_bLookAtPlayerPings )
+		ListenForGameEvent( "portal_player_ping" );
+
 	CreateVPhysics();
+
+	// Never let crucial game components fade out!
+	SetFadeDistance( -1.0f, 0.0f );
+	SetGlobalFadeScale( 0.0f );
 }
 
 void CNPC_SecurityCamera::Activate( void )
@@ -348,7 +253,6 @@ void CNPC_SecurityCamera::Activate( void )
 
 	CreateSounds();
 
-	RopesOn();
 	EyeOn();
 }
 
@@ -365,22 +269,52 @@ bool CNPC_SecurityCamera::CreateVPhysics( void )
 
 void CNPC_SecurityCamera::UpdateOnRemove( void )
 {
-	RopesOff();
 	EyeOff();
 
 	BaseClass::UpdateOnRemove();
 }
 
-void CNPC_SecurityCamera::NotifySystemEvent(CBaseEntity *pNotify, notify_system_event_t eventType, const notify_system_event_params_t &params )
+//-----------------------------------------------------------------------------
+void CNPC_SecurityCamera::FireGameEvent( IGameEvent *event )
 {
-	// On teleport, we record a pointer to the portal we are arriving at
-	if ( eventType == NOTIFY_EVENT_TELEPORT )
+	const char *name = event->GetName();
+	if ( Q_strcmp( name, "portal_player_ping" ) == 0 )
 	{
-		RopesOff();
-		RopesOn();
-	}
+		int nPlayerTeam = TEAM_INVALID;
+		int	playerId = event->GetInt( "userid", 0 );
 
-	BaseClass::NotifySystemEvent( pNotify, eventType, params );
+		Vector vecPingPos;
+		vecPingPos.x = event->GetFloat( "ping_x", 0.0f );
+		vecPingPos.y = event->GetFloat( "ping_y", 0.0f );
+		vecPingPos.z = event->GetFloat( "ping_z", 0.0f );
+
+		for ( int i = 1; i <= MAX_PLAYERS; i++ )
+		{
+			CBasePlayer *pPlayer = UTIL_PlayerByIndex( i );
+			if ( pPlayer && pPlayer->GetUserID() == playerId )
+			{
+				nPlayerTeam = pPlayer->GetTeamNumber();
+				break;
+			}
+		}
+
+		if ( m_nTeamToLookAt == 1 || m_nTeamToLookAt == nPlayerTeam )
+		{
+			m_vecPingLocation = vecPingPos;
+		
+			m_bDetectedNewPing = true;
+		}
+/*
+		if ( nPlayerTeam == TEAM_RED )
+		{
+			m_OnOrangePlayerPinged.FireOutput( NULL, NULL );
+		}
+		else
+		{
+			m_OnBluePlayerPinged.FireOutput( NULL, NULL );
+		}
+*/
+	}
 }
 
 int CNPC_SecurityCamera::ObjectCaps( void )
@@ -427,6 +361,7 @@ int CNPC_SecurityCamera::OnTakeDamage( const CTakeDamageInfo &inputInfo )
 		StopSound( "NPC_SecurityCamera.Alert" );
 
 		m_OnDamaged.FireOutput( info.GetInflictor(), this );
+		STEAMWORKS_SELFCHECK();
 
 		SetNextThink( gpGlobals->curtime + 0.1f );
 
@@ -458,7 +393,7 @@ bool CNPC_SecurityCamera::OnAttemptPhysGunPickup( CBasePlayer *pPhysGunUser, Phy
 //-----------------------------------------------------------------------------
 void CNPC_SecurityCamera::Retire( void )
 {
-	if ( PreThink( TURRET_RETIRING ) )
+	if ( PreThink( CAMERA_RETIRING ) )
 		return;
 
 	//Level out the turret
@@ -483,7 +418,7 @@ void CNPC_SecurityCamera::Retire( void )
 //-----------------------------------------------------------------------------
 void CNPC_SecurityCamera::Deploy( void )
 {
-	if ( PreThink( TURRET_DEPLOYING ) )
+	if ( PreThink( CAMERA_DEPLOYING ) )
 		return;
 
 	m_vecGoalAngles = GetAbsAngles();
@@ -507,6 +442,51 @@ void CNPC_SecurityCamera::Deploy( void )
 }
 
 //-----------------------------------------------------------------------------
+// Purpose: Start up
+//-----------------------------------------------------------------------------
+void CNPC_SecurityCamera::TauntedByPlayer( CPortal_Player *pPlayer )
+{
+	if ( !pPlayer )
+		return;
+
+	//Notify we're deploying
+	m_OnTaunted.FireOutput( pPlayer, pPlayer );
+
+	if ( pPlayer->GetTeamNumber() == TEAM_BLUE )
+	{
+		m_OnTauntedBlue.FireOutput( pPlayer, pPlayer );
+		RANDOM_CEG_TEST_SECRET_PERIOD( 5, 4 );
+	}
+	else if ( pPlayer->GetTeamNumber() == TEAM_RED )
+	{
+		m_OnTauntedOrange.FireOutput( pPlayer, pPlayer );
+	}
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Start up
+//-----------------------------------------------------------------------------
+void CNPC_SecurityCamera::TauntedByPlayerFinished( CPortal_Player *pPlayer )
+{
+	if ( !pPlayer )
+		return;
+
+	//Notify we're deploying
+	m_OnTauntedFinished.FireOutput( pPlayer, pPlayer );
+
+	if ( pPlayer->GetTeamNumber() == TEAM_BLUE )
+	{
+		m_OnTauntedBlueFinished.FireOutput( pPlayer, pPlayer );
+	}
+	else if ( pPlayer->GetTeamNumber() == TEAM_RED )
+	{
+		RANDOM_CEG_TEST_SECRET_PERIOD( 7, 3 )
+		m_OnTauntedOrangeFinished.FireOutput( pPlayer, pPlayer );
+	}
+
+}
+
+//-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
 void CNPC_SecurityCamera::SetLastSightTime()
 {
@@ -527,9 +507,13 @@ bool CNPC_SecurityCamera::UpdateFacing( void )
 {
 	bool  bMoved = false;
 
+	float flSpeed = SECURITY_CAMERA_YAW_SPEED;
+	if ( m_bLookAtPlayerPings )
+		flSpeed = SECURITY_CAMERA_YAW_SPEED_PING;
+
 	if ( m_vecCurrentAngles.x < m_vecGoalAngles.x )
 	{
-		m_vecCurrentAngles.x += SECURITY_CAMERA_YAW_SPEED;
+		m_vecCurrentAngles.x += flSpeed;
 
 		if ( m_vecCurrentAngles.x > m_vecGoalAngles.x )
 			m_vecCurrentAngles.x = m_vecGoalAngles.x;
@@ -539,7 +523,7 @@ bool CNPC_SecurityCamera::UpdateFacing( void )
 
 	if ( m_vecCurrentAngles.y < m_vecGoalAngles.y )
 	{
-		m_vecCurrentAngles.y += SECURITY_CAMERA_YAW_SPEED;
+		m_vecCurrentAngles.y += flSpeed;
 
 		if ( m_vecCurrentAngles.y > m_vecGoalAngles.y )
 			m_vecCurrentAngles.y = m_vecGoalAngles.y;
@@ -549,7 +533,7 @@ bool CNPC_SecurityCamera::UpdateFacing( void )
 
 	if ( m_vecCurrentAngles.x > m_vecGoalAngles.x )
 	{
-		m_vecCurrentAngles.x -= SECURITY_CAMERA_YAW_SPEED;
+		m_vecCurrentAngles.x -= flSpeed;
 
 		if ( m_vecCurrentAngles.x < m_vecGoalAngles.x )
 			m_vecCurrentAngles.x = m_vecGoalAngles.x;
@@ -559,7 +543,7 @@ bool CNPC_SecurityCamera::UpdateFacing( void )
 
 	if ( m_vecCurrentAngles.y > m_vecGoalAngles.y )
 	{
-		m_vecCurrentAngles.y -= SECURITY_CAMERA_YAW_SPEED;
+		m_vecCurrentAngles.y -= flSpeed;
 
 		if ( m_vecCurrentAngles.y < m_vecGoalAngles.y )
 			m_vecCurrentAngles.y = m_vecGoalAngles.y;
@@ -575,6 +559,8 @@ bool CNPC_SecurityCamera::UpdateFacing( void )
 
 			controller.SoundChangeVolume( m_pMovementSound, RandomFloat( 0.7f, 0.9f ), 0.05f );
 		}
+
+		RANDOM_CEG_TEST_SECRET();
 
 		// Update pitch
 		int iPose = LookupPoseParameter( SECURITY_CAMERA_BC_PITCH );
@@ -614,7 +600,10 @@ bool CNPC_SecurityCamera::FVisible( CBaseEntity *pEntity, int traceMask, CBaseEn
 	if ( pHitEntity && pHitEntity->MyCombatCharacterPointer() )
 	{
 		if (IRelationType(pHitEntity) == D_HT)
+		{
+			RANDOM_CEG_TEST_SECRET();
 			return true;
+		}
 	}
 
 	if (ppBlocker)
@@ -631,7 +620,7 @@ bool CNPC_SecurityCamera::FVisible( CBaseEntity *pEntity, int traceMask, CBaseEn
 void CNPC_SecurityCamera::ActiveThink( void )
 {
 	//Allow descended classes a chance to do something before the think function
-	if ( PreThink( TURRET_ACTIVE ) )
+	if ( PreThink( CAMERA_ACTIVE ) )
 		return;
 
 	//Update our think time
@@ -652,20 +641,25 @@ void CNPC_SecurityCamera::ActiveThink( void )
 	//Get our shot positions
 	Vector vecMid = EyePosition();
 	Vector vecMidEnemy = pEnemy->GetAbsOrigin();
+	if ( m_bLookAtPlayerPings )
+	{
+		vecMidEnemy = m_vecPingLocation;
+		//vecMidEnemy.z += 128;
+	}
 
 	//Store off our last seen location
 	UpdateEnemyMemory( pEnemy, vecMidEnemy );
 
 	//Look for our current enemy
-	bool bEnemyVisible = pEnemy->IsAlive() && FInViewCone( pEnemy ) && FVisible( pEnemy );
+	bool bEnemyVisible = m_bLookAtPlayerPings || (pEnemy->IsAlive() && FInViewCone( pEnemy ) && FVisible( pEnemy ));
 
 	//Calculate dir and dist to enemy
 	Vector	vecDirToEnemy = vecMidEnemy - vecMid;	
 	float	flDistToEnemy = VectorNormalize( vecDirToEnemy );
 
-	CProp_Portal *pPortal = NULL;
+	CPortal_Base2D *pPortal = NULL;
 
-	if ( pEnemy->IsAlive() )
+	if ( pEnemy->IsAlive() && !m_bLookAtPlayerPings )
 	{
 		pPortal = FInViewConeThroughPortal( pEnemy );
 
@@ -712,6 +706,12 @@ void CNPC_SecurityCamera::ActiveThink( void )
 
 	//We want to look at the enemy's eyes so we don't jitter
 	Vector vEnemyEyes = pEnemy->EyePosition();
+
+	if ( m_bLookAtPlayerPings )
+	{
+		vEnemyEyes = m_vecPingLocation;
+		vEnemyEyes.z += 128; 
+	}
 
 	if ( pPortal )
 	{
@@ -774,23 +774,32 @@ void CNPC_SecurityCamera::ActiveThink( void )
 	//Turn to face
 	UpdateFacing();
 
-	// Update rope positions
-	for ( int iRope = 0; iRope < SECURITY_CAMERA_NUM_ROPES; ++iRope )
+	if ( m_bDetectedNewPing )
 	{
-		if ( m_hRopes[ iRope ] )
+		if ( fabsf( AngleDiff( m_vecGoalAngles[ PITCH ], m_vecCurrentAngles[ PITCH ] ) ) <= 1.0f && 
+			fabsf( AngleDiff( m_vecGoalAngles[ YAW ], m_vecCurrentAngles[ YAW ] ) ) <= 1.0f )
 		{
-			m_hRopes[ iRope ]->EndpointsChanged();
+			m_bDetectedNewPing = false;
+			//Msg( "LOOKING AT NEW PING!" );
 		}
 	}
 }
 
+void CNPC_SecurityCamera::DormantThink( void )
+{
+	//Allow descended classes a chance to do something before the think function
+	if ( PreThink( CAMERA_ACTIVE ) )
+		return;
+	
+	SetNextThink( gpGlobals->curtime + 0.1f );
+}
 //-----------------------------------------------------------------------------
 // Purpose: Target doesn't exist or has eluded us, so search for one
 //-----------------------------------------------------------------------------
 void CNPC_SecurityCamera::SearchThink( void )
 {
 	//Allow descended classes a chance to do something before the think function
-	if ( PreThink( TURRET_SEARCHING ) )
+	if ( PreThink( CAMERA_SEARCHING ) )
 		return;
 
 	SetNextThink( gpGlobals->curtime + 0.1f );
@@ -806,11 +815,15 @@ void CNPC_SecurityCamera::SearchThink( void )
 	{
 		CBaseEntity *pEnemy = NULL;
 
+		bool bLookAtTeam = false;
+		if ( m_nTeamPlayerToLookAt > 0 )
+			bLookAtTeam = true;
+
 		//CBasePlayer *pPlayer = UTIL_PlayerByIndex( 1 );
 		for( int i = 1; i <= gpGlobals->maxClients; ++i )
 		{
 			CBasePlayer *pPlayer = UTIL_PlayerByIndex( i );
-			if ( pPlayer && pPlayer->IsAlive() )
+			if ( pPlayer && pPlayer->IsAlive() && (!bLookAtTeam || m_nTeamPlayerToLookAt == pPlayer->GetTeamNumber()) )
 			{
 				if ( FInViewCone( pPlayer ) && FVisible( pPlayer ) )
 				{
@@ -819,7 +832,7 @@ void CNPC_SecurityCamera::SearchThink( void )
 				}
 				else
 				{
-					CProp_Portal *pPortal = FInViewConeThroughPortal( pPlayer );
+					CPortal_Base2D *pPortal = FInViewConeThroughPortal( pPlayer );
 					if ( pPortal && FVisibleThroughPortal( pPortal, pPlayer ) )
 					{
 						pEnemy = pPlayer;
@@ -866,14 +879,53 @@ void CNPC_SecurityCamera::SearchThink( void )
 // Purpose: Allows a generic think function before the others are called
 // Input  : state - which state the turret is currently in
 //-----------------------------------------------------------------------------
-bool CNPC_SecurityCamera::PreThink( turretState_e state )
+bool CNPC_SecurityCamera::PreThink( cameraState_e state )
 {
 	CheckPVSCondition();
 
 	//Animate
 	StudioFrameAdvance();
 
-	//Do not interrupt current think function
+	if ( GetRenderAlpha() <= 0 )
+	{
+		EyeOff();
+	}
+	else
+	{
+		EyeOn();
+	}
+
+	// If we've dismounted, don't run the rest of this think... we could have changed our state
+	if ( CheckRestingSurfaceForPortals() )
+		return true;
+	else
+		return false;
+}
+
+bool CNPC_SecurityCamera::CheckRestingSurfaceForPortals( void )
+{
+	if ( m_bEnabled )
+	{
+		float thenumberone = 1.0f;
+		Ray_t ray;
+		ray.Init( GetAbsOrigin() + Forward() * BoundingRadius(), GetAbsOrigin() - Forward() * BoundingRadius() );
+		//NDebugOverlay::Line	( ray.m_Start, ray.m_Start + ray.m_Delta, 255, 0, 0, true, 0.1 );
+		CPortal_Base2D *pPortal = UTIL_Portal_FirstAlongRay( ray, thenumberone );
+
+		if ( pPortal != NULL )
+		{
+			if ( pPortal->IsActivedAndLinked() )
+			{
+				Ragdoll();
+				return true;
+			}
+			else
+			{
+				pPortal->AddPortalEventListener( this );
+			}
+		}
+		
+	}
 	return false;
 }
 
@@ -938,43 +990,6 @@ void CNPC_SecurityCamera::Disable( void )
 	SetNextThink( gpGlobals->curtime + 0.1f );
 }
 
-void CNPC_SecurityCamera::RopesOn( void )
-{
-	for ( int iRope = 0; iRope < SECURITY_CAMERA_NUM_ROPES; ++iRope )
-	{
-		// Make a rope if it doesn't exist
-		if ( !m_hRopes[ iRope ] )
-		{
-			CFmtStr str;
-
-			int iStartIndex = LookupAttachment( str.sprintf( "Wire%i_A", iRope + 1 ) );
-			int iEndIndex = LookupAttachment( str.sprintf( "Wire%i_B", iRope + 1 ) );
-
-			m_hRopes[ iRope ] = CRopeKeyframe::Create( this, this, iStartIndex, iEndIndex );
-			if ( m_hRopes[ iRope ] )
-			{
-				m_hRopes[ iRope ]->m_Width = 0.7;
-				m_hRopes[ iRope ]->m_nSegments = ROPE_MAX_SEGMENTS;
-				m_hRopes[ iRope ]->EnableWind( false );
-				m_hRopes[ iRope ]->SetupHangDistance( 9.0f );
-				m_hRopes[ iRope ]->m_bConstrainBetweenEndpoints = true;
-			}
-		}
-	}
-}
-
-void CNPC_SecurityCamera::RopesOff( void )
-{
-	for ( int iRope = 0; iRope < SECURITY_CAMERA_NUM_ROPES; ++iRope )
-	{
-		// Remove rope if it's alive
-		if ( m_hRopes[ iRope ] )
-		{
-			UTIL_Remove( m_hRopes[ iRope ] );
-			m_hRopes[ iRope ] = NULL;
-		}
-	}
-}
 
 void CNPC_SecurityCamera::EyeOn( void )
 {
@@ -985,6 +1000,7 @@ void CNPC_SecurityCamera::EyeOn( void )
 		if ( !m_hEyeGlow )
 			return;
 
+		STEAMWORKS_TESTSECRET();
 		m_hEyeGlow->SetTransparency( kRenderWorldGlow, 255, 0, 0, 128, kRenderFxNoDissipation );
 		m_hEyeGlow->SetAttachment( this, LookupAttachment( "light" ) );
 		m_hEyeGlow->SetScale( 0.3f, 1.0f );
@@ -1024,7 +1040,7 @@ void CNPC_SecurityCamera::InputDisable( inputdata_t &inputdata )
 	Disable();
 }
 
-void CNPC_SecurityCamera::InputRagdoll( inputdata_t &inputdata )
+void CNPC_SecurityCamera::Ragdoll()
 {
 	if ( !m_bEnabled )
 		return;
@@ -1043,6 +1059,10 @@ void CNPC_SecurityCamera::InputRagdoll( inputdata_t &inputdata )
 	SetThink( &CNPC_SecurityCamera::DeathThink );
 	EyeOff();
 
+	#if !defined( _GAMECONSOLE ) && !defined( NO_STEAM )
+	g_PortalGameStats.Event_CameraDetach();
+	#endif
+
 	// Make it move
 	IPhysicsObject *pPhysics = VPhysicsGetObject();
 	if ( !pPhysics || pPhysics->IsMotionEnabled() )
@@ -1051,7 +1071,49 @@ void CNPC_SecurityCamera::InputRagdoll( inputdata_t &inputdata )
 	pPhysics->EnableMotion( true );
 	pPhysics->Wake();
 
+	// Do this after enable motion to send the new caps to the client
+	UpdateObjectCapsCache();
+
+	// 32116: We don't want these sounds in portal 2 (yet?)
+	// Would probably be better over vscript anyway.
+#if !defined ( PORTAL2 )
 	PlayDismountSounds();
+#endif // !PORTAL2
+}
+
+void CNPC_SecurityCamera::InputRagdoll( inputdata_t &inputdata )
+{
+	Ragdoll();
+}
+
+void CNPC_SecurityCamera::InputLookAtBlue( inputdata_t &inputdata )
+{
+	ClearEnemyMemory();
+	SetEnemy( NULL );
+	SetLastSightTime();
+	SetThink( &CNPC_SecurityCamera::SearchThink );
+
+	m_nTeamPlayerToLookAt = TEAM_BLUE;
+}
+
+void CNPC_SecurityCamera::InputLookAtOrange( inputdata_t &inputdata )
+{
+	ClearEnemyMemory();
+	SetEnemy( NULL );
+	SetLastSightTime();
+	SetThink( &CNPC_SecurityCamera::SearchThink );
+
+	m_nTeamPlayerToLookAt = TEAM_RED;
+}
+
+void CNPC_SecurityCamera::InputLookAllTeams( inputdata_t &inputdata )
+{
+	ClearEnemyMemory();
+	SetEnemy( NULL );
+	SetLastSightTime();
+	SetThink( &CNPC_SecurityCamera::SearchThink );
+
+	m_nTeamPlayerToLookAt = 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -1059,7 +1121,7 @@ void CNPC_SecurityCamera::InputRagdoll( inputdata_t &inputdata )
 //-----------------------------------------------------------------------------
 void CNPC_SecurityCamera::DeathThink( void )
 {
-	if ( PreThink( TURRET_DEAD ) )
+	if ( PreThink( CAMERA_DEAD ) )
 		return;
 
 	// Level out our angles
@@ -1108,6 +1170,15 @@ bool CNPC_SecurityCamera::CanBeAnEnemyOf( CBaseEntity *pEnemy )
 	return BaseClass::CanBeAnEnemyOf( pEnemy );
 }
 
+void CNPC_SecurityCamera::NotifyPortalEvent( PortalEvent_t nEventType, CPortal_Base2D *pNotifier )
+{
+	if ( nEventType == PORTALEVENT_LINKED )
+	{
+		CheckRestingSurfaceForPortals();
+	}
+
+	BaseClass::NotifyPortalEvent( nEventType, pNotifier );
+}
 
 void PlayDismountSounds()
 {

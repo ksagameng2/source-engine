@@ -1170,7 +1170,7 @@ bool CalcPlayersOnFriendsList( int iMinFriends )
 		if ( !matchmaking )
 			return false;
 
-		XPlayerUid = XBX_GetPrimaryUserId();
+		XPlayerUid = XBX_GetActiveUserId();
 	}
 	else
 	{

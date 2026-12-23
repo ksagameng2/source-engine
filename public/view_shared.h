@@ -41,6 +41,8 @@ enum StereoEye_t
 //-----------------------------------------------------------------------------
 // Purpose: Renderer setup data.  
 //-----------------------------------------------------------------------------
+enum MotionBlurMode_t { MOTION_BLUR_DISABLE = 1, MOTION_BLUR_GAME, MOTION_BLUR_SFM };
+
 class CViewSetup
 {
 public:
@@ -52,6 +54,8 @@ public:
 		m_bOrtho = false;
 		m_bOffCenter = false;
 		m_bCacheFullSceneState = false;
+		m_bCustomViewMatrix = false;
+		m_flShutterTime = 0.0f;
 //		m_bUseExplicitViewVector = false;
         m_bViewToProjectionOverride = false;
 		m_eStereoEye = STEREO_EYE_MONO;
@@ -83,6 +87,9 @@ public:
 	float		m_OrthoTop;
 	float		m_OrthoRight;
 	float		m_OrthoBottom;
+
+	bool		m_bCustomViewMatrix;
+	matrix3x4_t	m_matCustomViewMatrix;
 
 	// horizontal FOV in degrees
 	float		fov;				
@@ -125,10 +132,31 @@ public:
 	// Cached mode for certain full-scene per-frame varying state such as sun entity coverage
 	bool		m_bCacheFullSceneState;
 
+	// Camera settings to control depth of field
+	float		m_flNearBlurDepth;
+	float		m_flNearFocusDepth;
+	float		m_flFarFocusDepth;
+	float		m_flFarBlurDepth;
+	float		m_flNearBlurRadius;
+	float		m_flFarBlurRadius;
+	int			m_nDoFQuality;
+
+	bool		m_bDoDepthOfField;
+	bool		m_bHDRTarget;
+	bool		m_bDrawWorldNormal;
+	bool		m_bCullFrontFaces;
+
     // If using VR, the headset calibration will feed you a projection matrix per-eye.
 	// This does NOT override the Z range - that will be set up as normal (i.e. the values in this matrix will be ignored).
     bool        m_bViewToProjectionOverride;
     VMatrix     m_ViewToProjection;
+public:
+	MotionBlurMode_t m_nMotionBlurMode = MOTION_BLUR_GAME;
+	float		m_flShutterTime;
+	Vector		m_vShutterOpenPosition;
+	QAngle		m_shutterOpenAngles;
+	Vector		m_vShutterClosePosition;
+	QAngle		m_shutterCloseAngles;
 };
 
 

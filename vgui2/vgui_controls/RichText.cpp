@@ -717,6 +717,7 @@ void RichText::Paint()
 	m_bAllTextAlphaIsZero = true;
 
 	HFont hFontCurrent = _font;
+	surface()->DrawSetTextFont(hFontCurrent);
 		
 	// hide all the clickable panels until we know where they are to reside
 	for (int j = 0; j < _clickableTextPanels.Count(); j++)

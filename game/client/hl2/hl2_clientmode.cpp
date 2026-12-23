@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -17,8 +17,12 @@
 ConVar default_fov( "default_fov", "75", FCVAR_CHEAT );
 
 // The current client mode. Always ClientModeNormal in HL.
-IClientMode *g_pClientMode = NULL;
-
+static IClientMode *g_pClientMode[ MAX_SPLITSCREEN_PLAYERS ];
+IClientMode *GetClientMode()
+{
+	ASSERT_LOCAL_PLAYER_RESOLVABLE();
+	return g_pClientMode[ GET_ACTIVE_SPLITSCREEN_SLOT() ];
+}
 #define SCREEN_FILE		"scripts/vgui_screens.txt"
 
 class CHLModeManager : public IVModeManager
@@ -45,7 +49,11 @@ CHLModeManager::~CHLModeManager( void )
 
 void CHLModeManager::Init( void )
 {
-	g_pClientMode = GetClientModeNormal();
+	for( int i = 0; i < MAX_SPLITSCREEN_PLAYERS; ++i )
+	{
+		ACTIVE_SPLITSCREEN_PLAYER_GUARD( i );
+		g_pClientMode[ i ] = GetClientModeNormal();
+	}
 	PanelMetaClassMgr()->LoadMetaClassDefinitionFile( SCREEN_FILE );
 }
 
@@ -63,12 +71,20 @@ void CHLModeManager::CreateMove( float flInputSampleTime, CUserCmd *cmd )
 
 void CHLModeManager::LevelInit( const char *newmap )
 {
-	g_pClientMode->LevelInit( newmap );
+	for( int i = 0; i < MAX_SPLITSCREEN_PLAYERS; ++i )
+	{
+		ACTIVE_SPLITSCREEN_PLAYER_GUARD( i );
+		GetClientMode()->LevelInit( newmap );
+	}
 }
 
 void CHLModeManager::LevelShutdown( void )
 {
-	g_pClientMode->LevelShutdown();
+	for( int i = 0; i < MAX_SPLITSCREEN_PLAYERS; ++i )
+	{
+		ACTIVE_SPLITSCREEN_PLAYER_GUARD( i );
+		GetClientMode()->LevelShutdown();
+	}
 }
 
 

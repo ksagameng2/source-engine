@@ -1,18 +1,19 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright � 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: Model loading / unloading interface
 //
 // $NoKeywords: $
 //===========================================================================//
 
+#include "bspfile.h"
 #include "render_pch.h"
 #include "common.h"
 #include "modelloader.h"
 #include "sysexternal.h"
 #include "cmd.h"
 #include "istudiorender.h"
-#include "engine/ivmodelinfo.h"
 #include "draw.h"
+#include "video/ivideoservices.h"
 #include "zone.h"
 #include "edict.h"
 #include "cmodel_engine.h"
@@ -21,17 +22,19 @@
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/materialsystem_config.h"
 #include "gl_rsurf.h"
-#include "video/ivideoservices.h"
+#include "avi/iavi.h"
+#include "avi/ibik.h"
 #include "materialsystem/itexture.h"
-#include "Overlay.h"
+#include "overlay.h"
 #include "utldict.h"
 #include "mempool.h"
 #include "r_decal.h"
 #include "l_studio.h"
+#include "optimize.h"
 #include "gl_drawlights.h"
 #include "tier0/icommandline.h"
-#include "MapReslistGenerator.h"
-#ifndef SWDS
+#include "mapreslistgenerator.h"
+#ifndef DEDICATED
 #include "vgui_baseui_interface.h"
 #endif
 #include "engine/ivmodelrender.h"
@@ -41,62 +44,63 @@
 #include "datacache/imdlcache.h"
 #include "gl_cvars.h"
 #include "vphysics_interface.h"
-#include "filesystem/IQueuedLoader.h"
+#include "filesystem/iqueuedloader.h"
 #include "tier2/tier2.h"
 #include "lightcache.h"
 #include "lumpfiles.h"
 #include "tier2/fileutils.h"
-#include "UtlSortVector.h"
-#include "utlhashtable.h"
-#include "tier1/lzmaDecoder.h"
+#include "../utils/common/bsplib.h"
+#include "ibsppack.h"
+#include "utlsortvector.h"
+#include "color.h"
+#include "tier1/lzmadecoder.h"
 #include "eiface.h"
 #include "server.h"
 #include "ifilelist.h"
-#include "LoadScreenUpdate.h"
-#include "optimize.h"
+#include "loadscreenupdate.h"
+#if defined( _X360 )
+#include "xbox/xbox_console.h"
+#elif defined( _PS3 )
+#include "ps3/ps3_console.h"
+#endif
+#include "materialsystem/imesh.h"
 #include "networkstringtable.h"
-#include "tier1/callqueue.h"
+#include "memstack.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-ConVar mat_loadtextures( "mat_loadtextures", "1", FCVAR_CHEAT );
+// Uncomment this line to break down Map_LoadModel into 
+// smaller, individual scopes. 
+// #define MEM_DETAILED_ACCOUNTING_MAP_LOADMODEL
 
-// OS X and Linux are blowing up right now due to this.  Benefits vs possible regressions on DX less clear.
-#if defined( DX_TO_GL_ABSTRACTION ) || defined( STAGING_ONLY )
-	#define CONVAR_DEFAULT_MOD_OFFLINE_HDR_SWITCH "1"
-#else
-	#define CONVAR_DEFAULT_MOD_OFFLINE_HDR_SWITCH "0"
-#endif
-static ConVar mod_offline_hdr_switch( "mod_offline_hdr_switch", CONVAR_DEFAULT_MOD_OFFLINE_HDR_SWITCH, FCVAR_INTERNAL_USE,
-                                      "Re-order the HDR/LDR mode switch to do most of the material system "
-                                      "reloading with the device offline. This reduces unnecessary device "
-                                      "resource uploads and may drastically reduce load time and memory pressure "
-                                      "on certain drivers, but may trigger bugs in some very old source engine "
-                                      "pathways." );
+ConVar mat_loadtextures( "mat_loadtextures", "1", FCVAR_CHEAT );
 static ConVar mod_touchalldata( "mod_touchalldata", "1", 0, "Touch model data during level startup" );
 static ConVar mod_forcetouchdata( "mod_forcetouchdata", "1", 0, "Forces all model file data into cache on model load." );
-ConVar mat_excludetextures( "mat_excludetextures", "0", FCVAR_CHEAT );
+ConVar mat_excludetextures( "mat_excludetextures", "0", 0 );
 
-ConVar r_unloadlightmaps( "r_unloadlightmaps", "0", FCVAR_CHEAT );
+ConVar mat_glidnarb( "mat_glidnarb", "0", 0 );
+
+
+ConVar r_unloadlightmaps( "r_unloadlightmaps", "0" );
 ConVar r_hunkalloclightmaps( "r_hunkalloclightmaps", "1" );
+
+// Not compatible for PC (due to ALT+TAB req's), mutually exclusive and similar to "unloadlightmaps", but keeps only
+// the styled lightmaps for animated light updates and discards the static portion of the lightmaps
+// (after lightmap page setup), so dlight support is severed when this is enabled.
+ConVar r_keepstyledlightmapsonly( "r_keepstyledlightmapsonly", IsGameConsole() ? "1" : "0" ); 
+
 extern ConVar r_lightcache_zbuffercache;
 
-
-static ConVar mod_dynamicunloadtime( "mod_dynamicunloadtime", "150", FCVAR_HIDDEN | FCVAR_DONTRECORD );
-static ConVar mod_dynamicunloadtextures( "mod_dynamicunloadtex", "1", FCVAR_HIDDEN | FCVAR_DONTRECORD );
-static ConVar mod_dynamicloadpause( "mod_dynamicloadpause", "0", FCVAR_CHEAT | FCVAR_HIDDEN | FCVAR_DONTRECORD );
-static ConVar mod_dynamicloadthrottle( "mod_dynamicloadthrottle", "0", FCVAR_CHEAT | FCVAR_HIDDEN | FCVAR_DONTRECORD );
-static ConVar mod_dynamicloadspew( "mod_dynamicloadspew", "0", FCVAR_HIDDEN | FCVAR_DONTRECORD );
-
-#define DynamicModelDebugMsg(...) ( mod_dynamicloadspew.GetBool() ? Msg(__VA_ARGS__) : (void)0 )
-
-
 bool g_bHunkAllocLightmaps;
+bool g_bClearingClientState = false;
 
 extern	CGlobalVars g_ServerGlobalVariables;
 extern	IMaterial	*g_materialEmpty;
 extern	ConVar		r_rootlod;
+
+model_t *g_pSimpleWorldModel = NULL;
+model_t *g_pSimpleWorldModelWater = NULL;
 
 bool g_bLoadedMapHasBakedPropLighting = false;
 bool g_bBakedPropLightingNoSeparateHDR = false;  // Some maps only have HDR lighting on props, contained in the file for non-hdr light data
@@ -115,32 +119,40 @@ double g_flAccumulatedModelLoadTimeMaterialNamesOnly;
 // A dictionary used to store where to find game lump data in the .bsp file
 //-----------------------------------------------------------------------------
 
-// Extended from the on-disk struct to include uncompressed size and stop propagation of bogus signed values
-struct dgamelump_internal_t
+static CUtlVector< dgamelump_t > g_GameLumpDict;
+static char g_GameLumpFilename[MAX_PATH];
+static void *g_pGameLumpData;
+
+//-----------------------------------------------------------------------------
+
+void NotifyHunkBeginMapLoad( const char *pszMapName )
 {
-	dgamelump_internal_t( dgamelump_t &other, unsigned int nCompressedSize )
-		: id( other.id )
-		, flags( other.flags )
-		, version( other.version )
-		, offset( Max( other.fileofs, 0 ) )
-		, uncompressedSize( Max( other.filelen, 0 ) )
-		, compressedSize( nCompressedSize )
-		{}
-	GameLumpId_t	id;
-	unsigned short	flags;
-	unsigned short	version;
-	unsigned int	offset;
-	unsigned int	uncompressedSize;
-	unsigned int	compressedSize;
-};
+	// Set the estimated hunk size. For maps where there's versus versions, using the larger of the two
+	struct EstimatedHunkSize_t
+	{
+		const char *pszMapRoot;
+		int nBytes;
+	};
 
-static CUtlVector< dgamelump_internal_t > g_GameLumpDict;
-static char g_GameLumpFilename[128] = { 0 };
+	static EstimatedHunkSize_t EstimatedHunkSizes[] =
+	{
+		// TODO: if Portal 2 map hunk sizes end up being highly variable, add entries here for maps
+		//       requiring > HUNK_COMMIT_FLOOR (defined in zone.cpp), to avoid fragmentation issues
+		//{ "hospital01", 9568256 },
+		{ NULL, 1024*1024 },
+	};
 
-//void NotifyHunkBeginMapLoad( const char *pszMapName )
-//{
-//	Hunk_OnMapStart( 32*1024*1024 );
-//}
+	for ( int i = 0; i < ARRAYSIZE(EstimatedHunkSizes); i++ )
+	{
+		if ( !EstimatedHunkSizes[i].pszMapRoot || V_stristr( pszMapName, EstimatedHunkSizes[i].pszMapRoot ) )
+		{
+			Hunk_OnMapStart( EstimatedHunkSizes[i].nBytes );
+			break;
+		}
+	}
+}
+
+//-----------------------------------------------------------------------------
 
 
 // FIXME/TODO:  Right now Host_FreeToLowMark unloads all models including studio
@@ -164,8 +176,6 @@ bool Model_LessFunc( FileNameHandle_t const &a, FileNameHandle_t const &b )
 {
 	return a < b;
 }
-
-
 
 //-----------------------------------------------------------------------------
 // Purpose: Implements IModelLoader
@@ -202,8 +212,6 @@ public:
 	void			UnreferenceModel( model_t *model, REFERENCETYPE referencetype );
 	// Unmasks the specified reference type across all models
 	void			UnreferenceAllModels( REFERENCETYPE referencetype );
-	// Set all models to last loaded on server count -1
-	void			ResetModelServerCounts();
 
 	// For any models with referencetype blank, frees all memory associated with the model
 	//  and frees up the models slot
@@ -242,40 +250,14 @@ public:
 	// start with -1, list terminates with -1
 	int				FindNext( int iIndex, model_t **ppModel );
 
-	virtual void	UnloadModel( model_t *pModel );
+	void			UnloadModel( model_t *pModel );
 
 	virtual void	ReloadFilesInList( IFileList *pFilesToReload );
 
-	virtual const char	*GetActiveMapName( void );
 
-	// Called by app system once per frame to poll and update dynamic models
-	virtual void	UpdateDynamicModels() { InternalUpdateDynamicModels(false); }
+	byte			*GetLightstyles( model_t *pModel );
+	void			AllocateLightstyles( model_t *pModel, byte *pStyles, int nStyleCount );
 
-	// Called by server and client engine code to flush unreferenced dynamic models
-	virtual void	FlushDynamicModels() { InternalUpdateDynamicModels(true); }
-
-	// Called by server and client to force-unload dynamic models regardless of refcount!
-	virtual void	ForceUnloadNonClientDynamicModels();
-
-	// Called by client code to load dynamic models, instead of GetModelForName.
-	virtual model_t *GetDynamicModel( const char *name, bool bClientOnly );
-	
-	// Called by client code to query dynamic model state
-	virtual bool	IsDynamicModelLoading( model_t *pModel, bool bClientOnly );
-
-	// Called by client code to refcount dynamic models
-	virtual void	AddRefDynamicModel( model_t *pModel, bool bClientSideRef );
-	virtual void	ReleaseDynamicModel( model_t *pModel, bool bClientSideRef );
-
-	// Called by client code or GetDynamicModel
-	virtual bool	RegisterModelLoadCallback( model_t *pModel, bool bClientOnly, IModelLoadCallback *pCallback, bool bCallImmediatelyIfLoaded );
-
-	// Called by client code or IModelLoadCallback destructor
-	virtual void	UnregisterModelLoadCallback( model_t *pModel, bool bClientOnly, IModelLoadCallback *pCallback );
-
-	virtual void	Client_OnServerModelStateChanged( model_t *pModel, bool bServerLoaded );
-
-	void			DebugPrintDynamicModels();
 
 // Internal types
 private:
@@ -297,8 +279,10 @@ private:
 
 	// World/map
 	void		Map_LoadModel( model_t *mod );
+	void		Map_LoadModelGuts( model_t *mod );
 	void		Map_UnloadModel( model_t *mod );
 	void		Map_UnloadCubemapSamples( model_t *mod );
+	void		Map_UnloadSimpleWorldModel( model_t *mod );
 
 	// World loading helper
 	void		SetWorldModel( model_t *mod );
@@ -317,16 +301,6 @@ private:
 	// Byteswap
 	int			UpdateOrCreate( const char *pSourceName, char *pTargetName, int maxLen, bool bForce );
 
-	// Dynamic load queue
-	class CDynamicModelInfo;
-	void		QueueDynamicModelLoad( CDynamicModelInfo *dyn, model_t *mod );
-	bool		CancelDynamicModelLoad( CDynamicModelInfo *dyn, model_t *mod );
-	void		UpdateDynamicModelLoadQueue();
-
-	void		FinishDynamicModelLoadIfReady( CDynamicModelInfo *dyn, model_t *mod );
-
-	void		InternalUpdateDynamicModels( bool bIgnoreUpdateTime );
-
 	// Internal data
 private:
 	enum 
@@ -341,7 +315,7 @@ private:
 
 	CUtlMap< FileNameHandle_t, ModelEntry_t >	m_Models;
 
-	CUtlMemoryPool			m_ModelPool;
+	CUtlMemoryPool		m_ModelPool;
 
 	CUtlVector<model_t>	m_InlineModels;
 
@@ -351,33 +325,15 @@ public: // HACKHACK
 	worldbrushdata_t	m_worldBrushData;
 
 private:
-	// local name of current loading model
-	char				m_szLoadName[64];
+	// local base name of current loading model
+	// generally used for debugging spew where only the name is desired, not the disk path
+	char				m_szBaseName[64];
 
 	bool				m_bMapRenderInfoLoaded;
 	bool				m_bMapHasHDRLighting;
+	CUtlVector<byte>	m_LightStyleList;
 
-	char				m_szActiveMapName[64];
-
-	// Dynamic model support:
-	class CDynamicModelInfo
-	{
-	public:
-		enum { QUEUED = 0x01, LOADING = 0x02, CLIENTREADY = 0x04, SERVERLOADING = 0x08, ALLREADY = 0x10, INVALIDFLAG = 0x20 }; // flags
-		CDynamicModelInfo() : m_iRefCount(0), m_iClientRefCount(0), m_nLoadFlags(INVALIDFLAG), m_uLastTouchedMS_Div256(0) { }
-		int16 m_iRefCount;
-		int16 m_iClientRefCount; // also doublecounted in m_iRefCount
-		uint32 m_nLoadFlags : 8;
-		uint32 m_uLastTouchedMS_Div256 : 24;
-		CUtlVector< uintptr_t > m_Callbacks; // low bit = client only
-	};
-
-	CUtlHashtable< model_t * , CDynamicModelInfo > m_DynamicModels;
-	CUtlHashtable< uintptr_t , int > m_RegisteredDynamicCallbacks;
-
-	// Dynamic model load queue
-	CUtlVector< model_t* > m_DynamicModelLoadQueue;
-	bool m_bDynamicLoadQueueHeadActive;
+	CMemoryStack		m_WorldLightingDataStack;
 };
 
 // Expose interface
@@ -387,16 +343,13 @@ IModelLoader *modelloader = ( IModelLoader * )&g_ModelLoader;
 //-----------------------------------------------------------------------------
 // Globals used by the CMapLoadHelper
 //-----------------------------------------------------------------------------
-dheader_t		s_MapHeader;
-
+static dheader_t		s_MapHeader;
 static FileHandle_t		s_MapFileHandle = FILESYSTEM_INVALID_HANDLE;
-static char				s_szLoadName[128];
-static char				s_szMapName[128];
+static char				s_szMapPathName[MAX_PATH];
+static char				s_szMapPathNameOnDisk[MAX_PATH];
 static worldbrushdata_t	*s_pMap = NULL;
 static int				s_nMapLoadRecursion = 0;
 static CUtlBuffer		s_MapBuffer;
-
-int s_MapVersion = 0;
 
 // Lump files are patches for a shipped map
 // List of lump files found when map was loaded. Each entry is the lump file index for that lump id.
@@ -414,6 +367,30 @@ CON_COMMAND( mem_vcollide, "Dumps the memory used by vcollides" )
 }
 
 //-----------------------------------------------------------------------------
+// Get the map name with the appropriate platform extension. Used to hide
+// the expected platform suffix, which is desired to be private. The code
+// on all platforms generally expects the PC name and only changes it before i/o.
+//-----------------------------------------------------------------------------
+char *GetMapPathNameOnDisk( char *pDiskName, const char *pFullMapName, unsigned int nDiskNameSize )
+{
+	if ( !IsGameConsole() )
+	{
+		// pc names are as is
+		if ( pFullMapName != pDiskName )
+		{
+			V_strncpy( pDiskName, pFullMapName, nDiskNameSize );
+		}
+	}
+	else
+	{
+		// expecting the input name to be maps/foo.bsp
+		V_StripExtension( pFullMapName, pDiskName, nDiskNameSize );
+		V_strncat( pDiskName, PLATFORM_EXT ".bsp", nDiskNameSize );
+	}
+	return pDiskName;
+}
+
+//-----------------------------------------------------------------------------
 // Returns the ref count for this bsp
 //-----------------------------------------------------------------------------
 int CMapLoadHelper::GetRefCount()
@@ -424,7 +401,7 @@ int CMapLoadHelper::GetRefCount()
 //-----------------------------------------------------------------------------
 // Setup a BSP loading context, maintains a ref count.	
 //-----------------------------------------------------------------------------
-void CMapLoadHelper::Init( model_t *pMapModel, const char *loadname )
+void CMapLoadHelper::Init( model_t *pMapModel, const char *pPathName )
 {
 	if ( ++s_nMapLoadRecursion > 1 )
 	{
@@ -432,24 +409,28 @@ void CMapLoadHelper::Init( model_t *pMapModel, const char *loadname )
 	}
 
 	s_pMap = NULL;
-	s_szLoadName[ 0 ] = 0;
 	s_MapFileHandle = FILESYSTEM_INVALID_HANDLE;
 	V_memset( &s_MapHeader, 0, sizeof( s_MapHeader ) );
 	V_memset( &s_MapLumpFiles, 0, sizeof( s_MapLumpFiles ) );
 
 	if ( !pMapModel )
 	{
-		V_strcpy_safe( s_szMapName, loadname );
+		Q_strncpy( s_szMapPathName, pPathName, sizeof( s_szMapPathName ) );
 	}
 	else
 	{
-		V_strcpy_safe( s_szMapName, pMapModel->strName );
+		Q_strncpy( s_szMapPathName, pMapModel->strName.Get(), sizeof( s_szMapPathName ) );
 	}
 
-	s_MapFileHandle = g_pFileSystem->OpenEx( s_szMapName, "rb", IsX360() ? FSOPEN_NEVERINPACK : 0, IsX360() ? "GAME" : NULL );
+	char szNameOnDisk[MAX_PATH];
+	GetMapPathNameOnDisk( szNameOnDisk, s_szMapPathName, sizeof( szNameOnDisk ) );
+	s_MapFileHandle = g_pFileSystem->OpenEx( szNameOnDisk, "rb", IsGameConsole() ? FSOPEN_NEVERINPACK : 0, IsGameConsole() ? "GAME" : NULL );
 	if ( s_MapFileHandle == FILESYSTEM_INVALID_HANDLE )
 	{
-		Host_Error( "CMapLoadHelper::Init, unable to open %s\n", s_szMapName );
+		if ( !g_bClearingClientState )
+		{
+			Host_Error( "CMapLoadHelper::Init, unable to open %s\n", szNameOnDisk );
+		}
 		return;
 	}
 
@@ -458,7 +439,7 @@ void CMapLoadHelper::Init( model_t *pMapModel, const char *loadname )
 	{
 		g_pFileSystem->Close( s_MapFileHandle );
 		s_MapFileHandle = FILESYSTEM_INVALID_HANDLE;
-		Host_Error( "CMapLoadHelper::Init, map %s has wrong identifier\n", s_szMapName );
+		Host_Error( "CMapLoadHelper::Init, map %s has wrong identifier\n", szNameOnDisk );
 		return;
 	}
 
@@ -466,14 +447,10 @@ void CMapLoadHelper::Init( model_t *pMapModel, const char *loadname )
 	{
 		g_pFileSystem->Close( s_MapFileHandle );
 		s_MapFileHandle = FILESYSTEM_INVALID_HANDLE;
-		Host_Error( "CMapLoadHelper::Init, map %s has wrong version (%i when expecting %i)\n", s_szMapName,
+		Host_Error( "CMapLoadHelper::Init, map %s has wrong version (%i when expecting %i)\n", szNameOnDisk,
 			s_MapHeader.version, BSPVERSION );
 		return;
 	}
-
-	s_MapVersion = s_MapHeader.version;
-
-	V_strcpy_safe( s_szLoadName, loadname );
 
 	// Store map version, but only do it once so that the communication between the engine and Hammer isn't broken. The map version
 	// is incremented whenever a Hammer to Engine session is established so resetting the global map version each time causes a problem.
@@ -482,17 +459,12 @@ void CMapLoadHelper::Init( model_t *pMapModel, const char *loadname )
 		g_ServerGlobalVariables.mapversion = s_MapHeader.mapRevision;
 	}
 
-#ifndef SWDS
+#ifndef DEDICATED
 	InitDLightGlobals( s_MapHeader.version );
 #endif
 
 	s_pMap = &g_ModelLoader.m_worldBrushData;
 
-	// nillerusr: Fuck you johns
-
-	// XXX(johns): There are security issues with this system currently. sv_pure doesn't handle unexpected/mismatched
-	//             lumps, so players can create lumps for maps not using them to wallhack/etc.. Currently unused,
-	//             disabling until we have time to make a proper security pass.
 	if ( IsPC() )
 	{
 		// Now find and open our lump files, and create the master list of them.
@@ -501,7 +473,7 @@ void CMapLoadHelper::Init( model_t *pMapModel, const char *loadname )
 			lumpfileheader_t lumpHeader;
 			char lumpfilename[MAX_PATH];
 
-			GenerateLumpFileName( s_szMapName, lumpfilename, MAX_PATH, iIndex );
+			GenerateLumpFileName( s_szMapPathName, lumpfilename, MAX_PATH, iIndex );
 			if ( !g_pFileSystem->FileExists( lumpfilename ) )
 				break;
 
@@ -532,7 +504,7 @@ void CMapLoadHelper::Init( model_t *pMapModel, const char *loadname )
 			}
 			else
 			{
-				Warning("Found invalid lump file '%s'. Lump Id: %d\n", lumpfilename, lumpHeader.lumpID );
+				Warning( "Found invalid lump file '%s'. Lump Id: %d\n", lumpfilename, lumpHeader.lumpID );
 			}
 		}
 	}
@@ -545,7 +517,7 @@ void CMapLoadHelper::InitFromMemory( model_t *pMapModel, const void *pData, int 
 {
 	// valid for 360 only 
 	// 360 has reorganized bsp format and no external lump files
-	Assert( IsX360() && pData && nDataSize );
+	Assert( IsGameConsole() && pData && nDataSize );
 
 	if ( ++s_nMapLoadRecursion > 1 )
 	{
@@ -557,29 +529,33 @@ void CMapLoadHelper::InitFromMemory( model_t *pMapModel, const void *pData, int 
 	V_memset( &s_MapHeader, 0, sizeof( s_MapHeader ) );
 	V_memset( &s_MapLumpFiles, 0, sizeof( s_MapLumpFiles ) );
 
-	V_strcpy_safe( s_szMapName, pMapModel->strName );
-	V_FileBase( s_szMapName, s_szLoadName, sizeof( s_szLoadName ) );
+	// mimic the expected globals, as if loading from disk
+	V_strncpy( s_szMapPathName, pMapModel->strName.Get(), sizeof( s_szMapPathName ) );
+
+	char szNameOnDisk[MAX_PATH];
+	GetMapPathNameOnDisk( szNameOnDisk, s_szMapPathName, sizeof( szNameOnDisk ) );
 
 	s_MapBuffer.SetExternalBuffer( (void *)pData, nDataSize, nDataSize );
+	g_ModelLoader.m_worldBrushData.m_nBSPFileSize = nDataSize;
 
 	V_memcpy( &s_MapHeader, pData, sizeof( dheader_t ) );
 
 	if ( s_MapHeader.ident != IDBSPHEADER )
 	{
-		Host_Error( "CMapLoadHelper::Init, map %s has wrong identifier\n", s_szMapName );
+		Host_Error( "CMapLoadHelper::Init, map %s has wrong identifier\n", szNameOnDisk );
 		return;
 	}
 
 	if ( s_MapHeader.version < MINBSPVERSION || s_MapHeader.version > BSPVERSION )
 	{
-		Host_Error( "CMapLoadHelper::Init, map %s has wrong version (%i when expecting %i)\n", s_szMapName, s_MapHeader.version, BSPVERSION );
+		Host_Error( "CMapLoadHelper::Init, map %s has wrong version (%i when expecting %i)\n", szNameOnDisk, s_MapHeader.version, BSPVERSION );
 		return;
 	}
 
 	// Store map version
 	g_ServerGlobalVariables.mapversion = s_MapHeader.mapRevision;
 
-#ifndef SWDS
+#ifndef DEDICATED
 	InitDLightGlobals( s_MapHeader.version );
 #endif
 
@@ -615,7 +591,7 @@ void CMapLoadHelper::Shutdown( void )
 		V_memset( &s_MapLumpFiles, 0, sizeof( s_MapLumpFiles ) );
 	}
 
-	s_szLoadName[ 0 ] = 0;
+	s_szMapPathName[ 0 ] = '\0';
 	V_memset( &s_MapHeader, 0, sizeof( s_MapHeader ) );
 	s_pMap = NULL;
 
@@ -633,7 +609,7 @@ void CMapLoadHelper::Shutdown( void )
 //-----------------------------------------------------------------------------
 void CMapLoadHelper::FreeLightingLump( void )
 {
-	if ( IsX360() && ( s_MapFileHandle == FILESYSTEM_INVALID_HANDLE ) && s_MapBuffer.Base() )
+	if ( IsGameConsole() && ( s_MapFileHandle == FILESYSTEM_INVALID_HANDLE ) && s_MapBuffer.Base() )
 	{
 		int lightingLump = LumpSize( LUMP_LIGHTING_HDR ) ? LUMP_LIGHTING_HDR : LUMP_LIGHTING;
 		// Should never have both lighting lumps on 360
@@ -641,13 +617,15 @@ void CMapLoadHelper::FreeLightingLump( void )
 
 		if ( LumpSize( lightingLump ) )
 		{
-			// Check that the lighting lump is the last one in the BSP
+			// Check that the lighting lump is next to the last one in the BSP
+			// The pak file is expected to be last
 			int lightingOffset = LumpOffset( lightingLump );
-			for ( int i = 0;i < HEADER_LUMPS; i++ )
+			for ( int i = 0; i < HEADER_LUMPS; i++ )
 			{
 				if ( ( LumpOffset( i ) > lightingOffset ) && ( i != LUMP_PAKFILE ) )
 				{
-					Warning( "CMapLoadHelper: Cannot free lighting lump (should be last before the PAK lump). Regenerate the .360.bsp file with the latest version of makegamedata." );
+					Warning( "CMapLoadHelper: Cannot free lighting lump (should be last before the PAK lump).\n" );
+					Warning( "Lumps may be now be incorrectly ordered. Regenerate the " PLATFORM_EXT ".bsp file with MakeGameData.\n" );
 					return;
 				}
 			}
@@ -656,9 +634,15 @@ void CMapLoadHelper::FreeLightingLump( void )
 			V_memset( &s_MapHeader.lumps[ lightingLump ], 0, sizeof( lump_t ) );
 
 			// Shrink the buffer to free up the space that was used by the lighting lump
-			void * shrunkBuffer = realloc( s_MapBuffer.Base(), lightingOffset );
-			Assert( shrunkBuffer == s_MapBuffer.Base() ); // A shrink would surely never move!!!
-			s_MapBuffer.SetExternalBuffer( shrunkBuffer, lightingOffset, lightingOffset );
+			// The pak file is not part of the original allocation
+			void *pShrunkBuffer = realloc( s_MapBuffer.Base(), lightingOffset );
+			// **********
+			// IMPORTANT:
+			// **********
+			// The realloc might have moved the buffer (even if it was a shrink), the assert
+			// that used to be here wasn't helpful, it just randomly fired, as long as nobody has
+			// aliased pointers (and they shouldn't from the lump data) this should be benign.
+			s_MapBuffer.SetExternalBuffer( pShrunkBuffer, lightingOffset, lightingOffset );
 		}
 	}
 }
@@ -755,7 +739,7 @@ void CMapLoadHelper::LoadLumpData( int offset, int size, void *pData )
 // Input  : mapfile - 
 //			lumpToLoad - 
 //-----------------------------------------------------------------------------
-CMapLoadHelper::CMapLoadHelper( int lumpToLoad )
+CMapLoadHelper::CMapLoadHelper( int lumpToLoad, bool bUncompress )
 {
 	if ( lumpToLoad < 0 || lumpToLoad >= HEADER_LUMPS )
 	{
@@ -768,6 +752,8 @@ CMapLoadHelper::CMapLoadHelper( int lumpToLoad )
 	m_pData = NULL;
 	m_pRawData = NULL;
 	m_pUncompressedData = NULL;
+	m_nUncompressedLumpSize = 0;
+	m_bUncompressedDataExternal = false;
 	
 	// Load raw lump from disk
 	lump_t *lump = &s_MapHeader.lumps[ lumpToLoad ];
@@ -788,7 +774,7 @@ CMapLoadHelper::CMapLoadHelper( int lumpToLoad )
 		m_nLumpVersion = s_MapLumpFiles[lumpToLoad].header.lumpVersion;
 
 		// Store off the lump file name
-		GenerateLumpFileName( s_szLoadName, m_szLumpFilename, MAX_PATH, s_MapLumpFiles[lumpToLoad].lumpfileindex );
+		GenerateLumpFileName( s_szMapPathName, m_szLumpFilename, sizeof( m_szLumpFilename ), s_MapLumpFiles[lumpToLoad].lumpfileindex );
 	}
 
 	if ( !m_nLumpSize )
@@ -810,9 +796,13 @@ CMapLoadHelper::CMapLoadHelper( int lumpToLoad )
 		}
 
 		unsigned nOffsetAlign, nSizeAlign, nBufferAlign;
-		g_pFileSystem->GetOptimalIOConstraints( fileToUse, &nOffsetAlign, &nSizeAlign, &nBufferAlign );
+		bool bTryOptimal = g_pFileSystem->GetOptimalIOConstraints( fileToUse, &nOffsetAlign, &nSizeAlign, &nBufferAlign );
 
-		bool bTryOptimal = ( m_nLumpOffset % 4 == 0 ); // Don't return badly aligned data
+		if ( bTryOptimal )
+		{
+			bTryOptimal = ( m_nLumpOffset % 4 == 0 ); // Don't return badly aligned data
+		}
+
 		unsigned int alignedOffset = m_nLumpOffset;
 		unsigned int alignedBytesToRead = ( ( m_nLumpSize ) ? m_nLumpSize : 1 );
 
@@ -836,20 +826,18 @@ CMapLoadHelper::CMapLoadHelper( int lumpToLoad )
 		}
 	}
 
-	if ( lump->uncompressedSize != 0 )
+	m_nUncompressedLumpSize = m_nLumpSize;
+	if ( IsGameConsole() )
 	{
-		// Handle compressed lump -- users of the class see the uncompressed data
-		AssertMsg( CLZMA::IsCompressed( m_pData ),
-		           "Lump claims to be compressed but is not recognized as LZMA" );
-
-		m_nLumpSize = CLZMA::GetActualSize( m_pData );
-		AssertMsg( lump->uncompressedSize == m_nLumpSize,
-		           "Lump header disagrees with lzma header for compressed lump" );
-
-		m_pUncompressedData = (unsigned char *)malloc( m_nLumpSize );
-		CLZMA::Uncompress( m_pData, m_pUncompressedData );
-
-		m_pData = m_pUncompressedData;
+		CLZMA lzma;
+		if ( lzma.IsCompressed( m_pData ) )
+		{
+			m_nUncompressedLumpSize = lzma.GetActualSize( m_pData );
+			if ( bUncompress )
+			{
+				UncompressLump();
+			}
+		}
 	}
 }
 
@@ -858,7 +846,7 @@ CMapLoadHelper::CMapLoadHelper( int lumpToLoad )
 //-----------------------------------------------------------------------------
 CMapLoadHelper::~CMapLoadHelper( void )
 {
-	if ( m_pUncompressedData )
+	if ( IsGameConsole() && m_pUncompressedData && !m_bUncompressedDataExternal )
 	{
 		free( m_pUncompressedData );
 	}
@@ -867,6 +855,46 @@ CMapLoadHelper::~CMapLoadHelper( void )
 	{
 		g_pFileSystem->FreeOptimalReadBuffer( m_pRawData );
 	}
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: decompress a compressed lump
+//-----------------------------------------------------------------------------
+void CMapLoadHelper::UncompressLump( void *pExternalBuffer )
+{
+	Assert( !m_pUncompressedData );
+	if ( m_pUncompressedData )
+		return; // Already uncompressed!
+
+
+	if ( pExternalBuffer )
+	{
+		m_pUncompressedData = (unsigned char *)pExternalBuffer;
+		m_bUncompressedDataExternal = true;
+	}
+	else
+	{
+		m_pUncompressedData = (unsigned char *)malloc( m_nUncompressedLumpSize );
+		m_bUncompressedDataExternal = false;
+	}
+	CLZMA lzma;
+	int decodedLength;
+	if ( IsGameConsole() && lzma.IsCompressed( m_pData ) )
+	{
+		// Uncompress into the dest buffer
+		decodedLength = lzma.Uncompress( m_pData, m_pUncompressedData );
+		Assert( decodedLength == m_nUncompressedLumpSize );
+	}
+	else
+	{
+		// Copy into the dest buffer
+		Assert( m_nLumpSize == m_nUncompressedLumpSize );
+		memcpy( m_pUncompressedData, m_pData, m_nUncompressedLumpSize );
+	}
+
+	// a user of the class sees the uncompressed data
+	m_pData     = m_pUncompressedData;
+	m_nLumpSize = m_nUncompressedLumpSize;
 }
 
 //-----------------------------------------------------------------------------
@@ -883,14 +911,14 @@ worldbrushdata_t *CMapLoadHelper::GetMap( void )
 // Purpose: 
 // Output : const char
 //-----------------------------------------------------------------------------
-const char *CMapLoadHelper::GetMapName( void )
+const char *CMapLoadHelper::GetMapPathName( void )
 {
-	return s_szMapName;
+	return s_szMapPathName;
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: 
-// Output : const char
+// Return the path for the lump, can be the map path or an atomic lump file
+// override.
 //-----------------------------------------------------------------------------
 char *CMapLoadHelper::GetLoadName( void )
 {
@@ -901,7 +929,15 @@ char *CMapLoadHelper::GetLoadName( void )
 		return m_szLumpFilename;
 	}
 
-	return s_szLoadName;
+	return s_szMapPathName;
+}
+
+//-----------------------------------------------------------------------------
+// Hides possible platform extension.
+//-----------------------------------------------------------------------------
+char *CMapLoadHelper::GetDiskName( void )
+{
+	return GetMapPathNameOnDisk( s_szMapPathNameOnDisk, GetLoadName(), sizeof( s_szMapPathNameOnDisk ) );
 }
 
 //-----------------------------------------------------------------------------
@@ -922,6 +958,11 @@ int CMapLoadHelper::LumpSize()
 	return m_nLumpSize;
 }
 
+int CMapLoadHelper::UncompressedLumpSize()
+{
+	return m_nUncompressedLumpSize;
+}
+
 int CMapLoadHelper::LumpOffset()
 {
 	return m_nLumpOffset;
@@ -939,7 +980,7 @@ void EnableHDR( bool bEnable )
 
 	g_pMaterialSystemHardwareConfig->SetHDREnabled( bEnable );
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		// cannot do what the pc does and ditch resources, we're loading!
 		// can safely do the state update only, knowing that the state change won't affect 360 resources
@@ -947,25 +988,11 @@ void EnableHDR( bool bEnable )
 		return;
 	}
 
+	// And this is okay here!
+	materials->ReEnableRenderTargetAllocation_IRealizeIfICallThisAllTexturesWillBeUnloadedAndLoadTimeWillSufferHorribly();
+
 	ShutdownWellKnownRenderTargets();
 	InitWellKnownRenderTargets();
-
-	/// XXX(JohnS): This works around part of the terribleness the comments below discuss by performing
-	///             UpdateMaterialSystemConfig with the device offline, removing its need to do multiple re-uploads of
-	///             things.  I am not positive my changes to allow that won't introduce terrible regressions or awaken
-	///             ancient bugs, hence the kill switch.
-	bool bUpdateOffline = mod_offline_hdr_switch.GetBool();
-#ifndef DEDICATED
-	extern void V_RenderSwapBuffers();
-#endif
-
-	if ( bUpdateOffline )
-	{
-#ifndef DEDICATED
-		V_RenderSwapBuffers();
-#endif
-		materials->ReleaseResources();
-	}
 
 	// Grah. This is terrible. changin mat_hdr_enabled at the commandline
 	// will by definition break because the release/restore methods don't call
@@ -978,17 +1005,10 @@ void EnableHDR( bool bEnable )
 	// rely on UpdateMaterialSystemConfig to release + reacquire resources
 	// because it could be called at any time. We have to precisely control
 	// when hdr is changed since this is the only time the code can handle it.
-	if ( !bUpdateOffline )
-	{
-		materials->ReleaseResources();
-	}
+	materials->ReleaseResources();
 	materials->ReacquireResources();
-#ifndef DEDICATED
-	if ( bUpdateOffline )
-	{
-		V_RenderSwapBuffers();
-	}
-#endif
+
+	materials->FinishRenderTargetAllocation();
 }
 
 //-----------------------------------------------------------------------------
@@ -1018,13 +1038,13 @@ void Map_CheckFeatureFlags()
 // Parse the map header for HDR ability. Returns the presence of HDR data only,
 // not the HDR enable state.
 //-----------------------------------------------------------------------------
-bool Map_CheckForHDR( model_t *pModel, const char *pLoadName )
+bool Map_CheckForHDR( model_t *pModel, const char *pMapPathName )
 {
 	// parse the map header only
-	CMapLoadHelper::Init( pModel, pLoadName );
+	CMapLoadHelper::Init( pModel, pMapPathName );
 
 	bool bHasHDR = false;
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		// If this is true, the 360 MUST use HDR, because the LDR data gets stripped out.
 		bHasHDR = CMapLoadHelper::LumpSize( LUMP_LIGHTING_HDR ) > 0;
@@ -1042,10 +1062,10 @@ bool Map_CheckForHDR( model_t *pModel, const char *pLoadName )
 		bHasHDR = false;
 	}
 	
-	bool bEnableHDR = ( IsX360() && bHasHDR ) ||
-		( bHasHDR &&
-		( g_pMaterialSystemHardwareConfig->GetDXSupportLevel() >= 90 ) );
-	
+	bool bEnableHDR = ( IsGameConsole() && bHasHDR ) ||
+		bHasHDR && 
+		( mat_hdr_level.GetInt() >= 2 ) && 
+		( g_pMaterialSystemHardwareConfig->GetHardwareHDRType() != HDR_TYPE_NONE );
 	EnableHDR( bEnableHDR );
 
 	// this data really should have been in the header, but it isn't
@@ -1062,10 +1082,18 @@ bool Map_CheckForHDR( model_t *pModel, const char *pLoadName )
 //-----------------------------------------------------------------------------
 static void AllocateLightingData( worldbrushdata_t *pBrushData, int nSize )
 {
-	g_bHunkAllocLightmaps = ( !r_unloadlightmaps.GetBool() && r_hunkalloclightmaps.GetBool() );
+	g_bHunkAllocLightmaps = ( !r_keepstyledlightmapsonly.GetBool() && !r_unloadlightmaps.GetBool() && r_hunkalloclightmaps.GetBool() );
 	if ( g_bHunkAllocLightmaps )
 	{
-		pBrushData->lightdata = (ColorRGBExp32 *)Hunk_Alloc( nSize, false );
+		pBrushData->lightdata = (ColorRGBExp32 *)Hunk_AllocName( nSize, "Lightmaps", false );
+	}
+	else if ( r_keepstyledlightmapsonly.GetBool() && !r_unloadlightmaps.GetBool() && pBrushData->m_pLightingDataStack )
+	{
+		// the lighting data is allocated from a memory stack
+		// this is to facilitate the decommit after compaction due to discarding lightmaps
+		pBrushData->m_pLightingDataStack->Term();
+		pBrushData->m_pLightingDataStack->Init( "LightingData", nSize );
+		pBrushData->lightdata = (ColorRGBExp32 *)pBrushData->m_pLightingDataStack->Alloc( nSize );
 	}
 	else
 	{
@@ -1073,18 +1101,30 @@ static void AllocateLightingData( worldbrushdata_t *pBrushData, int nSize )
 		// If this malloc changes, also change the free in CacheAndUnloadLightmapData()
 		pBrushData->lightdata = (ColorRGBExp32 *)malloc( nSize );
 	}
-	pBrushData->unloadedlightmaps = false;
+
+	pBrushData->m_nLightingDataSize = nSize;
+	pBrushData->m_bUnloadedAllLightmaps = false;
 }
 
-static void DeallocateLightingData( worldbrushdata_t *pBrushData )
+void DeallocateLightingData( worldbrushdata_t *pBrushData )
 {
 	if ( pBrushData && pBrushData->lightdata )
 	{
 		if ( !g_bHunkAllocLightmaps )
 		{
-			free( pBrushData->lightdata );
+			if ( pBrushData->m_pLightingDataStack && pBrushData->m_pLightingDataStack->GetSize() )
+			{
+				// the lighting data was placed in the memory stack
+				pBrushData->m_pLightingDataStack->Term();
+			}
+			else
+			{
+				free( pBrushData->lightdata );
+			}
 		}
+
 		pBrushData->lightdata = NULL;
+		pBrushData->m_nLightingDataSize = 0;
 	}
 }
 
@@ -1115,24 +1155,56 @@ static int ComputeLightmapSize( dface_t *pFace, mtexinfo_t *pTexInfo )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-void Mod_LoadLighting( CMapLoadHelper &lh )
+void Mod_LoadLighting( bool bLoadHDR )
 {
+	// NOTE: we tell CMapLoadHelper to NOT decompress the lighting lump, since we want to allocate the final buffer here:
+	bool bDontDecompress = false;
+	CMapLoadHelper lh( bLoadHDR ? LUMP_LIGHTING_HDR : LUMP_LIGHTING, bDontDecompress );
+
 	if ( !lh.LumpSize() )
 	{
 		lh.GetMap()->lightdata = NULL;
 		return;
 	}
-
-	Assert( lh.LumpSize() % sizeof( ColorRGBExp32 ) == 0 );
+	Assert( lh.UncompressedLumpSize() % sizeof( ColorRGBExp32 ) == 0 );
 	Assert ( lh.LumpVersion() != 0 );
 
-	AllocateLightingData( lh.GetMap(), lh.LumpSize() );
-	memcpy( lh.GetMap()->lightdata, lh.LumpBase(), lh.LumpSize());
+	AllocateLightingData( lh.GetMap(), lh.UncompressedLumpSize() );
+	if ( !lh.GetMap()->lightdata )
+	{
+		// TERROR: If we fail this huge malloc, don't crash on a memcpy.  We'll rely on the fact that lightdata
+		// can be NULL if the lump is 0 bytes above, and hope that we won't crash.  No worse than the
+		// guaranteed crash below if we don't bail.
+		return;
+	}
 
-	if ( IsX360() )
+	// Now pass in our buffer for decompression to occur (just a memcpy if the data is not compressed):
+	lh.UncompressLump( lh.GetMap()->lightdata );
+
+	if ( IsGameConsole() )
 	{
 		// Free the lighting lump, to increase the amount of memory free during the rest of loading
 		CMapLoadHelper::FreeLightingLump();
+	}
+}
+
+void Mod_LoadFaceBrushes()
+{
+	{
+		CMapLoadHelper lh( LUMP_FACEBRUSHLIST );
+		if ( !lh.LumpSize() )
+		{
+			lh.GetMap()->m_pSurfaceBrushes = NULL;
+			lh.GetMap()->m_pSurfaceBrushList = NULL;
+			return;
+		}
+		lh.GetMap()->m_pSurfaceBrushList = (dfacebrushlist_t *)Hunk_AllocName( lh.LumpSize(), "FaceBrushLists", false );
+		memcpy( lh.GetMap()->m_pSurfaceBrushList, lh.LumpBase(), lh.LumpSize() );
+	}
+	{
+		CMapLoadHelper lh( LUMP_FACEBRUSHES );
+		lh.GetMap()->m_pSurfaceBrushes = (uint16 *)Hunk_AllocName( lh.LumpSize(), "FaceBrushes", false );
+		memcpy( lh.GetMap()->m_pSurfaceBrushes, lh.LumpBase(), lh.LumpSize() );
 	}
 }
 
@@ -1142,7 +1214,7 @@ void Mod_LoadLighting( CMapLoadHelper &lh )
 void Mod_LoadWorldlights( CMapLoadHelper &lh, bool bIsHDR )
 {
 	lh.GetMap()->shadowzbuffers = NULL;
-	if (!lh.LumpSize())
+	if ( !lh.LumpSize() )
 	{
 		lh.GetMap()->numworldlights = 0;
 		lh.GetMap()->worldlights = NULL;
@@ -1197,11 +1269,11 @@ void Mod_LoadWorldlights( CMapLoadHelper &lh, bool bIsHDR )
 			break;
 	}
 
-#if !defined( SWDS )
+#if !defined( DEDICATED )
 	if ( r_lightcache_zbuffercache.GetInt() )
 	{
 		size_t zbufSize = lh.GetMap()->numworldlights * sizeof( lightzbuffer_t );
-		lh.GetMap()->shadowzbuffers = ( lightzbuffer_t *) Hunk_AllocName( zbufSize, va( "%s [%s]", lh.GetLoadName(), "shadowzbuffers" ) );
+		lh.GetMap()->shadowzbuffers = ( lightzbuffer_t *)Hunk_AllocName( zbufSize, va( "%s [%s]", lh.GetLoadName(), "shadowzbuffers" ) );
 		memset( lh.GetMap()->shadowzbuffers, 0, zbufSize );		// mark empty
 	}
 #endif
@@ -1209,7 +1281,7 @@ void Mod_LoadWorldlights( CMapLoadHelper &lh, bool bIsHDR )
 	// Fixup for backward compatability
 	for ( int i = 0; i < lh.GetMap()->numworldlights; i++ )
 	{
-		if( lh.GetMap()->worldlights[i].type == emit_spotlight)
+		if ( lh.GetMap()->worldlights[i].type == emit_spotlight )
 		{
 			if ((lh.GetMap()->worldlights[i].constant_attn == 0.0) && 
 				(lh.GetMap()->worldlights[i].linear_attn == 0.0) && 
@@ -1218,10 +1290,10 @@ void Mod_LoadWorldlights( CMapLoadHelper &lh, bool bIsHDR )
 				lh.GetMap()->worldlights[i].quadratic_attn = 1.0;
 			}
 
-			if (lh.GetMap()->worldlights[i].exponent == 0.0)
+			if ( lh.GetMap()->worldlights[i].exponent == 0.0 )
 				lh.GetMap()->worldlights[i].exponent = 1.0;
 		}
-		else if( lh.GetMap()->worldlights[i].type == emit_point)
+		else if ( lh.GetMap()->worldlights[i].type == emit_point )
 		{
 			// To match earlier lighting, use quadratic...
 			if ((lh.GetMap()->worldlights[i].constant_attn == 0.0) && 
@@ -1236,7 +1308,7 @@ void Mod_LoadWorldlights( CMapLoadHelper &lh, bool bIsHDR )
 		// with a max light radius. Radius of less than 1 will never happen,
 		// so I can get away with this. When I set radius to 0, it'll 
 		// run the old code which computed a radius
-		if (lh.GetMap()->worldlights[i].radius < 1)
+		if ( lh.GetMap()->worldlights[i].radius < 1 )
 		{
 			lh.GetMap()->worldlights[i].radius = ComputeLightRadius( &lh.GetMap()->worldlights[i], bIsHDR );
 		}
@@ -1257,7 +1329,7 @@ void Mod_LoadVertices( void )
 	in = (dvertex_t *)lh.LumpBase();
 	if ( lh.LumpSize() % sizeof(*in) )
 	{
-		Host_Error( "Mod_LoadVertices: funny lump size in %s", lh.GetMapName() );
+		Host_Error( "Mod_LoadVertices: funny lump size in %s", lh.GetMapPathName() );
 	}
 	count = lh.LumpSize() / sizeof(*in);
 	out = (mvertex_t *)Hunk_AllocName( count*sizeof(*out), va( "%s [%s]", lh.GetLoadName(), "vertexes" ) );
@@ -1304,11 +1376,13 @@ void Mod_LoadSubmodels( CUtlVector<mmodel_t> &submodelList )
 
 	in = (dmodel_t *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error("Mod_LoadSubmodels: funny lump size in %s",lh.GetMapName());
+		Host_Error("Mod_LoadSubmodels: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 
 	submodelList.SetCount( count );
 	lh.GetMap()->numsubmodels = count;
+	// first submodel is the world, copy out the face count
+	lh.GetMap()->nWorldFaceCount = in->numfaces;
 
 	for ( i=0 ; i<count ; i++, in++)
 	{
@@ -1340,7 +1414,7 @@ medge_t *Mod_LoadEdges ( void )
 
 	in = (dedge_t *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadEdges: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadEdges: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	medge_t *pedges = new medge_t[count];
 
@@ -1474,18 +1548,16 @@ void Mod_LoadTexdata( void )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-void Mod_LoadTexinfo( void )
+void Mod_LoadTexinfo( CMapLoadHelper &lh )
 {
 	texinfo_t *in;
 	mtexinfo_t *out;
 	int 	i, j, count;
 	// UNDONE: Fix this
 
-	CMapLoadHelper lh( LUMP_TEXINFO );
-
 	in = (texinfo_t *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadTexinfo: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadTexinfo: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	out = (mtexinfo_t *)Hunk_AllocName( count*sizeof(*out), va( "%s [%s]", lh.GetLoadName(), "texinfo" ) );
 
@@ -1547,11 +1619,11 @@ static void LinearToGamma( unsigned char *pDstRGB, const float *pSrcRGB )
 
 static void CheckSurfaceLighting( SurfaceHandle_t surfID, worldbrushdata_t *pBrushData )
 {
-#if !defined( SWDS )
+#if !defined( DEDICATED )
 	host_state.worldbrush = pBrushData;
 	msurfacelighting_t *pLighting = SurfaceLighting( surfID, pBrushData );
 
-	if( !pLighting->m_pSamples )
+	if ( !pLighting->m_pSamples )
 		return;
 
 	int smax = ( pLighting->m_LightmapExtents[0] ) + 1;
@@ -1562,8 +1634,7 @@ static void CheckSurfaceLighting( SurfaceHandle_t surfID, worldbrushdata_t *pBru
 		offset *= ( NUM_BUMP_VECTS + 1 );
 	}
 
-
-	// how many lightmaps does this surface have?
+	// how many additional lightmaps does this surface have?
 	int maxLightmapIndex = 0;
 	for (int maps = 1 ; maps < MAXLIGHTMAPS && pLighting->m_nStyles[maps] != 255 ; ++maps)
 	{
@@ -1571,7 +1642,10 @@ static void CheckSurfaceLighting( SurfaceHandle_t surfID, worldbrushdata_t *pBru
 	}
 
 	if ( maxLightmapIndex < 1 )
+	{
+		// can't purge the base lightmap
 		return;
+	}
 
 	// iterate and test each lightmap
 	for ( int maps = maxLightmapIndex; maps != 0; maps-- )
@@ -1590,6 +1664,7 @@ static void CheckSurfaceLighting( SurfaceHandle_t surfID, worldbrushdata_t *pBru
 				maxLen = c.Length();
 			}
 		}
+
 		unsigned char color[4];
 		LinearToGamma( color, maxLight.Base() );
 		const int minLightVal = 1;
@@ -1598,15 +1673,21 @@ static void CheckSurfaceLighting( SurfaceHandle_t surfID, worldbrushdata_t *pBru
 			// found a lightmap that is too dark, remove it and shift over the subsequent maps/styles
 			for ( int i = maps; i < maxLightmapIndex; i++ )
 			{
-				ColorRGBExp32 *pLightmapOverwrite = pLighting->m_pSamples + (i * offset);
-				memcpy( pLightmapOverwrite, pLightmapOverwrite+offset, offset * sizeof(*pLightmapOverwrite) );
+				ColorRGBExp32 *pLightmapOverwrite = pLighting->m_pSamples + ( i * offset );
+				memcpy( pLightmapOverwrite, pLightmapOverwrite+offset, offset * sizeof( ColorRGBExp32 ) );
 				pLighting->m_nStyles[i] = pLighting->m_nStyles[i+1];
+
+				// shift 'up' avgcolor values
+				// the '-' is correct, the avgcolors are stored behind the lightmaps and in reverse order
+				pLighting->m_pSamples[-( i + 1 )] = pLighting->m_pSamples[-( i + 2 )];
 			}
+
 			// mark end lightstyle as removed, decrement max index
 			pLighting->m_nStyles[maxLightmapIndex] = 255;
 			maxLightmapIndex--;
 		}
 	}
+
 	// we removed all of the lightstyle maps so clear the flag
 	if ( maxLightmapIndex == 0 )
 	{
@@ -1621,7 +1702,7 @@ static void CheckSurfaceLighting( SurfaceHandle_t surfID, worldbrushdata_t *pBru
 //			*s - 
 // Output : void CalcSurfaceExtents
 //-----------------------------------------------------------------------------
-static void CalcSurfaceExtents ( CMapLoadHelper& lh, SurfaceHandle_t surfID )
+static void CalcSurfaceExtents( CMapLoadHelper& lh, SurfaceHandle_t surfID )
 {
 	float	textureMins[2], textureMaxs[2], val;
 	int		i,j, e;
@@ -1670,7 +1751,6 @@ static void CalcSurfaceExtents ( CMapLoadHelper& lh, SurfaceHandle_t surfID )
 			Sys_Error ("Bad surface extents on texture %s", tex->material->GetName() );
 		}
 	}
-	CheckSurfaceLighting( surfID, pBrushData );
 }
 
 //-----------------------------------------------------------------------------
@@ -1689,7 +1769,7 @@ void Mod_LoadVertNormals( void )
     // verify vertnormals data size
     //
     if( lh.LumpSize() % sizeof( *pVertNormals ) )
-        Host_Error( "Mod_LoadVertNormals: funny lump size in %s!\n", lh.GetMapName() );
+        Host_Error( "Mod_LoadVertNormals: funny lump size in %s!\n", lh.GetMapPathName() );
 
 	int count = lh.LumpSize() / sizeof(*pVertNormals);
 	Vector *out = (Vector *)Hunk_AllocName( lh.LumpSize(), va( "%s [%s]", lh.GetLoadName(), "vertnormals" ) );
@@ -1743,7 +1823,7 @@ void Mod_LoadPrimitives( void )
 
 	in = (dprimitive_t *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadPrimitives: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadPrimitives: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	out = (mprimitive_t *)Hunk_AllocName( count*sizeof(*out), va( "%s [%s]", lh.GetLoadName(), "primitives" ) );
 	memset( out, 0, count * sizeof( mprimitive_t ) );
@@ -1776,7 +1856,7 @@ void Mod_LoadPrimVerts( void )
 
 	in = (dprimvert_t *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadPrimVerts: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadPrimVerts: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	out = (mprimvert_t *)Hunk_AllocName( count*sizeof(*out), va( "%s [%s]", lh.GetLoadName(), "primverts" ) );
 	memset( out, 0, count * sizeof( mprimvert_t ) );
@@ -1805,7 +1885,7 @@ void Mod_LoadPrimIndices( void )
 
 	in = (unsigned short *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadPrimIndices: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadPrimIndices: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	out = (unsigned short *)Hunk_AllocName( count*sizeof(*out), va("%s [%s]", lh.GetLoadName(), "primindices" ) );
 	memset( out, 0, count * sizeof( unsigned short ) );
@@ -1830,7 +1910,7 @@ void Mod_LoadLump(
 
 	if ( lh.LumpSize() % elementSize )
 	{
-		Host_Error( "Mod_LoadLump: funny lump size in %s", loadmodel->strName.String() );
+		Host_Error( "Mod_LoadLump: funny lump size in %s", loadmodel->strName.Get() );
 	}
 
 	// How many elements?
@@ -1845,7 +1925,7 @@ void Mod_LoadLump(
 //-----------------------------------------------------------------------------
 // Sets up the msurfacelighting_t structure
 //-----------------------------------------------------------------------------
-bool Mod_LoadSurfaceLightingV1( msurfacelighting_t *pLighting, dface_t *in, ColorRGBExp32 *pBaseLightData )
+bool Mod_LoadSurfaceLighting( msurfacelighting_t *pLighting, dface_t *in, ColorRGBExp32 *pBaseLightData )
 {
 	// Get lightmap extents from the file.
 	pLighting->m_LightmapExtents[0] = in->m_LightmapTextureSizeInLuxels[0];
@@ -1853,22 +1933,22 @@ bool Mod_LoadSurfaceLightingV1( msurfacelighting_t *pLighting, dface_t *in, Colo
 	pLighting->m_LightmapMins[0] = in->m_LightmapTextureMinsInLuxels[0];
 	pLighting->m_LightmapMins[1] = in->m_LightmapTextureMinsInLuxels[1];
 
-	int i = in->lightofs;
-	if ( (i == -1) || (!pBaseLightData) )
+	int lightOffset = in->lightofs;
+	if ( ( lightOffset == -1 ) || !pBaseLightData )
 	{
 		pLighting->m_pSamples = NULL;
 
-		// Can't have *any* lightstyles if we have no samples....
-		for ( i=0; i<MAXLIGHTMAPS; ++i)
+		// Can't have *any* lightstyles if we have no samples
+		for ( int i = 0; i < MAXLIGHTMAPS; ++i )
 		{
 			pLighting->m_nStyles[i] = 255;
 		}
 	}
 	else
 	{
-		pLighting->m_pSamples = (ColorRGBExp32 *)( ((byte *)pBaseLightData) + i );
+		pLighting->m_pSamples = (ColorRGBExp32 *)( ((byte *)pBaseLightData) + lightOffset );
 
-		for (i=0 ; i<MAXLIGHTMAPS; ++i)
+		for ( int i = 0; i<MAXLIGHTMAPS; ++i )
 		{
 			pLighting->m_nStyles[i] = in->styles[i];
 		}
@@ -1882,7 +1962,7 @@ void *Hunk_AllocNameAlignedClear_( int size, int alignment, const char *pHunkNam
 	Assert(IsPowerOfTwo(alignment));
 	void *pMem = Hunk_AllocName( alignment + size, pHunkName );
 	memset( pMem, 0, size + alignment );
-	pMem = (void *)( ( ( ( uintp )pMem ) + (alignment-1) ) & ~(alignment-1) );
+	pMem = (void *)( ( ( ( unsigned long )pMem ) + (alignment-1) ) & ~(alignment-1) );
 
 	return pMem;
 }
@@ -1907,7 +1987,8 @@ void Mod_LoadFaces( void )
 	int			ti, di;
 
 	int face_lump_to_load = LUMP_FACES;
-	if ( g_pMaterialSystemHardwareConfig->GetHDREnabled() && CMapLoadHelper::LumpSize( LUMP_FACES_HDR ) > 0 )
+	if ( g_pMaterialSystemHardwareConfig->GetHDRType() != HDR_TYPE_NONE &&
+		CMapLoadHelper::LumpSize( LUMP_FACES_HDR ) > 0 )
 	{
 		face_lump_to_load = LUMP_FACES_HDR;
 	}
@@ -1915,17 +1996,11 @@ void Mod_LoadFaces( void )
 	
 	in = (dface_t *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadFaces: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadFaces: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 
 	// align these allocations
 	// If you trip one of these, you need to rethink the alignment of the struct
-#ifdef PLATFORM_64BITS
-    msurface1_t *out1 = Hunk_AllocNameAlignedClear< msurface1_t >( count, alignof(msurface1_t), va( "%s [%s]", lh.GetLoadName(), "surface1" ) );
-    msurface2_t *out2 = Hunk_AllocNameAlignedClear< msurface2_t >( count, alignof(msurface2_t), va( "%s [%s]", lh.GetLoadName(), "surface2" ) );
-
-    msurfacelighting_t *pLighting = Hunk_AllocNameAlignedClear< msurfacelighting_t >( count, alignof(msurfacelighting_t), va( "%s [%s]", lh.GetLoadName(), "surfacelighting" ) );
-#else
 	Assert( sizeof(msurface1_t) == 16 );
 	Assert( sizeof(msurface2_t) == 32 );
 	Assert( sizeof(msurfacelighting_t) == 32 );
@@ -1934,7 +2009,6 @@ void Mod_LoadFaces( void )
 	msurface2_t *out2 = Hunk_AllocNameAlignedClear< msurface2_t >( count, 32, va( "%s [%s]", lh.GetLoadName(), "surface2" ) );
 
 	msurfacelighting_t *pLighting = Hunk_AllocNameAlignedClear< msurfacelighting_t >( count, 32, va( "%s [%s]", lh.GetLoadName(), "surfacelighting" ) );
-#endif
 
 	lh.GetMap()->surfaces1 = out1;
 	lh.GetMap()->surfaces2 = out2;
@@ -1984,7 +2058,7 @@ void Mod_LoadFaces( void )
 		}
 
 		// lighting info
-		if ( Mod_LoadSurfaceLightingV1( pLighting, in, lh.GetMap()->lightdata ) )
+		if ( Mod_LoadSurfaceLighting( pLighting, in, lh.GetMap()->lightdata ) )
 		{
 			MSurf_Flags( surfID ) |= SURFDRAW_HASLIGHTSYTLES;
 		}
@@ -2008,6 +2082,11 @@ void Mod_LoadFaces( void )
 		if ( pTex->flags & SURF_SKY )
 		{
 			MSurf_Flags( surfID ) |= SURFDRAW_SKY;
+		}
+
+		if ( pTex->flags & SURF_NOPAINT )
+		{
+			MSurf_Flags( surfID ) |= SURFDRAW_NOPAINT;
 		}
 
         di = in->dispinfo;
@@ -2043,6 +2122,9 @@ void Mod_LoadFaces( void )
 		out2->m_nFirstOverlayFragment = OVERLAY_FRAGMENT_INVALID;
 
 		CalcSurfaceExtents( lh, surfID );
+
+		// check and purge needless lightmaps
+		CheckSurfaceLighting( surfID, pBrushData );
 	}
 }
 
@@ -2108,7 +2190,7 @@ void Mod_LoadNodes( void )
 
 	in = (dnode_t *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadNodes: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadNodes: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	out = (mnode_t *)Hunk_AllocName( count*sizeof(*out), va( "%s [%s]", lh.GetLoadName(), "nodes" ) );
 
@@ -2184,7 +2266,7 @@ void Mod_LoadLeafs_Version_0( CMapLoadHelper &lh )
 
 	in = (dleaf_version_0_t *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadLeafs: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadLeafs: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	out = (mleaf_t *)Hunk_AllocName( count*sizeof(*out), va( "%s [%s]", lh.GetLoadName(), "leafs" ) );
 
@@ -2250,7 +2332,7 @@ void Mod_LoadLeafs_Version_1( CMapLoadHelper &lh, CMapLoadHelper &ambientLightin
 
 	in = (dleaf_t *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadLeafs: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadLeafs: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	out = (mleaf_t *)Hunk_AllocName( count*sizeof(*out), va( "%s [%s]", lh.GetLoadName(), "leafs" ) );
 
@@ -2286,7 +2368,7 @@ void Mod_LoadLeafs_Version_1( CMapLoadHelper &lh, CMapLoadHelper &ambientLightin
 			}
 			else
 			{
-				for ( j = 0; j < 6; j++ )
+				for ( int j = 0; j < 6; j++ )
 				{
 					pSamples[i].cube.m_Color[j] = grayColor;
 				}
@@ -2346,7 +2428,8 @@ void Mod_LoadLeafs( void )
 		Mod_LoadLeafs_Version_0( lh );
 		break;
 	case 1:
-		if( g_pMaterialSystemHardwareConfig->GetHDREnabled() && CMapLoadHelper::LumpSize( LUMP_LEAF_AMBIENT_LIGHTING_HDR ) > 0 )
+		if( g_pMaterialSystemHardwareConfig->GetHDRType() != HDR_TYPE_NONE &&
+	  		  CMapLoadHelper::LumpSize( LUMP_LEAF_AMBIENT_LIGHTING_HDR ) > 0 )
 		{
 			CMapLoadHelper mlh( LUMP_LEAF_AMBIENT_LIGHTING_HDR );
 			CMapLoadHelper mlhTable( LUMP_LEAF_AMBIENT_INDEX_HDR );
@@ -2390,7 +2473,7 @@ void Mod_LoadLeafWaterData( void )
 
 	in = (dleafwaterdata_t *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadLeafs: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadLeafs: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	out = (mleafwaterdata_t *)Hunk_AllocName( count*sizeof(*out), va( "%s [%s]", lh.GetLoadName(), "leafwaterdata" ) );
 
@@ -2430,24 +2513,25 @@ void Mod_LoadCubemapSamples( void )
 
 	CMapLoadHelper lh( LUMP_CUBEMAPS );
 
-	V_strcpy_safe( loadName, lh.GetLoadName() );
+	V_StripExtension( lh.GetLoadName(), loadName, sizeof(loadName) );
+	
+	// Strip out any sub-directories on the map path, maps are assumed to be compiled in the root dir
+	char finalLoadName[MAX_PATH];
+	V_ComposeFileName( "maps", V_GetFileName( loadName ), finalLoadName, sizeof(finalLoadName) );
 
 	in = (dcubemapsample_t *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadCubemapSamples: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadCubemapSamples: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	out = (mcubemapsample_t *)Hunk_AllocName( count*sizeof(*out), va( "%s [%s]", lh.GetLoadName(), "cubemapsample" ) );
 
 	lh.GetMap()->m_pCubemapSamples = out;
 	lh.GetMap()->m_nCubemapSamples = count;
 
-	bool bHDR =  g_pMaterialSystemHardwareConfig->GetHDREnabled(); //g_pMaterialSystemHardwareConfig->GetHDRType() != HDR_TYPE_NONE;
-	int nCreateFlags = bHDR ? 0 : TEXTUREFLAGS_SRGB;
-
 	// We have separate HDR versions of the textures.  In order to deal with this,
 	// we have blahenvmap.hdr.vtf and blahenvmap.vtf.
 	char *pHDRExtension = "";
-	if( bHDR )
+	if( g_pMaterialSystemHardwareConfig->GetHDRType() != HDR_TYPE_NONE )
 	{
 		pHDRExtension = ".hdr";
 	}
@@ -2456,27 +2540,27 @@ void Mod_LoadCubemapSamples( void )
 	{
 		out->origin.Init( ( float )in->origin[0], ( float )in->origin[1], ( float )in->origin[2] );
 		out->size = in->size;
-		Q_snprintf( textureName, sizeof( textureName ), "maps/%s/c%d_%d_%d%s", loadName, ( int )in->origin[0], 
+		Q_snprintf( textureName, sizeof( textureName ), "%s/c%d_%d_%d%s", finalLoadName, ( int )in->origin[0], 
 			( int )in->origin[1], ( int )in->origin[2], pHDRExtension );
-		out->pTexture = materials->FindTexture( textureName, TEXTURE_GROUP_CUBE_MAP, true, nCreateFlags );
+		out->pTexture = materials->FindTexture( textureName, TEXTURE_GROUP_CUBE_MAP, true );
 		if ( IsErrorTexture( out->pTexture ) )
 		{
-			if ( bHDR )
+			if ( g_pMaterialSystemHardwareConfig->GetHDRType() != HDR_TYPE_NONE )
 			{
 				Warning( "Couldn't get HDR '%s' -- ", textureName );
 				// try non hdr version
-				Q_snprintf( textureName, sizeof( textureName ), "maps/%s/c%d_%d_%d", loadName, ( int )in->origin[0], 
+				Q_snprintf( textureName, sizeof( textureName ), "%s/c%d_%d_%d", finalLoadName, ( int )in->origin[0], 
 							( int )in->origin[1], ( int )in->origin[2]);
 				Warning( "Trying non HDR '%s'\n", textureName);
 				out->pTexture = materials->FindTexture( textureName, TEXTURE_GROUP_CUBE_MAP, true );
 			}
 			if ( IsErrorTexture( out->pTexture ) )
 			{
-				Q_snprintf( textureName, sizeof( textureName ), "maps/%s/cubemapdefault", loadName );
-				out->pTexture = materials->FindTexture( textureName, TEXTURE_GROUP_CUBE_MAP, true, nCreateFlags );
+				Q_snprintf( textureName, sizeof( textureName ), "%s/cubemapdefault", finalLoadName );
+				out->pTexture = materials->FindTexture( textureName, TEXTURE_GROUP_CUBE_MAP, true );
 				if ( IsErrorTexture( out->pTexture ) )
 				{
-					out->pTexture = materials->FindTexture( "engine/defaultcubemap", TEXTURE_GROUP_CUBE_MAP, true, nCreateFlags );
+					out->pTexture = materials->FindTexture( "engine/defaultcubemap", TEXTURE_GROUP_CUBE_MAP, true );
 				}
 				Warning( "Failed, using default cubemap '%s'\n", out->pTexture->GetName() );
 			}
@@ -2494,18 +2578,50 @@ void Mod_LoadCubemapSamples( void )
 	{
 		if ( CommandLine()->CheckParm( "-requirecubemaps" ) )
 		{
-			Sys_Error( "Map \"%s\" does not have cubemaps!", lh.GetMapName() );
+			Sys_Error( "Map \"%s\" does not have cubemaps!", lh.GetMapPathName() );
 		}
 
 		ITexture *pTexture;
-		Q_snprintf( textureName, sizeof( textureName ), "maps/%s/cubemapdefault", loadName );
-		pTexture = materials->FindTexture( textureName, TEXTURE_GROUP_CUBE_MAP, true, nCreateFlags );
+		Q_snprintf( textureName, sizeof( textureName ), "%s/cubemapdefault", finalLoadName );
+		pTexture = materials->FindTexture( textureName, TEXTURE_GROUP_CUBE_MAP, true );
 		if ( IsErrorTexture( pTexture ) )
 		{
-			pTexture = materials->FindTexture( "engine/defaultcubemap", TEXTURE_GROUP_CUBE_MAP, true, nCreateFlags );
+			pTexture = materials->FindTexture( "engine/defaultcubemap", TEXTURE_GROUP_CUBE_MAP, true );
 		}
 		pTexture->IncrementReferenceCount();
 		pRenderContext->BindLocalCubemap( pTexture );
+	}
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: 
+//-----------------------------------------------------------------------------
+void Mod_LoadSimpleWorldModel( const char *pMapBaseName )
+{
+	// We only load the world imposter models for multiplayer maps on consoles
+	// Note: This seems super-sketchy, but apparently we use the map name to decide if we are co-op or not in portal 2.
+	if ( !V_stristr( pMapBaseName, "mp_coop_" ) && IsGameConsole() )
+	{
+		return;
+	}
+
+	char modelPath[MAX_PATH];
+	V_snprintf( modelPath, MAX_PATH, "models/maps/%s/simpleworldmodel.mdl", pMapBaseName );
+	char modelPathWater[MAX_PATH];
+	V_snprintf( modelPathWater, MAX_PATH, "models/maps/%s/simpleworldmodel_water.mdl", pMapBaseName );
+
+	IModelLoader::REFERENCETYPE referenceType = IModelLoader::FMODELLOADER_SIMPLEWORLD;
+	g_pSimpleWorldModel = g_ModelLoader.GetModelForName( modelPath, referenceType );
+	g_pSimpleWorldModelWater = g_ModelLoader.GetModelForName( modelPathWater, referenceType );
+
+	if ( !g_pSimpleWorldModel )
+	{
+		// This is BAD: it implies an image-building failure, and will cause huge perf regressions!
+		Warning("\n\n###########################################\n"
+					"## !!FAILED TO LOAD SIMPLE WORLD MODEL!! ##\n"
+					"##        (perf will be terrible)        ##\n"
+					"##           (image is broken)           ##\n"
+					"###########################################\n\n\n" );
 	}
 }
 
@@ -2529,7 +2645,7 @@ void Mod_LoadLeafMinDistToWater( void )
 		}
 	}
 	
-	if( !foundOne || lh.LumpSize() == 0 || !g_pMaterialSystemHardwareConfig || !g_pMaterialSystemHardwareConfig->SupportsVertexAndPixelShaders())
+	if( !foundOne || lh.LumpSize() == 0 || !g_pMaterialSystemHardwareConfig )
 	{
 		// We don't bother keeping this if:
 		// 1) there is no water in the map
@@ -2545,7 +2661,7 @@ void Mod_LoadLeafMinDistToWater( void )
 
 		in = (unsigned short *)lh.LumpBase();
 		if (lh.LumpSize() % sizeof(*in))
-			Host_Error ("Mod_LoadLeafMinDistToWater: funny lump size in %s",lh.GetMapName());
+			Host_Error ("Mod_LoadLeafMinDistToWater: funny lump size in %s", lh.GetMapPathName());
 		count = lh.LumpSize() / sizeof(*in);
 		out = (unsigned short *)Hunk_AllocName( count*sizeof(*out), va( "%s [%s]", lh.GetLoadName(), "leafmindisttowater" ) );
 
@@ -2566,7 +2682,7 @@ void Mod_LoadMarksurfaces( void )
 	
 	in = (unsigned short *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadMarksurfaces: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadMarksurfaces: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	SurfaceHandle_t	*tempDiskData = new SurfaceHandle_t[count];
 
@@ -2600,7 +2716,7 @@ void Mod_LoadMarksurfaces( void )
 		int numMark = 0;
 		bool foundDetail = false;
 		int numMarkNode = 0;
-		for ( j = 0; j < pLeaf[i].nummarksurfaces; j++ )
+		for ( int j = 0; j < pLeaf[i].nummarksurfaces; j++ )
 		{
 			// write a new copy of the mark surfaces for this leaf, strip out the nodraw & terrain
 			SurfaceHandle_t surfID = tempDiskData[pLeaf[i].firstmarksurface+j];
@@ -2654,11 +2770,11 @@ void Mod_LoadSurfedges( medge_t *pedges )
 
 	in = (int *)lh.LumpBase();
 	if (lh.LumpSize() % sizeof(*in))
-		Host_Error ("Mod_LoadSurfedges: funny lump size in %s",lh.GetMapName());
+		Host_Error ("Mod_LoadSurfedges: funny lump size in %s", lh.GetMapPathName());
 	count = lh.LumpSize() / sizeof(*in);
 	if (count < 1 || count >= MAX_MAP_SURFEDGES)
 		Host_Error ("Mod_LoadSurfedges: bad surfedges count in %s: %i",
-		lh.GetMapName(), count);
+		lh.GetMapPathName(), count);
 	out = (unsigned short *)Hunk_AllocName( count*sizeof(*out), va( "%s [%s]", lh.GetLoadName(), "surfedges" ) );
 
 	lh.GetMap()->vertindices = out;
@@ -2698,7 +2814,7 @@ void Mod_LoadPlanes( void )
 //-----------------------------------------------------------------------------
 int Mod_GameLumpVersion( int lumpId )
 {
-	for ( int i = g_GameLumpDict.Size(); --i >= 0; )
+	for ( int i = g_GameLumpDict.Count(); --i >= 0; )
 	{
 		if ( g_GameLumpDict[i].id == lumpId )
 		{
@@ -2715,11 +2831,11 @@ int Mod_GameLumpVersion( int lumpId )
 //-----------------------------------------------------------------------------
 int Mod_GameLumpSize( int lumpId )
 {
-	for ( int i = g_GameLumpDict.Size(); --i >= 0; )
+	for ( int i = g_GameLumpDict.Count(); --i >= 0; )
 	{
 		if ( g_GameLumpDict[i].id == lumpId )
 		{
-			return g_GameLumpDict[i].uncompressedSize;
+			return g_GameLumpDict[i].filelen;
 		}
 	}
 
@@ -2733,7 +2849,7 @@ int Mod_GameLumpSize( int lumpId )
 bool Mod_LoadGameLump( int lumpId, void *pOutBuffer, int size )
 {
 	int i;
-	for ( i = g_GameLumpDict.Size(); --i >= 0; )
+	for ( i = g_GameLumpDict.Count(); --i >= 0; )
 	{
 		if ( g_GameLumpDict[i].id == lumpId )
 		{
@@ -2746,26 +2862,24 @@ bool Mod_LoadGameLump( int lumpId, void *pOutBuffer, int size )
 		return false;
 	}
 
+	if ( size < g_GameLumpDict[i].filelen )
+	{
+		// caller must supply a buffer that is large enough to hold the data
+		return false;
+	}
+
 	byte *pData;
-	bool bIsCompressed = ( g_GameLumpDict[i].flags & GAMELUMPFLAG_COMPRESSED );
+	bool bIsCompressed = ( g_GameLumpDict[i].flags & GAMELUMPFLAG_COMPRESSED ) != 0;
 	int dataLength;
-	int outSize;
 	if ( bIsCompressed )
 	{
 		// lump data length is always original uncompressed size
 		// compressed lump data length is determined from next dictionary entry offset
-		dataLength = g_GameLumpDict[i].compressedSize;
-		outSize = g_GameLumpDict[i].uncompressedSize;
+		dataLength = g_GameLumpDict[i+1].fileofs - g_GameLumpDict[i].fileofs;
 	}
 	else
 	{
-		dataLength = outSize = g_GameLumpDict[i].uncompressedSize;
-	}
-
-	if ( size < 0 || size < outSize )
-	{
-		// caller must supply a buffer that is large enough to hold the data
-		return false;
+		dataLength = g_GameLumpDict[i].filelen;
 	}
 
 	if ( s_MapBuffer.Base() )
@@ -2773,35 +2887,37 @@ bool Mod_LoadGameLump( int lumpId, void *pOutBuffer, int size )
 		// data is in memory
 		Assert( CMapLoadHelper::GetRefCount() );
 
-		if ( g_GameLumpDict[i].offset + dataLength > (unsigned int)s_MapBuffer.TellMaxPut() )
+		if ( g_GameLumpDict[i].fileofs + dataLength > s_MapBuffer.TellMaxPut() )
 		{
 			// out of range
 			Assert( 0 );
-			return false;
+			return false;		
 		}
 
-		pData = (unsigned char *)s_MapBuffer.Base() + g_GameLumpDict[i].offset;
+		pData = (unsigned char *)s_MapBuffer.Base() + g_GameLumpDict[i].fileofs;
 		if ( !bIsCompressed )
 		{
-			V_memcpy( pOutBuffer, pData, outSize );
+			V_memcpy( pOutBuffer, pData, dataLength );
 			return true;
 		}
 	}
 	else
 	{
 		// Load file into buffer
-		FileHandle_t fileHandle = g_pFileSystem->Open( g_GameLumpFilename, "rb" );
+		char szNameOnDisk[MAX_PATH];
+		GetMapPathNameOnDisk( szNameOnDisk, g_GameLumpFilename, sizeof( szNameOnDisk ) );
+		FileHandle_t fileHandle = g_pFileSystem->OpenEx( szNameOnDisk, "rb", IsGameConsole() ? FSOPEN_NEVERINPACK : 0, IsGameConsole() ? "GAME" : NULL );
 		if ( fileHandle == FILESYSTEM_INVALID_HANDLE )
 		{
 			return false;
 		}
 
-		g_pFileSystem->Seek( fileHandle, g_GameLumpDict[i].offset, FILESYSTEM_SEEK_HEAD );
+		g_pFileSystem->Seek( fileHandle, g_GameLumpDict[i].fileofs, FILESYSTEM_SEEK_HEAD ); 
 
 		if ( !bIsCompressed )
 		{
 			// read directly into user's buffer
-			bool bOK = ( g_pFileSystem->Read( pOutBuffer, outSize, fileHandle ) > 0 );
+			bool bOK = ( g_pFileSystem->Read( pOutBuffer, dataLength, fileHandle ) > 0 );
 			g_pFileSystem->Close( fileHandle );
 			return bOK;
 		}
@@ -2819,26 +2935,34 @@ bool Mod_LoadGameLump( int lumpId, void *pOutBuffer, int size )
 		}
 	}
 
-	// We'll fall though to here through here if we're compressed
-	bool bResult = false;
-	if ( !CLZMA::IsCompressed( pData ) || CLZMA::GetActualSize( (unsigned char *)pData ) != g_GameLumpDict[i].uncompressedSize )
-	{
-		Warning( "Failed loading game lump %i: lump claims to be compressed but metadata does not match\n", lumpId );
-	}
-	else
+	if ( IsGameConsole() )
 	{
 		// uncompress directly into caller's buffer
-		int outputLength = CLZMA::Uncompress( pData, (unsigned char *)pOutBuffer );
-		bResult = ( outputLength > 0 && (unsigned int)outputLength == g_GameLumpDict[i].uncompressedSize );
+		CLZMA lzma;
+		int outputLength;
+		if ( lzma.IsCompressed( pData ) )
+		{
+			outputLength = lzma.Uncompress( pData, (unsigned char *)pOutBuffer );
+		}
+		else
+		{
+			// huh? flag says it should have been compressed
+			Assert( 0 );
+			outputLength = 0;
+		}
+
+		if ( !s_MapBuffer.Base() )
+		{
+			// done with temporary buffer
+			free( pData );
+		}
+
+		return ( outputLength == g_GameLumpDict[i].filelen );
 	}
 
-	if ( !s_MapBuffer.Base() )
-	{
-		// done with temporary buffer
-		free( pData );
-	}
-
-	return bResult;
+	// only 360 has compressed gamelumps
+	Assert( 0 );
+	return false;
 }
 
 //-----------------------------------------------------------------------------
@@ -2852,48 +2976,25 @@ void Mod_LoadGameLumpDict( void )
 	// (say, in multiple BSP files), the dictionary info I store here will get whacked
 
 	g_GameLumpDict.RemoveAll();
-	V_strcpy_safe( g_GameLumpFilename, lh.GetMapName() );
-
-	unsigned int lhSize = (unsigned int)Max( lh.LumpSize(), 0 );
-	if ( lhSize >= sizeof( dgamelumpheader_t ) )
+	Q_strncpy( g_GameLumpFilename, lh.GetMapPathName(), sizeof( g_GameLumpFilename ) );
+	if ( lh.LumpSize() == 0 )
 	{
-		dgamelumpheader_t* pGameLumpHeader = (dgamelumpheader_t*)lh.LumpBase();
+		return;
+	}
 
-		// Ensure (lumpsize * numlumps + headersize) doesn't overflow
-		const int nMaxGameLumps = ( INT_MAX - sizeof( dgamelumpheader_t ) ) / sizeof( dgamelump_t );
-		if ( pGameLumpHeader->lumpCount < 0 ||
-		     pGameLumpHeader->lumpCount > nMaxGameLumps ||
-		     sizeof( dgamelumpheader_t ) + sizeof( dgamelump_t ) * pGameLumpHeader->lumpCount > lhSize )
+	// Read dictionary...
+	dgamelumpheader_t* pGameLumpHeader = (dgamelumpheader_t*)lh.LumpBase();
+	dgamelump_t* pGameLump = (dgamelump_t*)(pGameLumpHeader + 1);
+	for (int i = 0; i < pGameLumpHeader->lumpCount; ++i )
+	{
+		if ( IsGameConsole() )
 		{
-			Warning( "Bogus gamelump header in map, rejecting\n" );
+			// the xbox has game lump relative offsets to allow naive bsp lump movement during offline conversion
+			// fixup game lump offsets back to absolute offsets, as expected by RT code, to isolate platform disparity
+			pGameLump[i].fileofs += lh.LumpOffset();
 		}
-		else
-		{
-			// Load in lumps
-			dgamelump_t* pGameLump = (dgamelump_t*)(pGameLumpHeader + 1);
-			for (int i = 0; i < pGameLumpHeader->lumpCount; ++i )
-			{
-				if ( pGameLump[i].fileofs >= 0 &&
-				     (unsigned int)pGameLump[i].fileofs >= (unsigned int)lh.LumpOffset() &&
-				     (unsigned int)pGameLump[i].fileofs < (unsigned int)lh.LumpOffset() + lhSize &&
-				     pGameLump[i].filelen > 0 )
-				{
-					unsigned int compressedSize = 0;
-					if ( i + 1 < pGameLumpHeader->lumpCount &&
-					     pGameLump[i+1].fileofs > pGameLump[i].fileofs &&
-					     pGameLump[i+1].fileofs >= 0 &&
-					     (unsigned int)pGameLump[i+1].fileofs <= (unsigned int)lh.LumpOffset() + lhSize )
-					{
-						compressedSize = (unsigned int)pGameLump[i+1].fileofs - (unsigned int)pGameLump[i].fileofs;
-					}
-					else
-					{
-						compressedSize = (unsigned int)lh.LumpOffset() + lhSize - (unsigned int)pGameLump[i].fileofs;
-					}
-					g_GameLumpDict.AddToTail( { pGameLump[i], compressedSize } );
-				}
-			}
-		}
+
+		g_GameLumpDict.AddToTail( pGameLump[i] );
 	}
 }
 
@@ -2918,7 +3019,7 @@ void Mod_TouchAllData( model_t *pModel, int nServerCount )
 		// skip self, start at children
 		for ( int i=1; i<pVirtualModel->m_group.Count(); ++i )
 		{
-			MDLHandle_t childHandle = (MDLHandle_t)(intp)pVirtualModel->m_group[i].cache&0xffff;
+			MDLHandle_t childHandle = VoidPtrToMDLHandle( pVirtualModel->m_group[i].cache );
 			model_t *pChildModel = (model_t *)g_pMDLCache->GetUserData( childHandle );
 			if ( pChildModel )
 			{
@@ -2965,7 +3066,8 @@ void CMDLCacheNotify::ComputeModelFlags( model_t* pModel, MDLHandle_t handle )
 	// Clear out those flags we set...
 	pModel->flags &= ~(MODELFLAG_TRANSLUCENT_TWOPASS | MODELFLAG_VERTEXLIT | 
 		MODELFLAG_TRANSLUCENT | MODELFLAG_MATERIALPROXY | MODELFLAG_FRAMEBUFFER_TEXTURE |
-		MODELFLAG_STUDIOHDR_USES_FB_TEXTURE | MODELFLAG_STUDIOHDR_USES_BUMPMAPPING | MODELFLAG_STUDIOHDR_USES_ENV_CUBEMAP );
+		MODELFLAG_STUDIOHDR_USES_FB_TEXTURE | MODELFLAG_STUDIOHDR_USES_BUMPMAPPING | 
+		MODELFLAG_STUDIOHDR_USES_ENV_CUBEMAP | MODELFLAG_STUDIOHDR_IS_STATIC_PROP );
 
 	bool bForceOpaque = (pStudioHdr->flags & STUDIOHDR_FLAGS_FORCE_OPAQUE) != 0;
 
@@ -2976,6 +3078,10 @@ void CMDLCacheNotify::ComputeModelFlags( model_t* pModel, MDLHandle_t handle )
 	if ( pStudioHdr->flags & STUDIOHDR_FLAGS_USES_FB_TEXTURE )
 	{
 		pModel->flags |= MODELFLAG_STUDIOHDR_USES_FB_TEXTURE;
+	}
+	if ( pStudioHdr->flags & STUDIOHDR_FLAGS_STATIC_PROP )
+	{
+		pModel->flags |= MODELFLAG_STUDIOHDR_IS_STATIC_PROP;
 	}
 	if ( pStudioHdr->flags & STUDIOHDR_FLAGS_USES_BUMPMAPPING )
 	{
@@ -2994,12 +3100,12 @@ void CMDLCacheNotify::ComputeModelFlags( model_t* pModel, MDLHandle_t handle )
 		pModel->flags |= MODELFLAG_STUDIOHDR_DO_NOT_CAST_SHADOWS;
 	}
 
-	IMaterial *pMaterials[ 128 ];
-	int materialCount = Mod_GetModelMaterials( pModel, ARRAYSIZE( pMaterials ), pMaterials );
+	IMaterial *materials[ 128 ];
+	int materialCount = Mod_GetModelMaterials( pModel, ARRAYSIZE( materials ), materials );
 
 	for ( int i = 0; i < materialCount; ++i )
 	{
-		IMaterial *pMaterial = pMaterials[ i ];
+		IMaterial *pMaterial = materials[ i ];
 		if ( !pMaterial )
 			continue;
 
@@ -3160,17 +3266,17 @@ class CResourcePreloadModel : public CResourcePreload
 			{
 				Assert( CMapLoadHelper::GetRefCount() == 0 );
 
-				// 360 reads its specialized bsp into memory,
-				// up to the pack lump, which is guranateed last
-				char szLoadName[MAX_PATH];
-				V_FileBase( pMapModel->strName, szLoadName, sizeof( szLoadName ) );
-				CMapLoadHelper::Init( pMapModel, szLoadName );
+				// 360 reads its specialized bsp into memory up to the pack lump, guaranteed last
+				// the real size of the i/o operation is up to pack lump
+				char szNameOnDisk[MAX_PATH];
+				GetMapPathNameOnDisk( szNameOnDisk, pMapModel->strName.Get(), sizeof( szNameOnDisk ) );
+				CMapLoadHelper::Init( pMapModel, szNameOnDisk );
 				int nBytesToRead = CMapLoadHelper::LumpOffset( LUMP_PAKFILE );
 				CMapLoadHelper::Shutdown();
 
 				// create a loader job to perform i/o operation to mount the .bsp
 				LoaderJob_t loaderJobBSP;
-				loaderJobBSP.m_pFilename = pMapModel->strName;
+				loaderJobBSP.m_pFilename = szNameOnDisk;
 				loaderJobBSP.m_pPathID = "GAME";
 				loaderJobBSP.m_pCallback = QueuedLoaderMapCallback;
 				loaderJobBSP.m_pContext = (void *)pMapModel;
@@ -3179,15 +3285,22 @@ class CResourcePreloadModel : public CResourcePreload
 				loaderJobBSP.m_Priority = LOADERPRIORITY_DURINGPRELOAD;
 				g_pQueuedLoader->AddJob( &loaderJobBSP );
 
-				// create an anonymous job to perform i/o operation to mount the .ain
-				// the .ain gets claimed later
-				char szAINName[MAX_PATH] = { 0 };
-				V_snprintf( szAINName, sizeof( szAINName ), "maps/graphs/%s.360.ain", szLoadName );
-				LoaderJob_t loaderJobAIN;
-				loaderJobAIN.m_pFilename = szAINName;
-				loaderJobAIN.m_pPathID = "GAME";
-				loaderJobAIN.m_Priority = LOADERPRIORITY_DURINGPRELOAD;
-				g_pQueuedLoader->AddJob( &loaderJobAIN );
+				bool bPreventAIN = false;
+				const char *pGame = V_UnqualifiedFileName( com_gamedir );
+				bPreventAIN = StringHasPrefix( pGame, "portal2" ) || StringHasPrefix( pGame, "left4dead" );
+				if ( !bPreventAIN )
+				{
+					// create an anonymous job to perform i/o operation to mount the .ain
+					// the .ain gets claimed later
+					char szLoadName[MAX_PATH];
+					V_FileBase( pMapModel->strName.Get(), szLoadName, sizeof( szLoadName ) );
+					V_snprintf( szNameOnDisk, sizeof( szNameOnDisk ), "maps/graphs/%s" PLATFORM_EXT ".ain", szLoadName );
+					LoaderJob_t loaderJobAIN;
+					loaderJobAIN.m_pFilename = szNameOnDisk;
+					loaderJobAIN.m_pPathID = "GAME";
+					loaderJobAIN.m_Priority = LOADERPRIORITY_DURINGPRELOAD;
+					g_pQueuedLoader->AddJob( &loaderJobAIN );
+				}
 
 				return true;
 			}
@@ -3241,12 +3354,7 @@ class CResourcePreloadModel : public CResourcePreload
 		return false;
 	}
 
-	//-----------------------------------------------------------------------------
-	// Called before queued loader i/o jobs are actually performed. Must free up memory
-	// to ensure i/o requests have enough memory to succeed. The models that were
-	// touched by the CreateResource() are the ones to keep, all others get purged.
-	//-----------------------------------------------------------------------------
-	virtual void PurgeUnreferencedResources()
+	void PurgeModels( bool bPurgeAll )
 	{
 		bool bSpew = ( g_pQueuedLoader->GetSpewDetail() & LOADER_DETAIL_PURGES ) != 0;
 
@@ -3266,11 +3374,11 @@ class CResourcePreloadModel : public CResourcePreload
 			if ( pModel->type == mod_studio )
 			{
 				// models that were touched during the preload stay, otherwise purged
-				if ( pModel->nLoadFlags & IModelLoader::FMODELLOADER_TOUCHED_BY_PRELOAD )
-				{
-					pModel->nLoadFlags &= ~IModelLoader::FMODELLOADER_TOUCHED_BY_PRELOAD;
-				}
-				else
+				bool bDoPurge = bPurgeAll || !( pModel->nLoadFlags & IModelLoader::FMODELLOADER_TOUCHED_BY_PRELOAD );
+
+				pModel->nLoadFlags &= ~IModelLoader::FMODELLOADER_TOUCHED_BY_PRELOAD;
+
+				if ( bDoPurge )
 				{
 					if ( bSpew )
 					{
@@ -3300,60 +3408,25 @@ class CResourcePreloadModel : public CResourcePreload
 			g_ModelLoader.UnloadModel( otherList[i] );
 		}
 
-		if ( !g_pQueuedLoader->IsSameMapLoading() )
+		if ( bPurgeAll || !g_pQueuedLoader->IsSameMapLoading() )
 		{
 			g_pMDLCache->Flush( MDLCACHE_FLUSH_ANIMBLOCK );
 		}
 	}
 
+	//-----------------------------------------------------------------------------
+	// Called before queued loader i/o jobs are actually performed. Must free up memory
+	// to ensure i/o requests have enough memory to succeed. The models that were
+	// touched by the CreateResource() are the ones to keep, all others get purged.
+	//-----------------------------------------------------------------------------
+	virtual void PurgeUnreferencedResources()
+	{
+		PurgeModels( false );
+	}
+
 	virtual void PurgeAll()
 	{
-		bool bSpew = ( g_pQueuedLoader->GetSpewDetail() & LOADER_DETAIL_PURGES ) != 0;
-
-		// purge any model that was not touched by the preload process
-		int iIndex = -1;
-		CUtlVector< model_t* > firstList;
-		CUtlVector< model_t* > otherList;
-		for ( ;; )
-		{
-			model_t *pModel;
-			iIndex = g_ModelLoader.FindNext( iIndex, &pModel );
-			if ( iIndex == -1 || !pModel )
-			{
-				// end of list
-				break;
-			}
-			if ( pModel->type == mod_studio )
-			{
-				pModel->nLoadFlags &= ~IModelLoader::FMODELLOADER_TOUCHED_BY_PRELOAD;
-				if ( bSpew )
-				{
-					Msg( "CResourcePreloadModel: Purging: %s\n", pModel->strName.String() );
-				}
-
-				// Models that have virtual models have to unload first to
-				// ensure they properly unreference their virtual models.
-				if ( g_pMDLCache->IsDataLoaded( pModel->studio, MDLCACHE_VIRTUALMODEL ) )
-				{
-					firstList.AddToTail( pModel );
-				}
-				else
-				{
-					otherList.AddToTail( pModel );
-				}
-			}
-		}
-
-		for ( int i=0; i<firstList.Count(); i++ )
-		{
-			g_ModelLoader.UnloadModel( firstList[i] );
-		}
-		for ( int i=0; i<otherList.Count(); i++ )
-		{
-			g_ModelLoader.UnloadModel( otherList[i] );
-		}
-
-		g_pMDLCache->Flush( MDLCACHE_FLUSH_ANIMBLOCK );
+		PurgeModels( true );
 	}
 
 	virtual void OnEndMapLoading( bool bAbort )
@@ -3362,6 +3435,13 @@ class CResourcePreloadModel : public CResourcePreload
 		CMapLoadHelper::Shutdown();
 		Assert( CMapLoadHelper::GetRefCount() == 0 );
 	}
+
+#if defined( _PS3 )
+	virtual bool RequiresRendererLock()
+	{
+		return true;
+	}
+#endif // _PS3
 };
 static CResourcePreloadModel s_ResourcePreloadModel;
 
@@ -3379,12 +3459,15 @@ void CModelLoader::Init( void )
 	m_bMapHasHDRLighting = false;
 	g_bLoadedMapHasBakedPropLighting = false;
 	
+	m_worldBrushData.m_pLightingDataStack = &m_WorldLightingDataStack;
+
 	// Make sure we have physcollision and physprop interfaces
 	CollisionBSPData_LinkPhysics();
 
-	m_szActiveMapName[0] = '\0';
-
-	g_pQueuedLoader->InstallLoader( RESOURCEPRELOAD_MODEL, &s_ResourcePreloadModel );
+	if ( IsGameConsole() && g_pQueuedLoader )
+	{
+		g_pQueuedLoader->InstallLoader( RESOURCEPRELOAD_MODEL, &s_ResourcePreloadModel );
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -3394,8 +3477,6 @@ void CModelLoader::Shutdown( void )
 {
 	m_pWorldModel = NULL;
 
-	ForceUnloadNonClientDynamicModels();
-
 	UnloadAllModels( false );
 
 	m_ModelPool.Clear();
@@ -3403,7 +3484,6 @@ void CModelLoader::Shutdown( void )
 
 int CModelLoader::GetCount( void )
 {
-	Assert( m_Models.Count() == m_Models.MaxElement() );
 	return m_Models.Count();
 }
 
@@ -3411,11 +3491,9 @@ model_t *CModelLoader::GetModelForIndex( int i )
 {
 	if ( i < 0 || (unsigned)i >= m_Models.Count() )
 	{
-		Assert( !m_Models.IsValidIndex( i ) );
 		return NULL;
 	}
 
-	Assert( m_Models.IsValidIndex( i ) );
 	return m_Models[i].modelpointer;
 }
 
@@ -3512,8 +3590,6 @@ model_t *CModelLoader::FindModel( const char *pName )
 //-----------------------------------------------------------------------------
 model_t *CModelLoader::GetModelForName( const char *name, REFERENCETYPE referencetype )
 {
-	AssertMsg( !(referencetype & FMODELLOADER_DYNAMIC), "GetModelForName: dynamic models must use GetDynamicModel" );
-
 	// find or build new entry
 	model_t *model = FindModel( name );
 
@@ -3531,13 +3607,25 @@ model_t *CModelLoader::GetModelForName( const char *name, REFERENCETYPE referenc
 //-----------------------------------------------------------------------------
 model_t *CModelLoader::ReferenceModel( const char *name, REFERENCETYPE referencetype )
 {
-	AssertMsg( !(referencetype & FMODELLOADER_DYNAMIC), "ReferenceModel: do not use for dynamic models" );
-
 	model_t *model = FindModel( name );
 
 	model->nLoadFlags |= referencetype;
 
 	return model;
+}
+
+static void QueuedLoaderBeginMapLoadingCallback( int nStage )
+{
+	if ( IsGameConsole() )
+	{
+		// unload lightmap textures before loading the next map (PC does this in CMatLightmaps::BeginLightmapAllocation)
+		g_pMaterialSystem->CleanupLightmaps();
+	}
+
+#ifdef _PS3
+	// Reclaim the space from unloaded lightmaps and (if the queued loader ran) pre-purged assets not used by the next map
+	g_pMaterialSystem->CompactRsxLocalMemory( "BEGIN MAP LOADING" );
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -3594,7 +3682,7 @@ model_t	*CModelLoader::LoadModel( model_t *mod, REFERENCETYPE *pReferencetype )
 	double st = Plat_FloatTime();
 
 	// Set the name of the current model we are loading
-	Q_FileBase( mod->strName, m_szLoadName, sizeof( m_szLoadName ) );
+	Q_FileBase( mod->strName, m_szBaseName, sizeof( m_szBaseName ) );
 
 	// load the file
 	if ( developer.GetInt() > 1 )
@@ -3644,23 +3732,20 @@ model_t	*CModelLoader::LoadModel( model_t *mod, REFERENCETYPE *pReferencetype )
 
 			// the map may have explicit texture exclusion
 			// the texture state needs to be established before any loading work
-			if ( IsX360() || mat_excludetextures.GetBool() )
+			if ( IsGameConsole() || mat_excludetextures.GetBool() )
 			{
 				char szExcludePath[MAX_PATH];
-				sprintf( szExcludePath, "//MOD/maps/%s_exclude.lst", m_szLoadName );
+				sprintf( szExcludePath, "//MOD/maps/%s_exclude.lst", m_szBaseName );
 				g_pMaterialSystem->SetExcludedTextures( szExcludePath );
 			}
 
-			// need this before queued loader starts, various systems use this as a cheap map changed state
-			V_strncpy( m_szActiveMapName, mod->strName, sizeof( m_szActiveMapName ) );
-
-			//NotifyHunkBeginMapLoad( m_szActiveMapName );
+			NotifyHunkBeginMapLoad( m_szBaseName );
 
 			bool bQueuedLoader = false;
-			if ( IsX360() )
+			if ( IsGameConsole() )
 			{
 				// must establish the bsp feature set first to ensure proper state during queued loading
-				Map_CheckForHDR( mod, m_szLoadName );
+				Map_CheckForHDR( mod, m_szBaseName );
 
 				// Do not optimize map-to-same-map loading in TF
 				// FIXME/HACK: this fixes a bug (when shipping Orange Box) where static props would sometimes
@@ -3670,17 +3755,38 @@ model_t	*CModelLoader::LoadModel( model_t *mod, REFERENCETYPE *pReferencetype )
 				bool bOptimizeMapReload = !bIsTF;
 
 				// start the queued loading process
-				bQueuedLoader = g_pQueuedLoader->BeginMapLoading( mod->strName, g_pMaterialSystemHardwareConfig->GetHDREnabled(), bOptimizeMapReload );
+				if ( developer.GetInt() > 1 )
+				{
+					DevMsg( "Loading map: BeginMapLoading...\n" );
+				}
+				bQueuedLoader = g_pQueuedLoader && g_pQueuedLoader->BeginMapLoading( mod->strName, g_pMaterialSystemHardwareConfig->GetHDREnabled(), bOptimizeMapReload, QueuedLoaderBeginMapLoadingCallback );
 			}
 
-			// the queued loader process needs to own the actual texture update
-			if ( !bQueuedLoader && ( IsX360() || mat_excludetextures.GetBool() ) )
+			if ( !bQueuedLoader )
 			{
-				g_pMaterialSystem->UpdateExcludedTextures();
+				if ( IsGameConsole() || mat_excludetextures.GetBool() )
+				{
+					// the queued loader process needs to own the actual texture update
+					g_pMaterialSystem->UpdateExcludedTextures();
+				}
+
+				// This needs to get run if the queued loader did not call it:
+				QueuedLoaderBeginMapLoadingCallback( 1 );
+			}
+
+			if ( developer.GetInt() > 1 )
+			{
+				DevMsg( "Loading map: BeginLoadingUpdates...\n" );
 			}
 
 			BeginLoadingUpdates( MATERIAL_NON_INTERACTIVE_MODE_LEVEL_LOAD );
 			g_pFileSystem->BeginMapAccess();
+			
+			if ( developer.GetInt() > 1 )
+			{
+				DevMsg( "Loading map: Map_LoadModel...\n" );
+			}
+
 			Map_LoadModel( mod );
 			g_pFileSystem->EndMapAccess();
 	
@@ -3753,7 +3859,6 @@ static void BuildSpriteLoadName( const char *pName, char *pOut, int outLen, bool
 		Q_FileBase( pName, szBase, sizeof( szBase ) );
 		Q_snprintf( pOut, outLen, "sprites/%s", szBase );
 	}
-	
 	return;
 }
 
@@ -3794,7 +3899,6 @@ int CModelLoader::GetModelFileSize( char const *name )
 //-----------------------------------------------------------------------------
 void CModelLoader::UnreferenceModel( model_t *model, REFERENCETYPE referencetype )
 {
-	AssertMsg( !(referencetype & FMODELLOADER_DYNAMIC), "UnreferenceModel: do not use for dynamic models" );
 	model->nLoadFlags &= ~referencetype;
 }
 
@@ -3804,35 +3908,24 @@ void CModelLoader::UnreferenceModel( model_t *model, REFERENCETYPE referencetype
 //-----------------------------------------------------------------------------
 void CModelLoader::UnreferenceAllModels( REFERENCETYPE referencetype )
 {
-	AssertMsg( !(referencetype & FMODELLOADER_DYNAMIC), "UnreferenceAllModels: do not use for dynamic models" );
+	int				i;
+	model_t			*mod;
 
 	// UNDONE: If we ever free a studio model, write code to free the collision data
 	// UNDONE: Reference count collision data?
 
-	FOR_EACH_MAP_FAST( m_Models, i )
+	int c = m_Models.Count();
+	for ( i=0 ; i < c ; i++ )
 	{
-		m_Models[ i ].modelpointer->nLoadFlags &= ~referencetype;
+		mod = m_Models[ i ].modelpointer;
+		UnreferenceModel( mod, referencetype );
 	}
 }
-
-//-----------------------------------------------------------------------------
-// Purpose: When changing servers the old servercount number is bogus. This
-//          marks all models as loaded from -1 (e.g. a server count from the
-//          before time.)
-//-----------------------------------------------------------------------------
-void CModelLoader::ResetModelServerCounts()
-{
-	FOR_EACH_MAP_FAST( m_Models, i )
-	{
-		model_t *pModel = m_Models[i].modelpointer;
-		pModel->nServerCount = -1;
-	}
-}
-
 
 void CModelLoader::ReloadFilesInList( IFileList *pFilesToReload )
 {
-	FOR_EACH_MAP_FAST( m_Models, i )
+	int c = m_Models.Count();
+	for ( int i=0 ; i < c ; i++ )
 	{
 		model_t	*pModel = m_Models[i].modelpointer;
 		
@@ -3847,24 +3940,18 @@ void CModelLoader::ReloadFilesInList( IFileList *pFilesToReload )
 		
 		if ( pFilesToReload->IsFileInList( pModel->strName ) )
 		{
-			#ifdef PURE_SERVER_DEBUG_SPEW
-				Msg( "Reloading model %s\n", pModel->strName.String() );
-			#endif
-
 			// Flush out the model cache
 			// Don't flush vcollides since the vphysics system currently
 			// has no way of indicating they refer to vcollides
-			g_pMDLCache->Flush( pModel->studio, (int)(MDLCACHE_FLUSH_ALL & (~MDLCACHE_FLUSH_VCOLLIDE)) );
+			g_pMDLCache->Flush( pModel->studio, (int)(MDLCACHE_FLUSH_ALL & ~(MDLCACHE_FLUSH_IGNORELOCK|MDLCACHE_FLUSH_VCOLLIDE)) );
 
 			MDLCACHE_CRITICAL_SECTION_( g_pMDLCache );
 
 			// Get the studiohdr into the cache
 			g_pMDLCache->GetStudioHdr( pModel->studio );
 
-#ifndef _XBOX
 			// force the collision to load
 			g_pMDLCache->GetVCollide( pModel->studio );
-#endif
 		}
 		else
 		{
@@ -3878,13 +3965,10 @@ void CModelLoader::ReloadFilesInList( IFileList *pFilesToReload )
 					IMaterial *pMaterials[128];
 					int nMaterials = g_pStudioRender->GetMaterialList( pStudioHdr, ARRAYSIZE( pMaterials ), &pMaterials[0] );
 
-					for ( int iMat=0; iMat < nMaterials; iMat++ )
+					for ( int i=0; i < nMaterials; i++ )
 					{
-						if ( pMaterials[iMat] && pMaterials[iMat]->WasReloadedFromWhitelist() )
+						if ( pMaterials[i] && pMaterials[i]->WasReloadedFromWhitelist() )
 						{
-							#ifdef PURE_SERVER_DEBUG_SPEW
-								Msg( "Reloading model %s because material %s was reloaded\n", pModel->strName.String(), pMaterials[iMat]->GetName() );
-							#endif
 							g_pMDLCache->Flush( pModel->studio, MDLCACHE_FLUSH_STUDIOHWDATA );
 							break;
 						}
@@ -3957,25 +4041,63 @@ void CModelLoader::UnloadUnreferencedModels( void )
 void CModelLoader::PurgeUnusedModels( void )
 {
 	int nServerCount = Host_GetServerCount();
-	FOR_EACH_MAP_FAST( m_Models, i )
+	int count = m_Models.Count();
+	for ( int i = 0; i < count; i++ )
 	{
 		model_t *pModel = m_Models[i].modelpointer;
-		if ( ( pModel->nLoadFlags & FMODELLOADER_LOADED ) && ( pModel->nServerCount != nServerCount ) )
+		// Don't purge the simple world model here; it's managed separately
+		if ( ( pModel->nLoadFlags & FMODELLOADER_LOADED ) && ( pModel->nServerCount != nServerCount ) && !( pModel->nLoadFlags & FMODELLOADER_SIMPLEWORLD ) )
 		{
 			// mark as unreferenced
-			// do not unload dynamic models
-			pModel->nLoadFlags &= (~FMODELLOADER_REFERENCEMASK) | FMODELLOADER_DYNAMIC;
+			pModel->nLoadFlags &= ~FMODELLOADER_REFERENCEMASK;
 		}
 	}
-
-	// flush dynamic models that have no refcount
-	FlushDynamicModels();
 
 	// unload unreferenced models only
 	UnloadAllModels( true );
 
 	// now purge unreferenced materials
 	materials->UncacheUnusedMaterials( true );
+}
+
+
+byte *CModelLoader::GetLightstyles( model_t *pModel )
+{
+	if ( pModel->brush.nLightstyleCount != 0 )
+	{
+		byte *pLightstyles = &m_LightStyleList[pModel->brush.nLightstyleIndex];
+		return pLightstyles;
+	}
+	return NULL;
+}
+
+void CModelLoader::AllocateLightstyles( model_t *pModel, byte *pStyles, int nStyleCount )
+{
+	unsigned short nLast = m_LightStyleList.Count();
+	for ( int i = 0; i < nStyleCount; i++ )
+	{
+		m_LightStyleList.AddToTail( pStyles[i] );
+	}
+	pModel->brush.nLightstyleCount = nStyleCount;
+	pModel->brush.nLightstyleIndex = nLast;
+}
+
+bool Mod_NeedsLightstyleUpdate( model_t *pModel )
+{
+#ifndef SWDS
+	if ( pModel->brush.nLightstyleCount != 0 )
+	{
+		byte *pLightstyles = g_ModelLoader.GetLightstyles( pModel );
+		int nCount = pModel->brush.nLightstyleCount;
+		int nLastComputed = pModel->brush.nLightstyleLastComputedFrame;
+		for( int i = 0; i < nCount; i++ )
+		{
+			if( d_lightstyleframe[pLightstyles[i]] > nLastComputed )
+				return true;
+		}
+	}
+#endif
+	return false;
 }
 
 //-----------------------------------------------------------------------------
@@ -3994,6 +4116,11 @@ static void Mod_ComputeBrushModelFlags( model_t *mod )
 	int scount = mod->brush.nummodelsurfaces;
 	bool bHasOpaqueSurfaces = false;
 	bool bHasTranslucentSurfaces = false;
+	mod->brush.nLightstyleIndex = 0;
+	mod->brush.nLightstyleCount = 0;
+
+	CUtlVector<byte> lightStyles;
+	
 	for ( i = 0; i < scount; ++i )
 	{
 		SurfaceHandle_t surfID = SurfaceHandleFromIndex( mod->brush.firstmodelsurface + i, pBrushData );
@@ -4041,11 +4168,26 @@ static void Mod_ComputeBrushModelFlags( model_t *mod )
 		{
 			MSurf_Flags( surfID ) |= SURFDRAW_ALPHATEST;
 		}
+		msurfacelighting_t *pLighting = SurfaceLighting( surfID, pBrushData );
+
+		for (int maps = 0; maps < MAXLIGHTMAPS && pLighting->m_nStyles[maps] != 255 ; ++maps )
+		{
+			byte nStyle = pLighting->m_nStyles[maps];
+			if ( lightStyles.Find(nStyle) == -1 )
+			{
+				lightStyles.AddToTail( nStyle );
+			}
+		}
 	}
 
 	if ( bHasOpaqueSurfaces && bHasTranslucentSurfaces )
 	{
 		mod->flags |= MODELFLAG_TRANSLUCENT_TWOPASS;
+	}
+	if ( lightStyles.Count() )
+	{
+		mod->brush.nLightstyleLastComputedFrame = 0;
+		g_ModelLoader.AllocateLightstyles( mod, lightStyles.Base(), lightStyles.Count() );
 	}
 }
 
@@ -4053,62 +4195,42 @@ static void Mod_ComputeBrushModelFlags( model_t *mod )
 //-----------------------------------------------------------------------------
 // Recomputes translucency for the model...
 //-----------------------------------------------------------------------------
-void Mod_RecomputeTranslucency( model_t* mod, int nSkin, int nBody, void /*IClientRenderable*/ *pClientRenderable, float fInstanceAlphaModulate )
+RenderableTranslucencyType_t Mod_ComputeTranslucencyType( model_t* mod, int nSkin, int nBody )
 {
-	if (fInstanceAlphaModulate < 1.0f)
-	{
-		mod->flags |= MODELFLAG_TRANSLUCENT;
-		return;
-	}
-
-	mod->flags &= ~MODELFLAG_TRANSLUCENT;
-
 	switch( mod->type )
 	{
 	case mod_brush:
-		{
-			for (int i = 0; i < mod->brush.nummodelsurfaces; ++i)
-			{
-				SurfaceHandle_t surfID = SurfaceHandleFromIndex( mod->brush.firstmodelsurface+i, mod->brush.pShared );
-				if ( MSurf_Flags( surfID ) & SURFDRAW_NODRAW )
-					continue;
-
-				IMaterial* material = MSurf_TexInfo( surfID, mod->brush.pShared )->material;
-				if ( material->IsTranslucent() )
-				{
-					mod->flags |= MODELFLAG_TRANSLUCENT;
-					break;
-				}
-			}
-		}
-		break;
+		if ( ( mod->flags & MODELFLAG_TRANSLUCENT ) == 0 )
+			return RENDERABLE_IS_OPAQUE;
+		return ( mod->flags & MODELFLAG_TRANSLUCENT_TWOPASS ) ? RENDERABLE_IS_TWO_PASS : RENDERABLE_IS_TRANSLUCENT;
 
 	case mod_studio:
 		{
 			studiohdr_t *pStudioHdr = g_pMDLCache->GetStudioHdr( mod->studio );
 			if ( pStudioHdr->flags & STUDIOHDR_FLAGS_FORCE_OPAQUE )
-				return;
+				return RENDERABLE_IS_OPAQUE;
 
 			IMaterial *pMaterials[ 128 ];
 			int materialCount = g_pStudioRender->GetMaterialListFromBodyAndSkin( mod->studio, nSkin, nBody, ARRAYSIZE( pMaterials ), pMaterials );
 			for ( int i = 0; i < materialCount; i++ )
 			{
-				if ( pMaterials[i] != NULL )
-				{
-					// Bind material first so all material proxies execute
-					CMatRenderContextPtr pRenderContext( g_pMaterialSystem );
-					pRenderContext->Bind( pMaterials[i], pClientRenderable );
-					bool bIsTranslucent = pMaterials[i]->IsTranslucent();
+				if ( pMaterials[i] == NULL )
+					continue;
 
-					if ( bIsTranslucent )
-					{
-						mod->flags |= MODELFLAG_TRANSLUCENT;
-						break;
-					}
-				}
+				bool bIsTranslucent = pMaterials[i]->IsTranslucent();
+				if ( bIsTranslucent )
+					return ( pStudioHdr->flags & STUDIOHDR_FLAGS_TRANSLUCENT_TWOPASS ) ? RENDERABLE_IS_TWO_PASS : RENDERABLE_IS_TRANSLUCENT;
 			}
+
+			return RENDERABLE_IS_OPAQUE;
 		}
 		break;
+
+	case mod_sprite:
+		return RENDERABLE_IS_TRANSLUCENT;
+
+	default:
+		return RENDERABLE_IS_OPAQUE;
 	}
 }
 
@@ -4139,7 +4261,7 @@ int Mod_GetMaterialCount( model_t* mod )
 					uniqueMaterials.AddToTail(pMaterial);
 			}
 
-			return uniqueMaterials.Size();
+			return uniqueMaterials.Count();
 		}
 		break;
 
@@ -4200,19 +4322,10 @@ int Mod_GetModelMaterials( model_t* pModel, int count, IMaterial** ppMaterials )
 		break;
 
 	case mod_studio:
-		if ( pModel->ppMaterials )
-		{
-			int nMaterials = ((intptr_t*)(pModel->ppMaterials))[-1];
-			found = MIN( count, nMaterials );
-			memcpy( ppMaterials, pModel->ppMaterials, found * sizeof( IMaterial* ) );
-		}
-		else
-		{
-			// Get the studiohdr into the cache
-			pStudioHdr = g_pMDLCache->GetStudioHdr( pModel->studio );
-			// Get the list of materials
-			found = g_pStudioRender->GetMaterialList( pStudioHdr, count, ppMaterials );
-		}
+		// Get the studiohdr into the cache
+		pStudioHdr = g_pMDLCache->GetStudioHdr( pModel->studio );
+		// Get the list of materials
+		found = g_pStudioRender->GetMaterialList( pStudioHdr, count, ppMaterials );
 		break;
 
 	default:
@@ -4222,26 +4335,6 @@ int Mod_GetModelMaterials( model_t* pModel, int count, IMaterial** ppMaterials )
 	}
 
 	return found;
-}
-
-
-void Mod_SetMaterialVarFlag( model_t *pModel, unsigned int uiFlag, bool on )
-{
-	MaterialVarFlags_t flag = (MaterialVarFlags_t)uiFlag;
-	IMaterial *pMaterials[ 128 ];
-	if ( pModel )
-	{
-		int materialCount = Mod_GetModelMaterials( pModel, ARRAYSIZE( pMaterials ), pMaterials );
-
-		for ( int i = 0; i < materialCount; ++i )
-		{
-			IMaterial *pMaterial = pMaterials[ i ];
-			if ( pMaterial )
-			{
-				pMaterial->SetMaterialVarFlag( flag, on );
-			}
-		}
-	}
 }
 
 //-----------------------------------------------------------------------------
@@ -4274,15 +4367,12 @@ static void MarkWaterSurfaces_ProcessLeafNode( mleaf_t *pLeaf )
 
 	// If any portion of a displacement surface hits a water surface,
 	// I'm going to mark it as being in water, and vice versa.
-	for ( i = 0; i < pLeaf->dispCount; i++ )
+	for ( int i = 0; i < pLeaf->dispCount; i++ )
 	{
 		IDispInfo *pDispInfo = MLeaf_Disaplcement( pLeaf, i );
 
-		if ( pDispInfo )
-		{
-			SurfaceHandle_t parentSurfID = pDispInfo->GetParent();
-			MSurf_Flags( parentSurfID ) |= flags;
-		}
+		SurfaceHandle_t parentSurfID = pDispInfo->GetParent();
+		MSurf_Flags( parentSurfID ) |= flags;
 	}
 }
 
@@ -4310,10 +4400,6 @@ void MarkWaterSurfaces_r( mnode_t *node )
 //-----------------------------------------------------------------------------
 static int SurfFlagsToSortGroup( SurfaceHandle_t surfID, int flags )
 {
-	// If we're on the low end, stick everything into the same sort group
-	if ( g_pMaterialSystemHardwareConfig->GetDXSupportLevel() < 80 )
-		return MAT_SORT_GROUP_STRICTLY_ABOVEWATER;
-
 	if( flags & SURFDRAW_WATERSURFACE )
 		return MAT_SORT_GROUP_WATERSURFACE;
 
@@ -4435,7 +4521,6 @@ static void MarkBrushModelWaterSurfaces( model_t* world,
 	host_state.SetWorldModel( pTemp );
 }
 
-int g_nMapLoadCount = 0;
 //-----------------------------------------------------------------------------
 // Purpose: 
 // Input  : *mod - 
@@ -4443,11 +4528,14 @@ int g_nMapLoadCount = 0;
 //-----------------------------------------------------------------------------
 void CModelLoader::Map_LoadModel( model_t *mod )
 {
-	++g_nMapLoadCount;
+//	if ( sv.IsDedicated() )
+//		BeginWatchdogTimer( 4 * 60 );							// reset watchdog timer to allow 4 minutes for map load
 
+#ifndef MEM_DETAILED_ACCOUNTING_MAP_LOADMODEL
 	MEM_ALLOC_CREDIT();
+#endif
 
-#ifndef SWDS
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_LOADWORLDMODEL);
 #endif
 
@@ -4462,201 +4550,305 @@ void CModelLoader::Map_LoadModel( model_t *mod )
 	// point at the shared world/brush data
 	mod->brush.pShared = &m_worldBrushData;
 	mod->brush.renderHandle = 0;
+	mod->type = mod_brush;
+	mod->nLoadFlags |= FMODELLOADER_LOADED;
+	CMapLoadHelper::Init( mod, mod->strName );
+	Map_LoadModelGuts( mod );
+	// Close map file, etc.
+	CMapLoadHelper::Shutdown();
 
+	double elapsed = Plat_FloatTime() - startTime;
+	COM_TimestampedLog( "Map_LoadModel: Finish - loading took %.4f seconds", elapsed );
+//	if ( sv.IsDedicated() )
+//		EndWatchdogTimer();
+}
+
+int g_nMapLoadCount = 0;
+
+// do all of the I/O.  This is broken out to bracket the MapLoadHelper::Init/Shutdown
+void CModelLoader::Map_LoadModelGuts( model_t *mod )
+{
+	++g_nMapLoadCount;
 	// HDR and features must be established first
 	COM_TimestampedLog( "  Map_CheckForHDR" );
-	m_bMapHasHDRLighting = Map_CheckForHDR( mod, m_szLoadName );
-	if ( IsX360() && !m_bMapHasHDRLighting )
+	m_bMapHasHDRLighting = Map_CheckForHDR( mod, mod->strName );
+	if ( IsGameConsole() && !m_bMapHasHDRLighting )
 	{
-		Warning( "Map '%s' lacks exepected HDR data! 360 does not support accurate LDR visuals.", m_szLoadName );
+		Warning( "Map '%s' lacks exepected HDR data! 360 does not support accurate LDR visuals.\n", mod->strName.String() );
 	}
+
+	// load the texinfo lump (used by many subsequent lumps in raw form)
+	CMapLoadHelper lhTexinfo( LUMP_TEXINFO );
+	texinfo_t *pTexinfo = (texinfo_t *)lhTexinfo.LumpBase();
+	if ( lhTexinfo.LumpSize() % sizeof( *pTexinfo ) )
+		Host_Error( "Map_LoadModelGuts: bad LUMP_TEXINFO size in %s", mod->strName.String() );
+	int texinfoCount = lhTexinfo.LumpSize() / sizeof( *pTexinfo );
+	if ( texinfoCount < 1 )
+	{
+		if ( !g_bClearingClientState )
+		{
+			Sys_Error( "Map_LoadModelGuts: Map with no texinfo, %s", mod->strName.String() );
+		}
+		return;
+	}
+	if ( texinfoCount > MAX_MAP_TEXINFO )
+		Sys_Error( "Map_LoadModelGuts: Map has too many surfaces, %s", m_szBaseName );
 
 	// Load the collision model
 	COM_TimestampedLog( "  CM_LoadMap" );
 	unsigned int checksum;
 	CM_LoadMap( mod->strName, false, &checksum );
 
-	// Load the map
-	mod->type = mod_brush;
-	mod->nLoadFlags |= FMODELLOADER_LOADED;
-	CMapLoadHelper::Init( mod, m_szLoadName );
-
-	COM_TimestampedLog( "  Mod_LoadVertices" );
-	Mod_LoadVertices();
+	// The MEM_ALLOC_CREDITs here will be overridden and credited to Map_LoadModel()
+	// unless you #define MEM_DETAILED_ACCOUNTING_MAP_LOADMODEL at the top of this file.
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadVertices");
+		COM_TimestampedLog( "  Mod_LoadVertices" );
+		Mod_LoadVertices();
+	}
 	
-	COM_TimestampedLog( "  Mod_LoadEdges" );
-	medge_t *pedges = Mod_LoadEdges();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadEdges");
+		COM_TimestampedLog( "  Mod_LoadEdges" );
+		medge_t *pedges = Mod_LoadEdges();
+	
+		COM_TimestampedLog( "  Mod_LoadSurfedges" );
+		Mod_LoadSurfedges( pedges );
+	}
 
-	COM_TimestampedLog( "  Mod_LoadSurfedges" );
-	Mod_LoadSurfedges( pedges );
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadPlanes");
+		COM_TimestampedLog( "  Mod_LoadPlanes" );
+		Mod_LoadPlanes();
+	}
 
-	COM_TimestampedLog( "  Mod_LoadPlanes" );
-	Mod_LoadPlanes();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadOcclusion");
+		COM_TimestampedLog( "  Mod_LoadOcclusion" );
+		Mod_LoadOcclusion();
+	}
 
-	COM_TimestampedLog( "  Mod_LoadOcclusion" );
-	Mod_LoadOcclusion();
+	{
+		// texdata needs to load before texinfo
+		MEM_ALLOC_CREDIT_("Mod_LoadTexdata");
+		COM_TimestampedLog( "  Mod_LoadTexdata" );
+		Mod_LoadTexdata();
+	}
 
-	// texdata needs to load before texinfo
-	COM_TimestampedLog( "  Mod_LoadTexdata" );
-	Mod_LoadTexdata();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadTexinfo");
+		COM_TimestampedLog( "  Mod_LoadTexinfo" );
+		Mod_LoadTexinfo( lhTexinfo );
+	}
 
-	COM_TimestampedLog( "  Mod_LoadTexinfo" );
-	Mod_LoadTexinfo();
-
-#ifndef SWDS
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_LOADWORLDMODEL);
 #endif
 
 	// Until BSP version 19, this must occur after loading texinfo
-	COM_TimestampedLog( "  Mod_LoadLighting" );
-	if ( g_pMaterialSystemHardwareConfig->GetHDREnabled() && CMapLoadHelper::LumpSize( LUMP_LIGHTING_HDR ) > 0 )
 	{
-		CMapLoadHelper mlh( LUMP_LIGHTING_HDR );
-		Mod_LoadLighting( mlh );
-	}
-	else
-	{
-		CMapLoadHelper mlh( LUMP_LIGHTING );
-		Mod_LoadLighting( mlh );
+		MEM_ALLOC_CREDIT_("Mod_LoadLighting");
+		COM_TimestampedLog( "  Mod_LoadLighting" );
+		bool bLoadHDR = ( g_pMaterialSystemHardwareConfig->GetHDRType() != HDR_TYPE_NONE ) &&
+						( CMapLoadHelper::LumpSize( LUMP_LIGHTING_HDR ) > 0 );
+		Mod_LoadLighting( bLoadHDR );
 	}
 
-	COM_TimestampedLog( "  Mod_LoadPrimitives" );
-	Mod_LoadPrimitives();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadPrimitives");
+		COM_TimestampedLog( "  Mod_LoadPrimitives" );
+		Mod_LoadPrimitives();
+	}
 
-	COM_TimestampedLog( "  Mod_LoadPrimVerts" );
-	Mod_LoadPrimVerts();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadPrimVerts");
+		COM_TimestampedLog( "  Mod_LoadPrimVerts" );
+		Mod_LoadPrimVerts();
+	}
 
-	COM_TimestampedLog( "  Mod_LoadPrimIndices" );
-	Mod_LoadPrimIndices();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadPrimIndices");
+		COM_TimestampedLog( "  Mod_LoadPrimIndices" );
+		Mod_LoadPrimIndices();
+	}
 
-#ifndef SWDS
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_LOADWORLDMODEL);
 #endif
 
-	// faces need to be loaded before vertnormals
-	COM_TimestampedLog( "  Mod_LoadFaces" );
-	Mod_LoadFaces();
+	{
+		// faces need to be loaded before vertnormals
+		MEM_ALLOC_CREDIT_("Mod_LoadFaces");
+		COM_TimestampedLog( "  Mod_LoadFaces" );
+		Mod_LoadFaces();
+		Mod_LoadFaceBrushes();
+	}
 
-	COM_TimestampedLog( "  Mod_LoadVertNormals" );
-	Mod_LoadVertNormals();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadVertNormals");
+		COM_TimestampedLog( "  Mod_LoadVertNormals" );
+		Mod_LoadVertNormals();
+	}
 
-	COM_TimestampedLog( "  Mod_LoadVertNormalIndices" );
-	Mod_LoadVertNormalIndices();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadVertNormalIndices");
+		COM_TimestampedLog( "  Mod_LoadVertNormalIndices" );
+		Mod_LoadVertNormalIndices();
+	}
 
-#ifndef SWDS
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_LOADWORLDMODEL);
 #endif
 
-	// note leafs must load befor marksurfaces
-	COM_TimestampedLog( "  Mod_LoadLeafs" );
-	Mod_LoadLeafs();
+	{
+		// note leafs must load befor marksurfaces
+		MEM_ALLOC_CREDIT_("Mod_LoadLeafs");
+		COM_TimestampedLog( "  Mod_LoadLeafs" );
+		Mod_LoadLeafs();
+	}
 
-	COM_TimestampedLog( "  Mod_LoadMarksurfaces" );
-    Mod_LoadMarksurfaces();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadMarksurfaces");
+		COM_TimestampedLog( "  Mod_LoadMarksurfaces" );
+		Mod_LoadMarksurfaces();
+	}
 
-	COM_TimestampedLog( "  Mod_LoadNodes" );
-	Mod_LoadNodes();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadNodes");
+		COM_TimestampedLog( "  Mod_LoadNodes" );
+		Mod_LoadNodes();
+	}
 
-	COM_TimestampedLog( "  Mod_LoadLeafWaterData" );
-	Mod_LoadLeafWaterData();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadLeafWaterData");
+		COM_TimestampedLog( "  Mod_LoadLeafWaterData" );
+		Mod_LoadLeafWaterData();
+	}
 
-	COM_TimestampedLog( "  Mod_LoadCubemapSamples" );
-	Mod_LoadCubemapSamples();
-
-#ifndef SWDS
-	// UNDONE: Does the cmodel need worldlights?
-	COM_TimestampedLog( "  OverlayMgr()->LoadOverlays" );
-	OverlayMgr()->LoadOverlays();	
+#ifndef DEDICATED
+	{
+		// UNDONE: Does the cmodel need worldlights?
+		MEM_ALLOC_CREDIT_("OverlayMgr()->LoadOverlays");
+		COM_TimestampedLog( "  OverlayMgr()->LoadOverlays" );
+		OverlayMgr()->LoadOverlays();	
+	}
 #endif
 
-	COM_TimestampedLog( "  Mod_LoadLeafMinDistToWater" );
-	Mod_LoadLeafMinDistToWater();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadLeafMinDistToWater");
+		COM_TimestampedLog( "  Mod_LoadLeafMinDistToWater" );
+		Mod_LoadLeafMinDistToWater();
+	}
 
-#ifndef SWDS
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_LOADWORLDMODEL);
 #endif
 
-	COM_TimestampedLog( "  LUMP_CLIPPORTALVERTS" );
-	Mod_LoadLump( mod, 
-		LUMP_CLIPPORTALVERTS, 
-		va( "%s [%s]", m_szLoadName, "clipportalverts" ),
-		sizeof(m_worldBrushData.m_pClipPortalVerts[0]), 
-		(void**)&m_worldBrushData.m_pClipPortalVerts,
-		&m_worldBrushData.m_nClipPortalVerts );
+	{
+		MEM_ALLOC_CREDIT_("LUMP_CLIPPORTALVERTS");
+		COM_TimestampedLog( "  LUMP_CLIPPORTALVERTS" );
+		Mod_LoadLump( mod, 
+			LUMP_CLIPPORTALVERTS, 
+			va( "%s [%s]", m_szBaseName, "clipportalverts" ),
+			sizeof(m_worldBrushData.m_pClipPortalVerts[0]), 
+			(void**)&m_worldBrushData.m_pClipPortalVerts,
+			&m_worldBrushData.m_nClipPortalVerts );
+	}
 
-	COM_TimestampedLog( "  LUMP_AREAPORTALS" );
-	Mod_LoadLump( mod, 
-		LUMP_AREAPORTALS, 
-		va( "%s [%s]", m_szLoadName, "areaportals" ),
-		sizeof(m_worldBrushData.m_pAreaPortals[0]), 
-		(void**)&m_worldBrushData.m_pAreaPortals,
-		&m_worldBrushData.m_nAreaPortals );
+	{
+		MEM_ALLOC_CREDIT_("LUMP_AREAPORTALS");
+		COM_TimestampedLog( "  LUMP_AREAPORTALS" );
+		Mod_LoadLump( mod, 
+			LUMP_AREAPORTALS, 
+			va( "%s [%s]", m_szBaseName, "areaportals" ),
+			sizeof(m_worldBrushData.m_pAreaPortals[0]), 
+			(void**)&m_worldBrushData.m_pAreaPortals,
+			&m_worldBrushData.m_nAreaPortals );
+	}
 	
-	COM_TimestampedLog( "  LUMP_AREAS" );
-	Mod_LoadLump( mod, 
-		LUMP_AREAS, 
-		va( "%s [%s]", m_szLoadName, "areas" ),
-		sizeof(m_worldBrushData.m_pAreas[0]), 
-		(void**)&m_worldBrushData.m_pAreas,
-		&m_worldBrushData.m_nAreas );
-
-	COM_TimestampedLog( "  Mod_LoadWorldlights" );
-	if ( g_pMaterialSystemHardwareConfig->GetHDREnabled() && CMapLoadHelper::LumpSize( LUMP_WORLDLIGHTS_HDR ) > 0 )
 	{
-		CMapLoadHelper mlh( LUMP_WORLDLIGHTS_HDR );
-		Mod_LoadWorldlights( mlh, true );
-	}
-	else
-	{
-		CMapLoadHelper mlh( LUMP_WORLDLIGHTS );
-		Mod_LoadWorldlights( mlh, false );
+		MEM_ALLOC_CREDIT_("LUMP_AREAS");
+		COM_TimestampedLog( "  LUMP_AREAS" );
+		Mod_LoadLump( mod, 
+			LUMP_AREAS, 
+			va( "%s [%s]", m_szBaseName, "areas" ),
+			sizeof(m_worldBrushData.m_pAreas[0]), 
+			(void**)&m_worldBrushData.m_pAreas,
+			&m_worldBrushData.m_nAreas );
 	}
 
-	COM_TimestampedLog( "  Mod_LoadGameLumpDict" );
-	Mod_LoadGameLumpDict();
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadWorldlights");
+		COM_TimestampedLog( "  Mod_LoadWorldlights" );
+		if ( g_pMaterialSystemHardwareConfig->GetHDRType() != HDR_TYPE_NONE &&
+			CMapLoadHelper::LumpSize( LUMP_WORLDLIGHTS_HDR ) > 0 )
+		{
+			CMapLoadHelper mlh( LUMP_WORLDLIGHTS_HDR );
+			Mod_LoadWorldlights( mlh, true );
+		}
+		else
+		{
+			CMapLoadHelper mlh( LUMP_WORLDLIGHTS );
+			Mod_LoadWorldlights( mlh, false );
+		}
+	}
 
-	// load the portal information
-	// JAY: Disabled until we need this information.
-#if 0
-	Mod_LoadPortalVerts();
-	Mod_LoadClusterPortals();
-	Mod_LoadClusters();
-	Mod_LoadPortals();
-#endif
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadCubemapSamples");
+		COM_TimestampedLog( "  Mod_LoadCubemapSamples" );
+		Mod_LoadCubemapSamples();
+	}
 
-#ifndef SWDS
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadSimpleWorldModel");
+		COM_TimestampedLog( "  Mod_LoadSimpleWorldModel" );
+		Mod_LoadSimpleWorldModel( m_szBaseName );
+	}
+
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadGameLumpDict");
+		COM_TimestampedLog( "  Mod_LoadGameLumpDict" );
+		Mod_LoadGameLumpDict();
+	}
+
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_LOADWORLDMODEL);
 #endif
 
-	COM_TimestampedLog( "  Mod_LoadSubmodels" );
-	CUtlVector<mmodel_t> submodelList;
-	Mod_LoadSubmodels( submodelList );
+	{
+		MEM_ALLOC_CREDIT_("Mod_LoadSubmodels");
+		COM_TimestampedLog( "  Mod_LoadSubmodels" );
+		CUtlVector<mmodel_t> submodelList;
+		Mod_LoadSubmodels( submodelList );
 
-#ifndef SWDS
-	EngineVGui()->UpdateProgressBar(PROGRESS_LOADWORLDMODEL);
+#ifndef DEDICATED
+		EngineVGui()->UpdateProgressBar(PROGRESS_LOADWORLDMODEL);
 #endif
 
-	COM_TimestampedLog( "  SetupSubModels" );
-	SetupSubModels( mod, submodelList );
+		COM_TimestampedLog( "  SetupSubModels" );
+		SetupSubModels( mod, submodelList );
+	}
 
-	COM_TimestampedLog( "  RecomputeSurfaceFlags" );
-	RecomputeSurfaceFlags( mod );
+	{
+		MEM_ALLOC_CREDIT_("RecomputeSurfaceFlags");
+		COM_TimestampedLog( "  RecomputeSurfaceFlags" );
+		RecomputeSurfaceFlags( mod );
+	}
 
-#ifndef SWDS
+#ifndef DEDICATED
 	EngineVGui()->UpdateProgressBar(PROGRESS_LOADWORLDMODEL);
 #endif
+	{
+		MEM_ALLOC_CREDIT_("Map_VisClear");
+		COM_TimestampedLog( "  Map_VisClear" );
+		Map_VisClear();
+	}
 
-	COM_TimestampedLog( "  Map_VisClear" );
-	Map_VisClear();
-
-	COM_TimestampedLog( "  Map_SetRenderInfoAllocated" );
-	Map_SetRenderInfoAllocated( false );
-
-	// Close map file, etc.
-	CMapLoadHelper::Shutdown();
-
-	double elapsed = Plat_FloatTime() - startTime;
-	COM_TimestampedLog( "Map_LoadModel: Finish - loading took %.4f seconds", elapsed );
+	{
+		MEM_ALLOC_CREDIT_("Map_SetRenderInfoAllocated");
+		COM_TimestampedLog( "  Map_SetRenderInfoAllocated" );
+		Map_SetRenderInfoAllocated( false );
+	}
 }
 
 void CModelLoader::Map_UnloadCubemapSamples( model_t *mod )
@@ -4669,6 +4861,19 @@ void CModelLoader::Map_UnloadCubemapSamples( model_t *mod )
 	}
 }
 
+void CModelLoader::Map_UnloadSimpleWorldModel( model_t *mod )
+{
+	if ( g_pSimpleWorldModel )
+	{
+		UnloadModel( g_pSimpleWorldModel );
+	}
+	if ( g_pSimpleWorldModelWater )
+	{
+		UnloadModel( g_pSimpleWorldModelWater );
+	}
+	g_pSimpleWorldModel = NULL;
+	g_pSimpleWorldModelWater = NULL;
+}
 
 //-----------------------------------------------------------------------------
 // Recomputes surface flags
@@ -4744,19 +4949,21 @@ void CModelLoader::Map_UnloadModel( model_t *mod )
 	Assert( !( mod->nLoadFlags & FMODELLOADER_REFERENCEMASK ) );
 	mod->nLoadFlags &= ~FMODELLOADER_LOADED;
 	
-#ifndef SWDS
+#ifndef DEDICATED
 	OverlayMgr()->UnloadOverlays();
 #endif
 
 	DeallocateLightingData( &m_worldBrushData );
 
-#ifndef SWDS
+#ifndef DEDICATED
 	DispInfo_ReleaseMaterialSystemObjects( mod );
 #endif
 
+	Map_UnloadSimpleWorldModel( mod );
+
 	Map_UnloadCubemapSamples( mod );
 	
-#ifndef SWDS
+#ifndef DEDICATED
 	// Free decals in displacements.
 	R_DecalTerm( &m_worldBrushData, true );
 #endif
@@ -4842,7 +5049,7 @@ void CModelLoader::Sprite_LoadModel( model_t *mod )
 	// The hunk data is not used on the server
 	byte* pSprite = NULL;
 
-#ifndef SWDS
+#ifndef DEDICATED
 	if ( g_ClientDLL )
 	{
 		int nSize = g_ClientDLL->GetSpriteSize();
@@ -4894,7 +5101,7 @@ void CModelLoader::Sprite_UnloadModel( model_t *mod )
 		GL_UnloadMaterial( mat );
 	}
 
-#ifndef SWDS
+#ifndef DEDICATED
 	if ( g_ClientDLL && mod->sprite.sprite )
 	{
 		g_ClientDLL->ShutdownSprite( mod->sprite.sprite );
@@ -4912,10 +5119,10 @@ void CModelLoader::Sprite_UnloadModel( model_t *mod )
 //-----------------------------------------------------------------------------
 void CModelLoader::Studio_ReloadModels( CModelLoader::ReloadType_t reloadType )
 {
-#if !defined( SWDS )
+#if !defined( DEDICATED )
 	if ( g_ClientDLL )
 		g_ClientDLL->InvalidateMdlCache();
-#endif // SWDS
+#endif // DEDICATED
 	if ( serverGameDLL )
 		serverGameDLL->InvalidateMdlCache();
 
@@ -4928,11 +5135,12 @@ void CModelLoader::Studio_ReloadModels( CModelLoader::ReloadType_t reloadType )
 	// Flush out the model cache
 	// Don't flush vcollides since the vphysics system currently
 	// has no way of indicating they refer to vcollides
-	g_pMDLCache->Flush( (MDLCacheFlush_t) (MDLCACHE_FLUSH_ALL & (~MDLCACHE_FLUSH_VCOLLIDE)) );
+	g_pMDLCache->Flush( (MDLCacheFlush_t) (MDLCACHE_FLUSH_ALL & ~(MDLCACHE_FLUSH_IGNORELOCK|MDLCACHE_FLUSH_VCOLLIDE)) );
 
 	// Load the critical pieces now
 	// The model cache will re-populate as models render
-	FOR_EACH_MAP_FAST( m_Models, i )
+	int c = m_Models.Count();
+	for ( int i=0 ; i < c ; i++ )
 	{
 		model_t *pModel = m_Models[ i ].modelpointer;
 		if ( !IsLoaded( pModel ) )
@@ -4970,7 +5178,7 @@ void CModelLoader::DumpVCollideStats()
 {
 	int i;
 	CUtlSortVector< modelsize_t, CModelsize_Less > list;
-	for ( i = 0; (m_Models).IsUtlMap && i < (m_Models).MaxElement(); ++i ) if ( !(m_Models).IsValidIndex( i ) ) continue; else
+	for ( i = m_Models.Count(); --i >= 0; )
 	{
 		model_t *pModel = m_Models[ i ].modelpointer;
 		if ( pModel && pModel->type == mod_studio )
@@ -5070,7 +5278,6 @@ void CModelLoader::Studio_LoadModel( model_t *pModel, bool bTouchAllData )
 
 	// Get the studiohdr into the cache
 	studiohdr_t *pStudioHdr = g_pMDLCache->GetStudioHdr( pModel->studio );
-	(void) pStudioHdr;
 
 	// a preloaded model alrady has its physics data resident
 	if ( bLoadPhysics && !bPreLoaded )
@@ -5094,35 +5301,16 @@ void CModelLoader::Studio_LoadModel( model_t *pModel, bool bTouchAllData )
 	// this forces sync setup operations (materials/shaders) to build out now during load and not at runtime
 	double t1 = Plat_FloatTime();
 
-	// should already be NULL, but better safe than sorry
-	if ( pModel->ppMaterials )
-	{
-		free( pModel->ppMaterials - 1 );
-		pModel->ppMaterials = NULL;
-	}
-
 	IMaterial *pMaterials[128];
-	int nMaterials = Mod_GetModelMaterials( pModel, ARRAYSIZE( pMaterials ), pMaterials );
-
-	if ( pModel->nLoadFlags & FMODELLOADER_DYNAMIC )
+	int nMaterials = g_pStudioRender->GetMaterialList( pStudioHdr, ARRAYSIZE( pMaterials ), &pMaterials[0] );
+	for ( int i=0; i<nMaterials; i++ )
 	{
-		// Cache the material pointers so that we don't re-scan all the VMTs on dynamic unload
-		COMPILE_TIME_ASSERT( sizeof( intptr_t ) == sizeof( IMaterial * ) );
-		IMaterial **pMem = (IMaterial**) malloc( (1 + nMaterials) * sizeof( IMaterial* ) );
-		*(intptr_t*)pMem = nMaterials;
-		pModel->ppMaterials = pMem + 1;
-		for ( int i=0; i<nMaterials; i++ )
-		{
-			pModel->ppMaterials[i] = pMaterials[i];
-		}
+		// Up the reference to all of this model's materials (decremented during UnloadModel)
+		// otherwise the post-load purge will discard materials whose meshes are not yet in the cache.
+		pMaterials[i]->IncrementReferenceCount();
 	}
-
 	if ( nMaterials )
 	{
-		for ( int i=0; i<nMaterials; i++ )
-		{
-			pMaterials[i]->IncrementReferenceCount();
-		}
 		// track the refcount bump
 		pModel->nLoadFlags |= FMODELLOADER_TOUCHED_MATERIALS;
 	}
@@ -5144,14 +5332,9 @@ void CModelLoader::Studio_LoadModel( model_t *pModel, bool bTouchAllData )
 //-----------------------------------------------------------------------------
 void CModelLoader::Studio_UnloadModel( model_t *pModel )
 {
-	// Do not unload models that are still referenced by the dynamic system
-	if ( pModel->nLoadFlags & FMODELLOADER_DYNAMIC )
-	{
-		return;
-	}
-
 	if ( pModel->nLoadFlags & FMODELLOADER_TOUCHED_MATERIALS )
 	{
+		// remove the added reference to all of this model's materials
 		IMaterial *pMaterials[128];
 		int nMaterials = Mod_GetModelMaterials( pModel, ARRAYSIZE( pMaterials ), &pMaterials[0] );
 		for ( int j=0; j<nMaterials; j++ )
@@ -5164,7 +5347,7 @@ void CModelLoader::Studio_UnloadModel( model_t *pModel )
 	// leave these flags alone since we are going to return from alt-tab at some point.
 	//	Assert( !( mod->needload & FMODELLOADER_REFERENCEMASK ) );
 	pModel->nLoadFlags &= ~( FMODELLOADER_LOADED | FMODELLOADER_LOADED_BY_PRELOAD );
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		// 360 doesn't need to keep the reference flags, but the PC does
 		pModel->nLoadFlags &= ~FMODELLOADER_REFERENCEMASK;
@@ -5177,12 +5360,6 @@ void CModelLoader::Studio_UnloadModel( model_t *pModel )
 
 	// the refcounts must be as expected, or evil latent bugs will occur
 	Assert( InEditMode() || ( nRef == 0 ) );
-
-	if ( pModel->ppMaterials )
-	{
-		free( pModel->ppMaterials - 1 );
-		pModel->ppMaterials = NULL;
-	}
 
 	pModel->studio = MDLHANDLE_INVALID;
 	pModel->type = mod_bad;
@@ -5206,8 +5383,12 @@ void CModelLoader::SetWorldModel( model_t *mod )
 void CModelLoader::ClearWorldModel( void )
 {
 	m_pWorldModel = NULL;
-	memset( &m_worldBrushData, 0, sizeof(m_worldBrushData) );
+
 	m_InlineModels.Purge();
+
+	// zero out the world brush data and restore any embedded pointers
+	memset( &m_worldBrushData, 0, sizeof( m_worldBrushData ) );
+	m_worldBrushData.m_pLightingDataStack = &m_WorldLightingDataStack;
 }
 
 //-----------------------------------------------------------------------------
@@ -5305,8 +5486,8 @@ void CModelLoader::Map_LoadDisplacements( model_t *pModel, bool bRestoring )
 		return;
 	}
 	
-	Q_FileBase( pModel->strName, m_szLoadName, sizeof( m_szLoadName ) );
-	CMapLoadHelper::Init( pModel, m_szLoadName );
+	Q_FileBase( pModel->strName, m_szBaseName, sizeof( m_szBaseName ) );
+	CMapLoadHelper::Init( pModel, m_szBaseName );
 
     DispInfo_LoadDisplacements( pModel, bRestoring );
 
@@ -5320,7 +5501,8 @@ void CModelLoader::Map_LoadDisplacements( model_t *pModel, bool bRestoring )
 void CModelLoader::Print( void )
 {
 	ConMsg( "Models:\n" );
-	FOR_EACH_MAP_FAST( m_Models, i )
+	int c = m_Models.Count();
+	for ( int i = 0; i < c; i++ )
 	{
 		model_t *pModel = m_Models[i].modelpointer;
 		if ( pModel->type == mod_studio || pModel->type == mod_bad )
@@ -5338,48 +5520,12 @@ void CModelLoader::Print( void )
 }
 
 //-----------------------------------------------------------------------------
-// Callback for UpdateOrCreate utility function - swaps a bsp.
-//-----------------------------------------------------------------------------
-#if defined( _X360 )
-static bool BSPCreateCallback( const char *pSourceName, const char *pTargetName, const char *pPathID, void *pExtraData )
-{
-	// load the bsppack dll
-	IBSPPack *iBSPPack = NULL;
-	CSysModule *pmodule = g_pFullFileSystem->LoadModule( "bsppack" );
-	if ( pmodule )
-	{
-		CreateInterfaceFn factory = Sys_GetFactory( pmodule );
-		if ( factory )
-		{
-			iBSPPack = ( IBSPPack * )factory( IBSPPACK_VERSION_STRING, NULL );
-		}
-	}
-	if( !iBSPPack )
-	{
-		Warning( "Can't load bsppack.dll - unable to swap bsp.\n" );
-		return false;
-	}
-
-	bool bOk = true;
-	if ( !iBSPPack->SwapBSPFile( g_pFileSystem, pSourceName, pTargetName, IsX360(), ConvertVTFTo360Format, NULL, NULL ) )
-	{
-		bOk = false;
-		Warning( "Failed to create %s\n", pTargetName );
-	}
-
-	Sys_UnloadModule( pmodule );
-
-	return bOk;
-}
-#endif
-
-//-----------------------------------------------------------------------------
 // Calls utility function to create .360 version of a file.
 //-----------------------------------------------------------------------------
 int CModelLoader::UpdateOrCreate( const char *pSourceName, char *pTargetName, int targetLen, bool bForce )
 {
-#if defined( _X360 )
-	return ::UpdateOrCreate( pSourceName, pTargetName, targetLen, NULL, BSPCreateCallback, bForce );
+#if defined( _GAMECONSOLE )
+	return ::UpdateOrCreate( pSourceName, pTargetName, targetLen, NULL, NULL, bForce );
 #else
 	return UOC_NOT_CREATED;
 #endif
@@ -5390,11 +5536,11 @@ int CModelLoader::UpdateOrCreate( const char *pSourceName, char *pTargetName, in
 // Input  : *mapname - 
 // Output : Returns true on success, false on failure.
 //-----------------------------------------------------------------------------
-bool CModelLoader::Map_IsValid( char const *pMapFile, bool bQuiet /* = false */ )
+bool CModelLoader::Map_IsValid( char const *pBaseMapName, bool bQuiet /* = false */ )
 {
-	static char	s_szLastMapFile[MAX_PATH] = { 0 };
+	static char	s_szBaseMapName[32];
 
-	if ( !pMapFile || !pMapFile[0] )
+	if ( !pBaseMapName || !pBaseMapName[0] )
 	{
 		if ( !bQuiet )
 		{
@@ -5403,66 +5549,24 @@ bool CModelLoader::Map_IsValid( char const *pMapFile, bool bQuiet /* = false */ 
 		return false;
 	}
 
-	char szMapFile[MAX_PATH] = { 0 };
-	V_strncpy( szMapFile, pMapFile, sizeof( szMapFile ) );
-
-	if ( IsX360() && !V_stricmp( szMapFile, s_szLastMapFile ) )
+	if ( IsGameConsole() && !V_stricmp( pBaseMapName, s_szBaseMapName ) )
 	{
 		// already been checked, no reason to do multiple i/o validations
 		return true;
 	}
 
-	// Blacklist some characters
-	// - Don't allow characters not allowed on all supported platforms for consistency
-	// - Don't allow quotes or ;"' as defense-in-depth against script abuses (and, no real reason for mapnames to use these)
-	const char *pBaseFileName = V_UnqualifiedFileName( pMapFile );
-	bool bIllegalChar = false;
-	for (; pBaseFileName && *pBaseFileName; pBaseFileName++ )
-	{
-		// ASCII control characters (codepoints <= 31) illegal in windows filenames
-		if ( *pBaseFileName <= (char)31 )
-			bIllegalChar = true;
-
-		switch ( *pBaseFileName )
-		{
-			// Illegal in windows filenames, don't allow on any platform
-			case '<': case '>': case ':': case '"': case '/': case '\\':
-			case '|': case '?': case '*':
-				bIllegalChar = true;
-			// Additional special characters in source engine commands, defense-in-depth against things that might be
-			// composing commands with map names (though they really shouldn't be)
-			case ';': case '\'':
-				bIllegalChar = true;
-			default: break;
-		}
-	}
-
-	if ( bIllegalChar )
-	{
-		Assert( !"Map with illegal characters in filename" );
-		Warning( "Map with illegal characters in filename\n" );
-		return false;
-	}
-
 	FileHandle_t mapfile;
+	char mapname[MAX_PATH];
+	V_snprintf( mapname, sizeof( mapname ), "maps/%s.bsp", pBaseMapName );
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		char szMapName360[MAX_PATH];
-		UpdateOrCreate( szMapFile, szMapName360, sizeof( szMapName360 ), false );
-		V_strcpy_safe( szMapFile, szMapName360 );
+		UpdateOrCreate( mapname, szMapName360, sizeof( szMapName360 ), false );
+		Q_strncpy( mapname, szMapName360, sizeof( mapname ) );
 	}
 
-	bool bHaveBspFormatInPath = strstr(szMapFile, ".bsp");
-	bool bHaveMapsInPath = strstr(szMapFile, "maps/");
-
-	if( !bHaveMapsInPath )
-		snprintf(szMapFile, sizeof(szMapFile), "maps/%s", pMapFile);
-
-	if( !bHaveBspFormatInPath )
-		strncat(szMapFile, ".bsp", sizeof(szMapFile));
-
-	mapfile = g_pFileSystem->OpenEx( szMapFile, "rb", IsX360() ? FSOPEN_NEVERINPACK : 0, "GAME" );
+	mapfile = g_pFileSystem->OpenEx( mapname, "rb", IsGameConsole() ? FSOPEN_NEVERINPACK : 0, "GAME" );
 	if ( mapfile != FILESYSTEM_INVALID_HANDLE )
 	{
 		dheader_t header;
@@ -5474,14 +5578,14 @@ bool CModelLoader::Map_IsValid( char const *pMapFile, bool bQuiet /* = false */ 
 		{
 			if ( header.version >= MINBSPVERSION && header.version <= BSPVERSION )
 			{
-				V_strncpy( s_szLastMapFile, szMapFile, sizeof( s_szLastMapFile ) );
+				V_strncpy( s_szBaseMapName, pBaseMapName, sizeof( s_szBaseMapName ) );
 				return true;
 			}
 			else
 			{
 				if ( !bQuiet )
 				{
-					Warning( "CModelLoader::Map_IsValid:  Map '%s' bsp version %i, expecting %i\n", szMapFile, header.version, BSPVERSION );
+					Warning( "CModelLoader::Map_IsValid:  Map '%s' bsp version %i, expecting %i\n", mapname, header.version, BSPVERSION );
 				}
 
 			}
@@ -5490,7 +5594,7 @@ bool CModelLoader::Map_IsValid( char const *pMapFile, bool bQuiet /* = false */ 
 		{
 			if ( !bQuiet )
 			{
-				Warning( "CModelLoader::Map_IsValid: '%s' is not a valid BSP file\n", szMapFile );
+				Warning( "CModelLoader::Map_IsValid: '%s' is not a valid BSP file\n", mapname );
 			}
 		}
 	}
@@ -5498,14 +5602,14 @@ bool CModelLoader::Map_IsValid( char const *pMapFile, bool bQuiet /* = false */ 
 	{
 		if ( !bQuiet )
 		{
-			Warning( "CModelLoader::Map_IsValid:  No such map '%s'\n", szMapFile );
+			Warning( "CModelLoader::Map_IsValid:  No such map '%s'\n", mapname );
 		}
 	}
 
 	// Get outta here if we are checking vidmemstats.
 	if ( CommandLine()->CheckParm( "-dumpvidmemstats" ) )
 	{
-		Cbuf_AddText( "quit\n" );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "quit\n" );
 	}
 
 	return false;
@@ -5530,7 +5634,7 @@ modtype_t CModelLoader::GetTypeFromName( const char *pModelName )
 	const char *pExt = V_GetFileExtension( pModelName );
 	if ( pExt )
 	{
-		if ( !V_stricmp( pExt, "spr" ) || !V_stricmp( pExt, "vmt" )  )
+		if ( !V_stricmp( pExt, "spr" ) || !V_stricmp( pExt, "vmt" ) || !V_stricmp( pExt, "avi" ) || !V_stricmp( pExt, "bik" ) )
 		{
 			return mod_sprite;
 		}
@@ -5541,10 +5645,6 @@ modtype_t CModelLoader::GetTypeFromName( const char *pModelName )
 		else if ( !V_stricmp( pExt, "mdl" ) )
 		{
 			return mod_studio;
-		}
-		else if ( g_pVideo != NULL && g_pVideo->LocateVideoSystemForPlayingFile( pModelName) != VideoSystem::NONE )		// video sprite
-		{
-			return mod_sprite;
 		}
 	}
 
@@ -5580,13 +5680,16 @@ void CModelLoader::UnloadModel( model_t *pModel )
 	switch ( pModel->type )
 	{
 	case mod_brush:
-		// Let it free data or call destructors..
+		// Let it free data and call destructors.
 		Map_UnloadModel( pModel );
 
 		// Remove from file system
 		g_pFileSystem->RemoveSearchPath( pModel->strName, "GAME" );
 
-		m_szActiveMapName[0] = '\0';
+		// Remove from file system
+		char szNameOnDisk[MAX_PATH];
+		GetMapPathNameOnDisk( szNameOnDisk, pModel->strName, sizeof( szNameOnDisk ) );
+		g_pFileSystem->RemoveSearchPath( szNameOnDisk, "GAME" );
 		break;
 
 	case mod_studio:
@@ -5597,487 +5700,12 @@ void CModelLoader::UnloadModel( model_t *pModel )
 		Sprite_UnloadModel( pModel );
 		break;
 	}
-}
-
-const char *CModelLoader::GetActiveMapName( void )
-{
-	return m_szActiveMapName;
-}
-
-model_t *CModelLoader::GetDynamicModel( const char *name, bool bClientOnly )
-{
-	if ( !name || !name[0] )
+	if ( pModel->m_pKeyValues )
 	{
-		name = "models/empty.mdl";
-	}
-
-	Assert( V_strnicmp( name, "models/", 7 ) == 0 && V_strstr( name, ".mdl" ) != NULL );
-
-	model_t *pModel = FindModel( name );
-	Assert( pModel );
-
-	CDynamicModelInfo &dyn = m_DynamicModels[ m_DynamicModels.Insert( pModel ) ]; // Insert returns existing if key is already set
-	if ( dyn.m_nLoadFlags == CDynamicModelInfo::INVALIDFLAG )
-	{
-		dyn.m_nLoadFlags = 0;
-		DynamicModelDebugMsg( "model %p [%s] registered\n", pModel, pModel->strName.String() );
-	}
-	dyn.m_uLastTouchedMS_Div256 = Plat_MSTime() >> 8;
-
-	return pModel;
-}
-
-void CModelLoader::UpdateDynamicModelLoadQueue()
-{
-	if ( mod_dynamicloadpause.GetBool() )
-		return;
-
-	static double s_LastDynamicLoadTime = 0.0;
-	if ( mod_dynamicloadthrottle.GetFloat() > 0 && Plat_FloatTime() < s_LastDynamicLoadTime + mod_dynamicloadthrottle.GetFloat() )
-		return;
-
-	if ( m_bDynamicLoadQueueHeadActive )
-	{
-		Assert( m_DynamicModelLoadQueue.Count() >= 1 );
-		MaterialLock_t matLock = g_pMaterialSystem->Lock(); // ASDFADFASFASEGAafliejsfjaslaslgsaigas
-		bool bComplete = g_pQueuedLoader->CompleteDynamicLoad();
-		g_pMaterialSystem->Unlock(matLock);
-
-		if ( bComplete )
-		{
-			model_t *pModel = m_DynamicModelLoadQueue[0];
-			m_DynamicModelLoadQueue.Remove(0);
-			m_bDynamicLoadQueueHeadActive = false;
-
-			Assert( pModel->nLoadFlags & FMODELLOADER_DYNAMIC );
-			Assert( pModel->type == mod_bad || ( pModel->nLoadFlags & (FMODELLOADER_LOADED | FMODELLOADER_LOADED_BY_PRELOAD) ) );
-			(void) LoadModel( pModel, NULL );
-			Assert( pModel->type == mod_studio );
-
-			UtlHashHandle_t hDyn = m_DynamicModels.Find( pModel );
-			Assert( hDyn != m_DynamicModels.InvalidHandle() );
-			if ( hDyn != m_DynamicModels.InvalidHandle() )
-			{
-				CDynamicModelInfo &dyn = m_DynamicModels[hDyn];
-				Assert( dyn.m_nLoadFlags & CDynamicModelInfo::QUEUED );
-				Assert( dyn.m_nLoadFlags & CDynamicModelInfo::LOADING );
-
-				dyn.m_nLoadFlags &= ~( CDynamicModelInfo::QUEUED | CDynamicModelInfo::LOADING );
-
-				g_pMDLCache->LockStudioHdr( pModel->studio );
-				dyn.m_nLoadFlags |= CDynamicModelInfo::CLIENTREADY;
-
-				dyn.m_uLastTouchedMS_Div256 = Plat_MSTime() >> 8;
-
-				FinishDynamicModelLoadIfReady( &dyn, pModel );
-			}
-
-			// do the clean up after we're actually done
-			// we keep some file cache around to make sure that LoadModel doesn't do blocking load
-			g_pQueuedLoader->CleanupDynamicLoad();
-			
-			s_LastDynamicLoadTime = Plat_FloatTime();
-		}
-	}
-
-	// If we're not working, and we have work to do, and the queued loader is open for business...
-	if ( !m_bDynamicLoadQueueHeadActive && m_DynamicModelLoadQueue.Count() > 0 && g_pQueuedLoader->IsFinished() )
-	{
-		model_t *pModel = m_DynamicModelLoadQueue[0];
-		UtlHashHandle_t hDyn = m_DynamicModels.Find( pModel );
-		Assert( hDyn != m_DynamicModels.InvalidHandle() );
-		if ( hDyn != m_DynamicModels.InvalidHandle() )
-		{
-			m_bDynamicLoadQueueHeadActive = true;
-
-			CDynamicModelInfo &dyn = m_DynamicModels[hDyn];
-			Assert( dyn.m_nLoadFlags & CDynamicModelInfo::QUEUED );
-			Assert( !(dyn.m_nLoadFlags & CDynamicModelInfo::LOADING) );
-			Assert( !(dyn.m_nLoadFlags & CDynamicModelInfo::CLIENTREADY) );
-			dyn.m_nLoadFlags |= CDynamicModelInfo::LOADING;
-
-			// the queued loader is very ... particular about path names. it doesn't like leading "models/"
-			const char* pName = pModel->strName;
-			if ( V_strnicmp( pName, "models", 6 ) == 0 && ( pName[6] == '/' || pName[6] == '\\' ) )
-			{
-				pName += 7;
-			}
-
-			MaterialLock_t matLock = g_pMaterialSystem->Lock();
-			g_pQueuedLoader->DynamicLoadMapResource( pName, NULL, NULL, NULL );
-			g_pMaterialSystem->Unlock(matLock);
-		}
-		else
-		{
-			m_DynamicModelLoadQueue.Remove(0);
-		}
+		pModel->m_pKeyValues->deleteThis();
+		pModel->m_pKeyValues = NULL;
 	}
 }
-
-void CModelLoader::FinishDynamicModelLoadIfReady( CDynamicModelInfo *pDyn, model_t *pModel )
-{
-	CDynamicModelInfo &dyn = *pDyn;
-	if ( ( dyn.m_nLoadFlags & CDynamicModelInfo::CLIENTREADY ) )
-	{
-		if ( !( dyn.m_nLoadFlags & CDynamicModelInfo::SERVERLOADING ) )
-		{
-			// There ought to be a better way to plumb this through, but this should be ok...
-			if ( sv.GetDynamicModelsTable() )
-			{
-				int netidx = sv.GetDynamicModelsTable()->FindStringIndex( pModel->strName );
-				if ( netidx != INVALID_STRING_INDEX )
-				{
-					char nIsLoaded = 1;
-					sv.GetDynamicModelsTable()->SetStringUserData( netidx, 1, &nIsLoaded );
-				}
-			}
-
-			DynamicModelDebugMsg( "model %p [%s] loaded\n", pModel, pModel->strName.String() );
-
-			dyn.m_nLoadFlags |= CDynamicModelInfo::ALLREADY;
-
-			// Reverse order; UnregisterModelLoadCallback does a FastRemove that swaps from back
-			for ( int i = dyn.m_Callbacks.Count()-1; i >= 0; --i )
-			{
-				uintptr_t callbackID = dyn.m_Callbacks[ i ];
-				bool bClientOnly = (bool)(callbackID & 1);
-				IModelLoadCallback* pCallback = ( IModelLoadCallback* )( callbackID & ~1 );
-				UnregisterModelLoadCallback( pModel, bClientOnly, pCallback );
-				pCallback->OnModelLoadComplete( pModel );
-			}
-		}
-		else
-		{
-			// Reverse order; UnregisterModelLoadCallback does a FastRemove that swaps from back
-			for ( int i = dyn.m_Callbacks.Count()-1; i >= 0; --i )
-			{
-				uintptr_t callbackID = dyn.m_Callbacks[ i ];
-				bool bClientOnly = (bool)(callbackID & 1);
-				IModelLoadCallback* pCallback = ( IModelLoadCallback* )( callbackID & ~1 );
-				if ( bClientOnly )
-				{
-					UnregisterModelLoadCallback( pModel, true, pCallback );
-					pCallback->OnModelLoadComplete( pModel );
-				}
-			}
-		}
-	}
-}
-
-bool CModelLoader::RegisterModelLoadCallback( model_t *pModel, bool bClientOnly, IModelLoadCallback *pCallback, bool bCallImmediatelyIfLoaded )
-{
-	UtlHashHandle_t hDyn = m_DynamicModels.Find( pModel );
-	Assert( hDyn != m_DynamicModels.InvalidHandle() );
-	if ( hDyn == m_DynamicModels.InvalidHandle() )
-		return false;
-
-	Assert( ((uintptr_t)pCallback & 1) == 0 );
-	uintptr_t callbackID = (uintptr_t)pCallback | (uintptr_t)bClientOnly;
-
-	int readyFlag = bClientOnly ? CDynamicModelInfo::CLIENTREADY : CDynamicModelInfo::ALLREADY;
-	CDynamicModelInfo &dyn = m_DynamicModels[ hDyn ];
-	AssertMsg( dyn.m_iRefCount > 0, "RegisterModelLoadCallback requires non-zero model refcount" );
-	if ( dyn.m_nLoadFlags & readyFlag )
-	{
-		if ( !bCallImmediatelyIfLoaded )
-			return false;
-
-		pCallback->OnModelLoadComplete( pModel );
-	}
-	else
-	{
-		if ( !dyn.m_Callbacks.HasElement( callbackID ) )
-		{
-			dyn.m_Callbacks.AddToTail( callbackID );
-			// Set registration count for callback pointer
-			m_RegisteredDynamicCallbacks[ m_RegisteredDynamicCallbacks.Insert( callbackID, 0 ) ]++;
-		}
-	}
-
-	return true;
-}
-
-bool CModelLoader::IsDynamicModelLoading( model_t *pModel, bool bClientOnly )
-{
-	Assert( pModel->nLoadFlags & FMODELLOADER_DYNAMIC );
-	UtlHashHandle_t hDyn = m_DynamicModels.Find( pModel );
-	Assert( hDyn != m_DynamicModels.InvalidHandle() );
-	if ( hDyn != m_DynamicModels.InvalidHandle() )
-	{
-		CDynamicModelInfo &dyn = m_DynamicModels[ hDyn ];
-		AssertMsg( dyn.m_iRefCount > 0, "dynamic model state cannot be queried with zero refcount" );
-		if ( dyn.m_iRefCount > 0 )
-		{
-			int readyFlag = bClientOnly ? CDynamicModelInfo::CLIENTREADY : CDynamicModelInfo::ALLREADY;
-			return !( dyn.m_nLoadFlags & readyFlag );
-		}
-	}
-	return false;
-}
-
-void CModelLoader::AddRefDynamicModel( model_t *pModel, bool bClientSideRef  )
-{
-	extern IVModelInfo* modelinfo;
-
-	UtlHashHandle_t hDyn = m_DynamicModels.Insert( pModel );
-	CDynamicModelInfo& dyn = m_DynamicModels[ hDyn ];
-	dyn.m_iRefCount++;
-	dyn.m_iClientRefCount += ( bClientSideRef ? 1 : 0 );
-	Assert( dyn.m_iRefCount > 0 );
-
-	DynamicModelDebugMsg( "model %p [%s] addref %d (%d)\n", pModel, pModel->strName.String(), dyn.m_iRefCount, dyn.m_iClientRefCount );
-
-	if ( !( dyn.m_nLoadFlags & ( CDynamicModelInfo::QUEUED | CDynamicModelInfo::CLIENTREADY ) ) )
-	{
-		QueueDynamicModelLoad( &dyn, pModel );
-
-		// Try to kick it off asap if we aren't already busy.
-		if ( !m_bDynamicLoadQueueHeadActive )
-		{
-			UpdateDynamicModelLoadQueue();
-		}
-	}
-}
-
-void CModelLoader::ReleaseDynamicModel( model_t *pModel, bool bClientSideRef )
-{
-	Assert( pModel->nLoadFlags & FMODELLOADER_DYNAMIC );
-	UtlHashHandle_t hDyn = m_DynamicModels.Find( pModel );
-	Assert( hDyn != m_DynamicModels.InvalidHandle() );
-	if ( hDyn != m_DynamicModels.InvalidHandle() )
-	{
-		CDynamicModelInfo &dyn = m_DynamicModels[ hDyn ];
-		Assert( dyn.m_iRefCount > 0 );
-		if ( dyn.m_iRefCount > 0 )
-		{
-			DynamicModelDebugMsg( "model %p [%s] release %d (%dc)\n", pModel, pModel->strName.String(), dyn.m_iRefCount, dyn.m_iClientRefCount );
-			dyn.m_iRefCount--;
-			dyn.m_iClientRefCount -= ( bClientSideRef ? 1 : 0 );
-			Assert( dyn.m_iClientRefCount >= 0 );
-			if ( dyn.m_iClientRefCount < 0 )
-				dyn.m_iClientRefCount = 0;
-			dyn.m_uLastTouchedMS_Div256 = Plat_MSTime() >> 8;
-		}
-	}
-}
-
-void CModelLoader::UnregisterModelLoadCallback( model_t *pModel, bool bClientOnly, IModelLoadCallback *pCallback )
-{
-	Assert( ((uintptr_t)pCallback & 1) == 0 );
-	uintptr_t callbackID = (uintptr_t)pCallback | (uintptr_t)bClientOnly;
-	if ( int *pCallbackRegistrationCount = m_RegisteredDynamicCallbacks.GetPtr( callbackID ) )
-	{
-		if ( pModel )
-		{
-			UtlHashHandle_t i = m_DynamicModels.Find( pModel );
-			if ( i != m_DynamicModels.InvalidHandle() )
-			{
-				CDynamicModelInfo &dyn = m_DynamicModels[ i ];
-				if ( dyn.m_Callbacks.FindAndFastRemove( callbackID ) )
-				{
-					if ( dyn.m_Callbacks.Count() == 0 )
-					{
-						dyn.m_Callbacks.Purge();
-					}
-					if ( --(*pCallbackRegistrationCount) == 0 )
-					{
-						m_RegisteredDynamicCallbacks.Remove( callbackID );
-						return;
-					}
-				}
-			}
-		}
-		else
-		{
-			for ( UtlHashHandle_t i = m_DynamicModels.FirstHandle(); i != m_DynamicModels.InvalidHandle(); i = m_DynamicModels.NextHandle(i) )
-			{
-				CDynamicModelInfo &dyn = m_DynamicModels[ i ];
-				if ( dyn.m_Callbacks.FindAndFastRemove( callbackID ) )
-				{
-					if ( dyn.m_Callbacks.Count() == 0 )
-					{
-						dyn.m_Callbacks.Purge();
-					}
-					if ( --(*pCallbackRegistrationCount) == 0 )
-					{
-						m_RegisteredDynamicCallbacks.Remove( callbackID );
-						return;
-					}
-				}
-			}
-		}
-	}
-}
-
-void CModelLoader::QueueDynamicModelLoad( CDynamicModelInfo *dyn, model_t *mod )
-{
-	Assert( !(dyn->m_nLoadFlags & CDynamicModelInfo::QUEUED) );
-	// Client-side entities have priority over server-side entities
-	// because they are more likely to be used in UI elements. --henryg
-	if ( dyn->m_iClientRefCount > 0 && m_DynamicModelLoadQueue.Count() > 1 )
-	{
-		m_DynamicModelLoadQueue.InsertAfter( 0, mod );
-	}
-	else
-	{
-		m_DynamicModelLoadQueue.AddToTail( mod );
-	}
-	dyn->m_nLoadFlags |= CDynamicModelInfo::QUEUED;
-	mod->nLoadFlags |= ( dyn->m_iClientRefCount > 0 ? FMODELLOADER_DYNCLIENT : FMODELLOADER_DYNSERVER );
-}
-
-bool CModelLoader::CancelDynamicModelLoad( CDynamicModelInfo *dyn, model_t *mod )
-{
-	int i = m_DynamicModelLoadQueue.Find( mod );
-	Assert( (i < 0) == !(dyn->m_nLoadFlags & CDynamicModelInfo::QUEUED) );
-	if ( i >= 0 )
-	{
-		if ( i == 0 && m_bDynamicLoadQueueHeadActive )
-		{
-			Assert( dyn->m_nLoadFlags & CDynamicModelInfo::LOADING );
-			// can't remove head of queue
-			return false;
-		}
-		else
-		{
-			Assert( dyn->m_nLoadFlags & CDynamicModelInfo::QUEUED );
-			Assert( !(dyn->m_nLoadFlags & CDynamicModelInfo::LOADING) );
-			m_DynamicModelLoadQueue.Remove( i );
-			dyn->m_nLoadFlags &= ~CDynamicModelInfo::QUEUED;
-			mod->nLoadFlags &= ~FMODELLOADER_DYNAMIC;
-			return true;
-		}
-	}
-	return false;
-}
-
-void CModelLoader::InternalUpdateDynamicModels( bool bIgnoreTime )
-{
-	const uint now = Plat_MSTime();
-	const uint delay = bIgnoreTime ? 0 : (int)( clamp( mod_dynamicunloadtime.GetFloat(), 1.f, 600.f ) * 1000 );
-
-	UpdateDynamicModelLoadQueue();
-
-#ifdef _DEBUG
-	extern CNetworkStringTableContainer *networkStringTableContainerServer;
-	bool bPrevStringTableLockState = networkStringTableContainerServer->Lock( false );
-#endif
-
-	// Scan for models to unload. TODO: accelerate with a "models to potentially unload" list?
-	UtlHashHandle_t i = m_DynamicModels.FirstHandle();
-	while ( i != m_DynamicModels.InvalidHandle() )
-	{
-		model_t *pModel = m_DynamicModels.Key( i );
-		CDynamicModelInfo& dyn = m_DynamicModels[ i ];
-
-		// UNLOAD THIS MODEL if zero refcount and not currently loading, and either timed out or never loaded
-		if ( dyn.m_iRefCount <= 0 && !(dyn.m_nLoadFlags & CDynamicModelInfo::LOADING) &&
-			 ( ( now - (dyn.m_uLastTouchedMS_Div256 << 8) ) >= delay || !( dyn.m_nLoadFlags & CDynamicModelInfo::CLIENTREADY ) ) )
-		{
-			// Remove from load queue
-			if ( dyn.m_nLoadFlags & CDynamicModelInfo::QUEUED )
-			{
-				if ( !CancelDynamicModelLoad( &dyn, pModel ) )
-				{
-					// Couldn't remove from queue, advance to next entry and do not remove
-					i = m_DynamicModels.NextHandle(i);
-					continue;
-				}
-			}
-
-			// Unlock studiohdr_t
-			if ( dyn.m_nLoadFlags & CDynamicModelInfo::CLIENTREADY )
-			{
-				g_pMDLCache->UnlockStudioHdr( pModel->studio );
-			}
-
-			// There ought to be a better way to plumb this through, but this should be ok...
-			if ( sv.GetDynamicModelsTable() )
-			{
-				int netidx = sv.GetDynamicModelsTable()->FindStringIndex( pModel->strName );
-				if ( netidx != INVALID_STRING_INDEX )
-				{
-					char nIsLoaded = 0;
-					sv.GetDynamicModelsTable()->SetStringUserData( netidx, 1, &nIsLoaded );
-				}
-			}
-
-			if ( pModel->nLoadFlags & FMODELLOADER_DYNAMIC )
-			{
-				pModel->nLoadFlags &= ~FMODELLOADER_DYNAMIC;
-				// Actually unload the model if all system references are gone
-				if ( pModel->nLoadFlags & FMODELLOADER_REFERENCEMASK )
-				{
-					DynamicModelDebugMsg( "model %p [%s] unload - deferred: non-dynamic reference\n", pModel, pModel->strName.String() );
-				}
-				else
-				{
-					DynamicModelDebugMsg( "model %p [%s] unload\n", pModel, pModel->strName.String() );
-					
-					Studio_UnloadModel( pModel );
-
-					if ( mod_dynamicunloadtextures.GetBool() )
-					{
-						materials->UncacheUnusedMaterials( false );
-					}
-				}
-			}
-
-			// Remove from table, advance to next entry
-			i = m_DynamicModels.RemoveAndAdvance(i);
-			continue;
-		}
-
-		// Advance to next entry in table
-		i = m_DynamicModels.NextHandle(i);
-	}
-
-#ifdef _DEBUG
-	networkStringTableContainerServer->Lock( bPrevStringTableLockState );
-#endif
-}
-
-void CModelLoader::Client_OnServerModelStateChanged( model_t *pModel, bool bServerLoaded )
-{
-#ifndef SWDS
-	// Listen server don't distinguish between server and client ready, never use SERVERLOADING flag
-	if ( sv.IsActive() ) 
-		return;
-
-	UtlHashHandle_t i = m_DynamicModels.Find( pModel );
-	if ( i != m_DynamicModels.InvalidHandle() )
-	{
-		CDynamicModelInfo &dyn = m_DynamicModels[i];
-		if ( !bServerLoaded )
-		{
-			if ( dyn.m_nLoadFlags & CDynamicModelInfo::ALLREADY )
-				DynamicModelDebugMsg( "dynamic model [%s] loaded on client but not server! is this bad? unknown...", pModel->strName.String() );
-			dyn.m_nLoadFlags &= ~CDynamicModelInfo::ALLREADY;
-			dyn.m_nLoadFlags |= CDynamicModelInfo::SERVERLOADING;
-		}
-		else
-		{
-			dyn.m_nLoadFlags &= ~CDynamicModelInfo::SERVERLOADING;
-			FinishDynamicModelLoadIfReady( &dyn, pModel );
-		}
-	}
-#endif
-}
-
-void CModelLoader::ForceUnloadNonClientDynamicModels()
-{
-	UtlHashHandle_t i = m_DynamicModels.FirstHandle();
-	while ( i != m_DynamicModels.InvalidHandle() )
-	{
-		CDynamicModelInfo &dyn = m_DynamicModels[i];
-		dyn.m_iRefCount = dyn.m_iClientRefCount;
-		i = m_DynamicModels.NextHandle( i );
-	}
-
-	// Flush everything
-	InternalUpdateDynamicModels( true );
-}
-
 
 // reconstruct the ambient lighting for a leaf at the given position in worldspace
 void Mod_LeafAmbientColorAtPos( Vector *pOut, const Vector &pos, int leafIndex )
@@ -6128,7 +5756,27 @@ void Mod_LeafAmbientColorAtPos( Vector *pOut, const Vector &pos, int leafIndex )
 	}
 }
 
-#if defined( WIN32 )
+#if defined( _X360 ) || defined( _PS3 ) || defined( PLATFORM_WINDOWS_PC )
+
+#if defined( PLATFORM_WINDOWS_PC )
+
+struct xModelList_t
+{
+	char		name[MAX_PATH];
+	int			dataSize;
+	int			numVertices;
+	int			triCount;
+	int			dataSizeLod0;
+	int			numVerticesLod0;
+	int			triCountLod0;
+	int			numBones;
+	int			numParts;
+	int			numLODs;
+	int			numMeshes;
+};
+
+#endif // PLATFORM_WINDOWS_PC
+
 int ComputeSize( studiohwdata_t *hwData, int *numVerts, int *pTriCount, bool onlyTopLod = false )
 {
 	unsigned size = 0;
@@ -6145,8 +5793,15 @@ int ComputeSize( studiohwdata_t *hwData, int *numVerts, int *pTriCount, bool onl
 			{
 				studiomeshgroup_t *pMeshGroup = &pMeshData->m_pMeshGroup[k];
 				IMesh* mesh = pMeshGroup->m_pMesh;
-				size += mesh->ComputeMemoryUsed();		// Size of VB and IB
-				size += 2*pMeshGroup->m_NumVertices;	// Size of m_pGroupIndexToMeshIndex[] array
+				size += mesh->ComputeMemoryUsed();
+
+				// This doesn't seem relevant since it has no bearing on GPU memory, but keeping it here
+				// on the PC, since the reason it's being aded back in is to look at differences between
+				// main and portal2.
+#if defined( PLATFORM_WINDOWS_PC )
+				size += 2 * pMeshGroup->m_NumVertices;	// Size of m_pGroupIndexToMeshIndex[] array
+#endif
+
 				*numVerts += mesh->VertexCount();
 				Assert( mesh->VertexCount() == pMeshGroup->m_NumVertices );
 				for ( int l = 0; l < pMeshGroup->m_NumStrips; ++l )
@@ -6161,135 +5816,84 @@ int ComputeSize( studiohwdata_t *hwData, int *numVerts, int *pTriCount, bool onl
 }
 
 // APSFIXME: needs to only do models that are resident, sizes might be wrong, i.e lacking compressed vert state?
-CON_COMMAND_F( model_list, "Dump model list to file", FCVAR_CHEAT | FCVAR_DONTRECORD )
+CON_COMMAND( vx_model_list, "Dump models to VXConsole" )
 {
-	// don't run this on dedicated servers
-	if ( sv.IsDedicated() )
-		return;
+	CUtlVector< xModelList_t > modelList;
+	modelList.SetCount( modelloader->GetCount() );
 
-	if ( g_pFileSystem )
+	int numActualModels = 0;
+	for ( int i = 0; i < modelList.Count(); i++ )
 	{
-		FileHandle_t fileHandle = g_pFileSystem->Open( "model_list.csv", "wt", "GAME" );
+		const char* name = "Unknown";
+		int dataSizeLod0 = 0;
+		int dataSize = 0;
+		int numParts = 0;
+		int numBones = 0;
+		int numVertsLod0 = 0;
+		int numVerts = 0;
+		int numLODs = 0;
+		int numMeshes = 0;
+		int nTriCount = 0;
+		int nTriCountLod0 = 0;
 
-		if ( fileHandle )
+		model_t* model = modelloader->GetModelForIndex( i );
+		if ( model )
 		{
-			const char *substring = NULL;
-			if ( args.ArgC() > 1 )
+			// other model types are not interesting
+			if ( model->type != mod_studio )
+				continue;
+
+			name = model->szPathName;
+			studiohwdata_t *hwData = g_pMDLCache->GetHardwareData( model->studio );
+			if ( hwData )
 			{
-				substring = args[1];
+				numMeshes = hwData->m_NumStudioMeshes;
+				numLODs = hwData->m_NumLODs;
+				dataSize = ComputeSize( hwData, &numVerts, &nTriCount, false );
+				dataSizeLod0 = ComputeSize( hwData, &numVertsLod0, &nTriCountLod0, true );
 			}
 
-			g_pFileSystem->FPrintf( fileHandle, "name,dataSize,numVerts,nTriCount,dataSizeLod0,numVertsLod0,nTriCountLod0,numBones,numParts,numLODs,numMeshes\n" );
+			studiohdr_t *pStudioHdr = (studiohdr_t *)modelloader->GetExtraData( model );
+			numBones = pStudioHdr->numbones;
+			numParts = pStudioHdr->numbodyparts;
+		}
+
+		xModelList_t &modelInfo = modelList[numActualModels];
+		++numActualModels;
+		strcpy( modelInfo.name, name );
+		modelInfo.dataSize = dataSize;
+		modelInfo.numVertices = numVerts;
+		modelInfo.triCount = nTriCount;
+		modelInfo.dataSizeLod0 = dataSizeLod0;
+		modelInfo.numVerticesLod0 = numVertsLod0;
+		modelInfo.triCountLod0 = nTriCountLod0;
+		modelInfo.numParts = numParts;
+		modelInfo.numBones = numBones;
+		modelInfo.numLODs = numLODs;
+		modelInfo.numMeshes = numMeshes;
+	}
+
+#if defined( _X360 )
+	XBX_rModelList( numActualModels, modelList.Base() );
+#elif defined( _PS3 )
+	g_pValvePS3Console->ModelList( numActualModels, modelList.Base() ); // super stupid, it just gets copied into yet another cutlvec on the other side, but that's the way the 360 ver does it.
+#elif defined( PLATFORM_WINDOWS_PC )
 	
-			for ( int i = 0; i < modelloader->GetCount(); i++ )
-			{
-				const char* name = "Unknown";
-				int dataSizeLod0 = 0;
-				int dataSize = 0;
-				int numParts = 0;
-				int numBones = 0;
-				int numVertsLod0 = 0;
-				int numVerts = 0;
-				int numLODs = 0;
-				int numMeshes = 0;
-				int nTriCount = 0;
-				int nTriCountLod0 = 0;
+	extern IVEngineClient *engineClient;
+	char csvFileName[ MAX_PATH ];
+	Q_snprintf( csvFileName, MAX_PATH, "modellist_%s.csv", engineClient->GetLevelNameShort() );
+	Msg( "Writing model list to ""%s""...\n", csvFileName );
+	FileHandle_t fileHandle = g_pFullFileSystem->Open( csvFileName, "w" );
+	g_pFullFileSystem->FPrintf( fileHandle, "Model,DataSize,Tris,Verts,DataSize (LOD0),Tris (LOD0),Verts (LOD0),Parts,Bones,LODs,Meshes\n" );
 
-				model_t* model = modelloader->GetModelForIndex( i );
-				if ( model )
-				{
-					// other model types are not interesting
-					if ( model->type != mod_studio )
-						continue;
-
-					name = model->strName;
-
-					if ( substring && substring[0] )
-					{
-						if ( Q_stristr( name, substring ) == NULL )
-							continue;
-					}
-
-					studiohwdata_t *hwData = g_pMDLCache->GetHardwareData( model->studio );
-					if ( hwData )
-					{
-						numMeshes = hwData->m_NumStudioMeshes;
-						numLODs = hwData->m_NumLODs;
-						dataSize = ComputeSize( hwData, &numVerts, &nTriCount, false ); // Size of vertex data
-						dataSizeLod0 = ComputeSize( hwData, &numVertsLod0, &nTriCountLod0, true );
-					}
-
-					studiohdr_t *pStudioHdr = (studiohdr_t *)modelloader->GetExtraData( model );
-					dataSize += pStudioHdr->length; // Size of MDL file
-					numBones = pStudioHdr->numbones;
-					numParts = pStudioHdr->numbodyparts;
-
-					g_pFileSystem->FPrintf( fileHandle, "%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
-						name, dataSize, numVerts, nTriCount, dataSizeLod0, numVertsLod0, nTriCountLod0, numBones, numParts, numLODs, numMeshes );
-				}
-			}
-
-			g_pFileSystem->Close( fileHandle );
-			Msg( "Created \"model_list.csv\" in the game folder.\n" );
-		}
-	}
-}
-#endif // WIN32
-
-
-
-CON_COMMAND_F( mod_dynamicmodeldebug, "debug spew for dynamic model loading", FCVAR_HIDDEN | FCVAR_DONTRECORD )
-{
-	((CModelLoader*)modelloader)->DebugPrintDynamicModels();
-}
-
-#include "server.h"
-#ifndef SWDS
-#include "client.h"
-#endif
-void CModelLoader::DebugPrintDynamicModels()
-{
-	Msg( "network table (server):\n" );
-	if ( sv.GetDynamicModelsTable() )
+	for ( int i = 0; i < numActualModels; ++ i )
 	{
-		for ( int i = 0; i < sv.GetDynamicModelsTable()->GetNumStrings(); ++i )
-		{
-			int dummy = 0;
-			char* data = (char*) sv.GetDynamicModelsTable()->GetStringUserData( i, &dummy );
-			bool bLoadedOnServer = !(data && dummy && data[0] == 0);
-			Msg( "%3i: %c %s\n", i, bLoadedOnServer ? '*' : ' ', sv.GetDynamicModelsTable()->GetString(i) );
-		}
+		g_pFullFileSystem->FPrintf( fileHandle, "%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", 
+			modelList[ i ].name, modelList[ i ].dataSize, modelList[ i ].triCount, modelList[ i ].numVertices, modelList[ i ].dataSizeLod0, modelList[ i ].triCountLod0, modelList[ i ].numVerticesLod0,
+			modelList[ i ].numParts, modelList[ i ].numBones, modelList[ i ].numLODs, modelList[ i ].numMeshes );
 	}
 
-#ifndef SWDS
-	Msg( "\nnetwork table (client):\n" );
-	if ( cl.m_pDynamicModelsTable )
-	{
-		for ( int i = 0; i < cl.m_pDynamicModelsTable->GetNumStrings(); ++i )
-		{
-			int dummy = 0;
-			char* data = (char*) cl.m_pDynamicModelsTable->GetStringUserData( i, &dummy );
-			bool bLoadedOnServer = !(data && dummy && data[0] == 0);
-			Msg( "%3i: %c %s\n", i, bLoadedOnServer ? '*' : ' ', cl.m_pDynamicModelsTable->GetString(i) );
-		}
-	}
-#endif
-
-	extern IVModelInfo *modelinfo;
-	extern IVModelInfoClient *modelinfoclient;
-	Msg( "\ndynamic models:\n" );
-	for ( UtlHashHandle_t h = m_DynamicModels.FirstHandle(); h != m_DynamicModels.InvalidHandle(); h = m_DynamicModels.NextHandle(h) )
-	{
-		CDynamicModelInfo &dyn = m_DynamicModels[h];
-		int idx = modelinfo->GetModelIndex( m_DynamicModels.Key(h)->strName );
-#ifndef SWDS
-		if ( idx == -1 ) idx = modelinfoclient->GetModelIndex( m_DynamicModels.Key(h)->strName );
-#endif
-		Msg( "%d (%d%c): %s [ref: %d (%dc)] %s%s%s%s\n", idx, ((-2 - idx) >> 1), (idx & 1) ? 'c' : 's',
-			m_DynamicModels.Key(h)->strName.String(), dyn.m_iRefCount, dyn.m_iClientRefCount,
-			(dyn.m_nLoadFlags & CDynamicModelInfo::QUEUED) ? " QUEUED" : "",
-			(dyn.m_nLoadFlags & CDynamicModelInfo::LOADING) ? " LOADING" : "",
-			(dyn.m_nLoadFlags & CDynamicModelInfo::CLIENTREADY) ? " CLIENTREADY" : "",
-			(dyn.m_nLoadFlags & CDynamicModelInfo::ALLREADY) ? " ALLREADY" : "" );
-	}
+	g_pFullFileSystem->Close( fileHandle );
+#endif // PLATFORM_WINDOWS_PC
 }
+#endif // _X360 || PLATFORM_WINDOWS_PC

@@ -1,8 +1,8 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: Client Side Effects for the env_portal_path_track.
 //
-//=============================================================================//
+//===========================================================================//
 
 #include "cbase.h"
 #include "env_portal_path_track_shared.h"
@@ -16,7 +16,7 @@ class C_EnvPortalPathTrack : public C_BaseEntity
 
 public:
 	void			OnDataChanged( DataUpdateType_t updateType );
-	RenderGroup_t	GetRenderGroup( void );
+	virtual RenderableTranslucencyType_t ComputeTranslucencyType();
 
 	void			ClientThink( void );
 	void			NotifyShouldTransmit( ShouldTransmitState_t state );
@@ -51,10 +51,11 @@ END_RECV_TABLE()
 // Purpose: 
 // Output : RenderGroup_t
 //-----------------------------------------------------------------------------
-RenderGroup_t C_EnvPortalPathTrack::GetRenderGroup( void )
+RenderableTranslucencyType_t C_EnvPortalPathTrack::ComputeTranslucencyType()
 {
-	return RENDER_GROUP_TRANSLUCENT_ENTITY;
+	return RENDERABLE_IS_TRANSLUCENT;
 }
+
 
 //-----------------------------------------------------------------------------
 // Purpose: 

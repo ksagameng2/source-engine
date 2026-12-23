@@ -3,10 +3,18 @@
 // Purpose: An application framework  
 //
 //=============================================================================//
+#if defined( OSX ) && defined( DX_TO_GL_ABSTRACTION ) && !defined( TOMT )
+#include "MetalClearView.h"
+#endif
 
+#if TOMT
+#include "SDL2/SDL_metal.h"
+#include "appframework/MetalRenderer.h"
+#define DONT_DEFINE_BOOL
+#endif
 #ifdef USE_SDL
-#include "SDL.h"
-#include "SDL_opengl.h"
+#include <SDL2/SDL.h>
+#include <SDL2/SDL_opengl.h>
 #endif
 
 #include "appframework/ilaunchermgr.h"
@@ -55,6 +63,8 @@ ConVar rawinput_set_one_time( "rawinput_set_one_time", "0", FCVAR_ARCHIVE|FCVAR_
 #define SDL_GL_SetSwapInterval(x) eglSwapInterval(native_display, x)
 void setPixelFormat(void *layerPtr);
 void printPixelFormat(void *layerPtr);
+extern "C" { void eglQueryDisplayAttribANGLE(void *a, int b, intptr_t *c);
+char *eglQueryStringiANGLE(void *a, int b, int c); }
 #endif
 
 ConVar gl_blit_halfx( "gl_blit_halfx", "0" );
@@ -100,23 +110,6 @@ EGLConfig config;
 EGLDisplay native_display;
 #endif
 
-/*#if IOS
-static void *l_gl4es = NULL;
-static void *l_gles = NULL;
-static void *l_egl = NULL;
-
-typedef void *(*t_glGetProcAddress)( const char * );
-typedef SDL_bool (*t_eglBindAPI)(int api); 
-typedef SDL_bool (*t_eglInitialize)(SDL_Window* window, int *major, int *minor);
-typedef SDL_Window* (*t_eglGetDisplay)(void* native_display);
-typedef char const *(*t_eglQueryString)(SDL_Window* window, int name);
-
-t_eglBindAPI _eglBindAPI;
-t_glGetProcAddress _glGetProcAddress;
-t_eglInitialize _eglInitialize;
-t_eglGetDisplay _eglGetDisplay;
-t_eglQueryString _eglQueryString;
-#endif*/
 
 /*
 From Ryan Gordon:
@@ -380,6 +373,16 @@ private:
 #if defined( DX_TO_GL_ABSTRACTION )
 	SDL_GLContext m_GLContext;
 	GLuint m_readFBO;
+#if defined( TOMT )
+	SDL_MetalView m_metalView = nullptr;
+#endif
+#if defined( OSX ) && !defined( TOMT )
+	MetalClearView *m_pMetalClearView = nullptr;
+	bool m_bMetalDrawQuad = false;
+#endif
+#if defined( IOS ) && defined( TOGLES ) && !defined( ANGLE )
+	GLint m_viewRenderbuffer;
+#endif
 	GLMDisplayDB *m_displayDB;
 #endif
 
@@ -391,7 +394,7 @@ private:
 	uint m_nWindowRefCount;
 
 	SDL_Window *m_Window;
-	#ifdef ANGLE
+	#if ANGLE
 	EGLSurface surface;
 	#endif
 
@@ -662,6 +665,8 @@ InitReturnVal_t CSDLMgr::Init()
 	SET_GL_ATTR(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 	SET_GL_ATTR(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
 	SET_GL_ATTR(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+	SET_GL_ATTR(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, 1) // just set it in general bro
+
 
 	_eglInitialize = (t_eglInitialize)dlsym(l_egl, "eglInitialize");
 	_eglGetDisplay = (t_eglGetDisplay)dlsym(l_egl, "eglGetDisplay");
@@ -867,12 +872,16 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 	int y = SDL_WINDOWPOS_CENTERED;
 	int flags = SDL_WINDOW_HIDDEN;
 #if defined( DX_TO_GL_ABSTRACTION )
-	#if ANGLE
+	#if ANGLE || TOMT
 	flags |= SDL_WINDOW_METAL;
-	flags |= SDL_WINDOW_ALLOW_HIGHDPI;
 	#else
 	flags |= SDL_WINDOW_OPENGL;
 	#endif
+
+	#if IOS || TOMT
+	flags |= SDL_WINDOW_ALLOW_HIGHDPI;
+	#endif
+
 #endif
 	m_Window = SDL_CreateWindow( pTitle, x, y, width, height, flags );
 
@@ -903,22 +912,21 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 #endif
 
 #if defined( DX_TO_GL_ABSTRACTION )
-	#ifndef ANGLE
+	#if !ANGLE && !TOMT
 	m_GLContext = SDL_GL_CreateContext(m_Window);
 	if (m_GLContext == NULL)
 		Error( "Failed to create GL context: %s", SDL_GetError() );
 
 	SDL_GL_MakeCurrent(m_Window, m_GLContext);
-	#else
+	#elif ANGLE
 	SDL_MetalView metalView = SDL_Metal_CreateView(m_Window);
     renderLayer = SDL_Metal_GetLayer(metalView); 
 	EGLAttrib egl_display_attribs[] = {
-        EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE,
         EGL_POWER_PREFERENCE_ANGLE, EGL_HIGH_POWER_ANGLE,
         EGL_NONE
     };
 
-	setPixelFormat(renderLayer);
+	//setPixelFormat(renderLayer);
 
 	native_display = eglGetPlatformDisplay(EGL_PLATFORM_ANGLE_ANGLE, (void*) EGL_DEFAULT_DISPLAY, egl_display_attribs);
 	if (native_display == EGL_NO_DISPLAY)
@@ -947,7 +955,9 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 	};
 
 	EGLint contextAttributes[] = {
-    EGL_CONTEXT_CLIENT_VERSION, 3,
+	EGL_CONTEXT_MAJOR_VERSION, 3,
+	EGL_CONTEXT_MINOR_VERSION, 0,
+	EGL_EXTENSIONS_ENABLED_ANGLE, EGL_TRUE,
     EGL_NONE
 	};
 
@@ -969,11 +979,11 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 
 	EGLAttrib surface_attributes[] = {
     EGL_RENDER_BUFFER, EGL_BACK_BUFFER,
-	EGL_GL_COLORSPACE, EGL_COLORSPACE_sRGB,
+	EGL_GL_COLORSPACE_KHR, EGL_GL_COLORSPACE_SRGB_KHR,
     EGL_NONE
 	};
 
-	surface = eglCreatePlatformWindowSurface(native_display, config, (EGLNativeWindowType)renderLayer, surface_attributes);
+	surface = eglCreatePlatformWindowSurface(native_display, config, renderLayer, surface_attributes);
 
 	if (surface == EGL_NO_SURFACE)
 	{
@@ -986,10 +996,15 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
     }
 
 	printPixelFormat(renderLayer);
-	setPixelFormat(renderLayer);
+	//setPixelFormat(renderLayer);
+#else
+	m_metalView = SDL_Metal_CreateView( m_Window );
+	if ( !m_metalView )
+		Error( "Failed to create SDL Metal view: %s", SDL_GetError() );
+	g_pMetalRenderer = new MetalRenderer( SDL_Metal_GetLayer( m_metalView ) );
 #endif
 
-#if (defined ANDROID || defined IOS) && !defined TOGLES
+#if (defined ANDROID || defined IOS) && (!defined TOGLES && !defined TOMT )
 	if( l_gl4es )
 	{
 		_glGetProcAddress = (t_glGetProcAddress)dlsym(l_gl4es, "gl4es_GetProcAddress" );
@@ -999,6 +1014,9 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 	}
 #endif
 
+#if defined( TOMT )
+	gGL = GetOpenGLEntryPoints( nullptr );
+#else
 	// !!! FIXME: note for later...we never delete this context anywhere, I think.
 	// !!! FIXME:  when we do get around to that, don't forget to delete/NULL gGL!
 
@@ -1022,31 +1040,15 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 
 	gGL = GetOpenGLEntryPoints(VoidFnPtrLookup_GlMgr);
 
-	#if defined( IOS ) && !defined( ANGLE )
-	//reasoning for this: system opengl framework on ios doesn't use 0 as system fbo for whatever reason
-	//instead it uses a random number, so after intiliazing opengl we capture the current framebuffer
-	//and store it for when we need to bind to the system framebuffer
-		if ( gGL->m_nSystemFramebufferID == 0 )
-		{
-			GLint currentFBO = 0;
-    		gGL->glGetIntegerv(GL_FRAMEBUFFER_BINDING, &currentFBO);
-			gGL->m_nSystemFramebufferID = currentFBO;
-		}
+	#if defined( IOS ) && (!defined( ANGLE ) && defined ( TOGLES ))
+	// SDL creates and binds both UIKit objects for this GL context.
+	GLint currentFBO = 0;
+	gGL->glGetIntegerv( GL_FRAMEBUFFER_BINDING, &currentFBO );
+	gGL->m_nSystemFramebufferID = currentFBO;
+	gGL->glGetIntegerv( GL_RENDERBUFFER_BINDING, &m_viewRenderbuffer );
 	#endif
 	// It is now safe to call any base GL entry point that's supplied by gGL.
 	// You still need to explicitly test for extension entry points, though!
-
-
-	GLint encoding;
-	// Check the "0" (default) framebuffer's color encoding
-	gGL->glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_BACK, GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING, &encoding);
-
-	if (encoding == GL_SRGB) {
-    DebugPrintf("encoding = GL_SRGB");
-} else {
-    DebugPrintf("encoding = %d (not GL_SRGB)", encoding);
-}
-
 
 	if ( CommandLine()->FindParm( "-gl_dump_strings" ) )
 	{
@@ -1066,7 +1068,7 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 
 #ifdef TOGLES
 	gGL->glGenFramebuffers(1, &m_readFBO);
-#else
+#elif !TOMT
 	gGL->glGenFramebuffersEXT(1, &m_readFBO);
 #endif
 
@@ -1082,6 +1084,7 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 	SDL_GL_SwapWindow(m_Window);
 	gGL->glClear(GL_COLOR_BUFFER_BIT);
 	SDL_GL_SwapWindow(m_Window);
+#endif // TOMT
 #endif // DX_TO_GL_ABSTRACTION
 
 	m_WindowWidth = width;
@@ -1623,16 +1626,33 @@ void CSDLMgr::ShowPixels( CShowPixelsParams *params )
 	}
 #endif
 
+#ifndef TOMT
 	if ( gl_finish.GetInt() )
 	{
 		gGL->glFinish();
 	}
 	CheckGLError( __LINE__ );
+#endif
 
 	CFastTimer tm;
 	tm.Start();
 
+#ifndef TOMT
+#if defined( IOS ) && defined( TOGLES ) && !defined( ANGLE )
+	// SDL's UIKit swap presents the currently bound renderbuffer. MSAA setup changes it.
+	gGL->glBindRenderbuffer( GL_RENDERBUFFER, m_viewRenderbuffer );
+#endif
 	SDL_GL_SwapWindow( m_Window );
+#if defined( OSX )
+	if ( m_pMetalClearView && !( SDL_GetWindowFlags( m_Window ) & ( SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED ) ) )
+	{
+		if ( PresentMetalClearView( m_pMetalClearView ) )
+			Msg( "TOMT: Metal %s completed in the engine window.\n", m_bMetalDrawQuad ? "indexed textured quad" : "clear" );
+	}
+#endif
+#else
+	//implement!!!!
+#endif
 
 	m_flPrevGLSwapWindowTime = tm.GetDurationInProgress().GetMillisecondsF();
 
@@ -1671,9 +1691,6 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
 		}
 
 		mode.format = (Uint32)SDL_PIXELFORMAT_RGBX8888;
-
-		m_flMouseXScale = ( float )nWidth / ( float )mode.w;
-		m_flMouseYScale = ( float )nHeight / ( float )mode.h;
 	}
 	else
 	{
@@ -1682,8 +1699,6 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
 		mode.w = nWidth;
 		mode.h = nHeight;
 		mode.driverdata = 0;
-		m_flMouseXScale = 1.0f;
-		m_flMouseYScale = 1.0f;
 	}
 
 	SDL_SetWindowDisplayMode( m_Window, &mode );
@@ -1730,6 +1745,39 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
 
 		m_bFullScreen = bFullScreen;
 	}
+
+	if ( IsMobile() )
+	{
+		// SDL reports touch-generated mouse events in window coordinates, including on Retina.
+		int windowWidth, windowHeight;
+		SDL_GetWindowSize( m_Window, &windowWidth, &windowHeight );
+		m_flMouseXScale = windowWidth > 0 ? (float)nWidth / windowWidth : 1.0f;
+		m_flMouseYScale = windowHeight > 0 ? (float)nHeight / windowHeight : 1.0f;
+	}
+	else if (bFullScreen)
+	{
+		int drawableW, drawableH;
+		SDL_GL_GetDrawableSize(m_Window, &drawableW, &drawableH);
+
+		if ( drawableW > 0 && drawableH > 0 )
+		{
+			// Use drawable size for accurate mouse scaling, including macOS devices
+			// with camera notch
+			m_flMouseXScale = (float)nWidth / (float)drawableW;
+			m_flMouseYScale = (float)nHeight / (float)drawableH;
+		}
+		else {
+			// Fallback to mode dimensions if drawable size unavailable
+			m_flMouseXScale = (float)nWidth / (float)mode.w;
+			m_flMouseYScale = (float)nHeight / (float)mode.h;
+		}
+	}
+	else
+	{
+		// Use 1:1 scaling for windowed mode
+		m_flMouseXScale = 1.0f;
+		m_flMouseYScale = 1.0f;
+	}
 }
 
 
@@ -1765,7 +1813,7 @@ void CSDLMgr::SizeWindow( int width, int tall )
 
 	SDL_SetWindowSize( m_Window, width, tall );
 
-#if defined( DX_TO_GL_ABSTRACTION )
+#if defined( DX_TO_GL_ABSTRACTION ) && !TOMT
 	gGL->glViewport(0, 0, (GLsizei) width, (GLsizei) tall);
 	gGL->glScissor( 0,0, (GLsizei) width, (GLsizei) tall );
 #endif
@@ -2212,7 +2260,12 @@ void CSDLMgr::DecWindowRefCount()
 
 	if ( !m_nWindowRefCount )
 	{
-#if defined( DX_TO_GL_ABSTRACTION )
+#if defined( TOMT )
+		delete g_pMetalRenderer;
+		g_pMetalRenderer = nullptr;
+		SDL_Metal_DestroyView( m_metalView );
+		m_metalView = nullptr;
+#elif defined( DX_TO_GL_ABSTRACTION )
 		if ( m_Window )
 		{
 			#ifndef ANGLE
@@ -2248,6 +2301,13 @@ void CSDLMgr::DecWindowRefCount()
 
 		SDL_SetWindowFullscreen(m_Window, SDL_FALSE);  // just in case.
 		SDL_SetWindowGrab(m_Window, SDL_FALSE);  // just in case.
+#if defined( OSX ) && defined( DX_TO_GL_ABSTRACTION ) && !defined( TOMT )
+		if ( m_pMetalClearView )
+		{
+			DestroyMetalClearView( m_pMetalClearView );
+			m_pMetalClearView = nullptr;
+		}
+#endif
 		SDL_DestroyWindow(m_Window);
 		m_Window = NULL;
 		SetAssertDialogParent( NULL );
@@ -2368,7 +2428,7 @@ void CSDLMgr::SetGammaRamp( const uint16 *pRed, const uint16 *pGreen, const uint
 		
 		if ( nResult != 0 )
 		{
-			ConMsg( "SDL_SetWindowGammaRamp failed: %d, With error: %s\n", nResult, SDL_GetError() );
+			ConMsg( "SDL_SetWindowGammaRamp failed: %d\n", nResult );
 		}
 	}
 }

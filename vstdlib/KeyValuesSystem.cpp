@@ -7,6 +7,7 @@
 
 #include <vstdlib/IKeyValuesSystem.h>
 #include <KeyValues.h>
+#include "convar.h"
 #include "mempool.h"
 #include "utlsymbol.h"
 #include "tier0/threadtools.h"
@@ -58,6 +59,11 @@ public:
 	virtual void InvalidateCache();
 	virtual void InvalidateCacheForFile( const char *resourceName, const char *pathID );
 
+	// set/get a value for keyvalues resolution symbol
+	// e.g.: SetKeyValuesExpressionSymbol( "LOWVIOLENCE", true ) - enables [$LOWVIOLENCE]
+	virtual void SetKeyValuesExpressionSymbol( const char *name, bool bValue );
+	virtual bool GetKeyValuesExpressionSymbol( const char *name );
+
 private:
 #ifdef KEYVALUES_USE_POOL
 	CUtlMemoryPool *m_pMemPool;
@@ -90,6 +96,8 @@ private:
 
 	CThreadFastMutex m_mutex;
 
+	CUtlMap< HKeySymbol, bool > m_KvConditionalSymbolTable;
+
 	CUtlMap<CUtlString, KeyValues*> m_KeyValueCache;
 };
 
@@ -111,6 +119,7 @@ IKeyValuesSystem *KeyValuesSystem()
 CKeyValuesSystem::CKeyValuesSystem()
 : m_HashItemMemPool(sizeof(hash_item_t), 64, CUtlMemoryPool::GROW_FAST, "CKeyValuesSystem::m_HashItemMemPool")
 , m_KeyValuesTrackingList(0, 0, MemoryLeakTrackerLessFunc)
+, m_KvConditionalSymbolTable( DefLessFunc( HKeySymbol ) )
 , m_KeyValueCache( UtlStringLessFunc )
 {
 	// initialize hash table
@@ -414,3 +423,115 @@ void CKeyValuesSystem::DoInvalidateCache()
 	m_KeyValueCache.Purge();
 }
 
+//-----------------------------------------------------------------------------
+// Purpose: set/get a value for keyvalues resolution symbol
+// e.g.: SetKeyValuesExpressionSymbol( "LOWVIOLENCE", true ) - enables [$LOWVIOLENCE]
+//-----------------------------------------------------------------------------
+void CKeyValuesSystem::SetKeyValuesExpressionSymbol( const char *name, bool bValue )
+{
+	if ( !name )
+		return;
+
+	if ( name[0] == '$' )
+		++ name;
+
+	HKeySymbol hSym = GetSymbolForString( name, true );	// find or create symbol
+	
+	{
+		AUTO_LOCK( m_mutex );
+		m_KvConditionalSymbolTable.InsertOrReplace( hSym, bValue );
+	}
+}
+
+bool CKeyValuesSystem::GetKeyValuesExpressionSymbol( const char *name )
+{
+	if ( !name )
+		return false;
+
+	if ( name[0] == '$' )
+		++ name;
+
+	HKeySymbol hSym = GetSymbolForString( name, false );	// find or create symbol
+	if ( hSym != -1 )
+	{
+		AUTO_LOCK( m_mutex );
+		CUtlMap< HKeySymbol, bool >::IndexType_t idx = m_KvConditionalSymbolTable.Find( hSym );
+		if ( idx != m_KvConditionalSymbolTable.InvalidIndex() )
+		{
+			// Found the symbol value in conditional symbol table
+			return m_KvConditionalSymbolTable.Element( idx );
+		}
+	}
+
+	//
+	// Fallback conditionals
+	//
+
+	if ( !V_stricmp( name, "GAMECONSOLESPLITSCREEN" ) )
+	{
+#if defined( _GAMECONSOLE )
+		return ( XBX_GetNumGameUsers() > 1 );
+#else
+		return false;
+#endif
+	}
+
+	if ( !V_stricmp( name, "GAMECONSOLEGUEST" ) )
+	{
+#if defined( _GAMECONSOLE )
+		return ( XBX_GetPrimaryUserIsGuest() != 0 );
+#else
+		return false;
+#endif
+	}
+
+	if ( !V_stricmp( name, "ENGLISH" ) ||
+		 !V_stricmp( name, "JAPANESE" ) ||
+		 !V_stricmp( name, "GERMAN" ) ||
+		 !V_stricmp( name, "FRENCH" ) ||
+		 !V_stricmp( name, "SPANISH" ) ||
+		 !V_stricmp( name, "ITALIAN" ) ||
+		 !V_stricmp( name, "KOREAN" ) ||
+		 !V_stricmp( name, "TCHINESE" ) ||
+		 !V_stricmp( name, "PORTUGUESE" ) ||
+		 !V_stricmp( name, "SCHINESE" ) ||
+		 !V_stricmp( name, "POLISH" ) ||
+		 !V_stricmp( name, "RUSSIAN" ) ||
+		 !V_stricmp( name, "TURKISH" ) )
+	{
+		// the language symbols are true if we are in that language
+		// english is assumed when no language is present
+		const char *pLanguageString;
+#ifdef _GAMECONSOLE
+		pLanguageString = XBX_GetLanguageString();
+#else
+		static ConVarRef cl_language( "cl_language" );
+		pLanguageString = cl_language.GetString();
+#endif
+		if ( !pLanguageString || !pLanguageString[0] )
+		{
+			pLanguageString = "english";
+		}
+		if ( !V_stricmp( name, pLanguageString ) )
+		{
+			return true;
+		}
+		else
+		{
+			return false;
+		}
+	}
+
+	// very expensive, back door for DLC updates
+	if ( !V_strnicmp( name, "CVAR_", 5 ) )
+	{
+		ConVarRef cvRef( name + 5 );
+		if ( cvRef.IsValid() )
+			return cvRef.GetBool();
+	}
+
+	// purposely warn on these to prevent syntax errors
+	// need to get these fixed asap, otherwise unintended false behavior
+	Warning( "KV Conditional: Unknown symbol %s\n", name );
+	return false;
+}

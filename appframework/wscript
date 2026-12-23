@@ -27,6 +27,8 @@ def build(bld):
 
 	if bld.env.DEST_OS == 'darwin' and bld.env.GL and not bld.env.IOS:
 		source += ['glmrendererinfo_osx.mm']
+		if bld.env.SDL and not bld.env.MT:
+			source += ['MetalClearView.mm']
 	if bld.env.IOS:
 		source += ['glmrendererinfo_ios.mm', 'objcgarbage.mm']
 
@@ -56,6 +58,9 @@ def build(bld):
 		libs += ['FOUNDATION', 'APPKIT', 'IOKIT']
 	elif bld.env.IOS:
 		libs += ['FOUNDATION', 'UIKIT', 'IOKIT', 'OPENGLES', 'COREGRAPHICS']
+
+	if bld.env.MT:
+		libs += ['METAL', 'QUARTZCORE']
 
 	bld.stlib(
 		source   = source,

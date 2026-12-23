@@ -52,7 +52,8 @@ void CAttributeSoundPickerPanel::ShowPickerDialog()
 		}
 	}
 
-	const char *pCurrentSound = GetAttributeValue<CUtlString>().Get();
+	CUtlSymbolLarge symbol = GetAttributeValue<CUtlSymbolLarge>();
+	const char *pCurrentSound = symbol.String();
 	CSoundPickerFrame *pSoundPickerDialog = new CSoundPickerFrame( this, "Select sound", pickType );
 	pSoundPickerDialog->AddActionSignalTarget( this );
 

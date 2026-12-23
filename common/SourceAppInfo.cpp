@@ -29,6 +29,12 @@ static const SourceAppInfo_t s_SteamAppInfo[] =
 	{	"Portal",						"portal",		400,	k_App_PORTAL } ,
 	{	"Half-Life 2: Episode Two",		"ep2",			420,	k_App_HL2_EP2 } ,
 	{	"Team Fortress 2",				"tf",			440,	k_App_TF2 } ,
+#ifdef _DEMO
+	{	"Left 4 Dead Demo",				"left4dead",	530,	k_App_L4D } ,
+#else
+	{	"Left 4 Dead",					"left4dead",	500,	k_App_L4D } ,
+#endif
+	{	"Portal 2",						"portal2",		620,	k_App_PORTAL2 } ,
 };
 
 

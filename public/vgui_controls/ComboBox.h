@@ -147,7 +147,7 @@ protected:
 	// custom message handlers
 	MESSAGE_FUNC_WCHARPTR( OnSetText, "SetText", text );
 	virtual void OnSetFocus();						// called after the panel receives the keyboard focus
-#ifdef _X360
+#ifdef _GAMECONSOLE
 	virtual void OnKeyCodePressed(KeyCode code);
 #endif
     virtual void OnKeyCodeTyped(KeyCode code);

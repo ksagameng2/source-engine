@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -69,9 +69,9 @@ int RecvTable_MergeDeltas(
 
 	int objectID = - 1,
 	
-	int	*pChangedProps = NULL,
+	bool bDebugWatchInfo = false,
 
-	bool updateDTI = false // enclude merge from newState in the DTI reports
+	int	*pChangedProps = NULL
 	);
 
 

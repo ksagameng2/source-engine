@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========== Copyright (c) Valve Corporation, All rights reserved. ========
 //
 // Purpose:
 //
@@ -6,22 +6,25 @@
 
 #include "pch_materialsystem.h"
 
+#ifndef _PS3
 #define MATSYS_INTERNAL
+#endif
 
 #include "cmatlightmaps.h"
 
 #include "colorspace.h"
-#include "IHardwareConfigInternal.h"
+#include "ihardwareconfiginternal.h"
 
 #include "cmaterialsystem.h"
 
 // NOTE: This must be the last file included!!!
 #include "tier0/memdbgon.h"
-#include "bitmap/float_bm.h"
+#include "bitmap/floatbitmap.h"
 
 static ConVar mat_lightmap_pfms( "mat_lightmap_pfms", "0", FCVAR_MATERIAL_SYSTEM_THREAD, "Outputs .pfm files containing lightmap data for each lightmap page when a level exits." ); // Write PFM files for each lightmap page in the game directory when exiting a level 
 
-#define USE_32BIT_LIGHTMAPS_ON_360 //uncomment to use 32bit lightmaps, be sure to keep this in sync with the same #define in stdshaders/lightmappedgeneric_ps2_3_x.h
+// Turning off 32 bit lightmaps for Portal 2, to save shader perf --Thorsten
+//#define USE_32BIT_LIGHTMAPS_ON_360 //uncomment to use 32bit lightmaps, be sure to keep this in sync with the same #define in stdshaders/lightmappedgeneric_ps2_3_x.h
 
 #ifdef _X360
 #define X360_USE_SIMD_LIGHTMAP
@@ -211,35 +214,36 @@ int CMatLightmaps::GetLightmapHeight( int lightmapPageID ) const
 //-----------------------------------------------------------------------------
 void CMatLightmaps::CleanupLightmaps()
 {
-   if ( mat_lightmap_pfms.GetBool())
-   {
-      // Write PFM files containing lightmap data for this page
-      for (int lightmap = 0; lightmap < GetNumLightmapPages(); lightmap++)
-      {
-         if ((NULL != m_pLightmapDataPtrArray) && (NULL != m_pLightmapDataPtrArray[lightmap]))
-         {
-            char szPFMFileName[MAX_PATH];
+	GetMaterialSystem()->GetPaintmaps()->CleanupPaintmaps();
+	if ( mat_lightmap_pfms.GetBool())
+	{
+	  // Write PFM files containing lightmap data for this page
+	  for (int lightmap = 0; lightmap < GetNumLightmapPages(); lightmap++)
+	  {
+		 if ((NULL != m_pLightmapDataPtrArray) && (NULL != m_pLightmapDataPtrArray[lightmap]))
+		 {
+			char szPFMFileName[MAX_PATH];
 
-            sprintf(szPFMFileName, "Lightmap-Page-%d.pfm", lightmap);
-            m_pLightmapDataPtrArray[lightmap]->WritePFM(szPFMFileName);
-         }
-      }
-   }
+			sprintf(szPFMFileName, "Lightmap-Page-%d.pfm", lightmap);
+			m_pLightmapDataPtrArray[lightmap]->WritePFM(szPFMFileName);
+		 }
+	  }
+	}
 
-   // Remove the lightmap data bitmap representations
-   if (m_pLightmapDataPtrArray)
-   {
-      int i;
-      for( i = 0; i < GetNumLightmapPages(); i++ )
-      {
-         delete m_pLightmapDataPtrArray[i];
-      }
+	// Remove the lightmap data bitmap representations
+	if (m_pLightmapDataPtrArray)
+	{
+	  int i;
+	  for( i = 0; i < GetNumLightmapPages(); i++ )
+	  {
+		 delete m_pLightmapDataPtrArray[i];
+	  }
 
-      delete [] m_pLightmapDataPtrArray;
-      m_pLightmapDataPtrArray = NULL;
-   }
-   
-   // delete old lightmap pages
+	  delete [] m_pLightmapDataPtrArray;
+	  m_pLightmapDataPtrArray = NULL;
+	}
+
+	// delete old lightmap pages
 	if( m_pLightmapPages )
 	{
 		int i;
@@ -272,9 +276,12 @@ void CMatLightmaps::ResetMaterialLightmapPageInfo( void )
 // This is called before any lightmap allocations take place
 //-----------------------------------------------------------------------------
 void CMatLightmaps::BeginLightmapAllocation()
-{	
-	// delete old lightmap pages
-	CleanupLightmaps();
+{
+	// we clean up lightmaps on console right before we load the next map
+	if ( IsPC() )
+	{
+		CleanupLightmaps();
+	}
 
 	m_ImagePackers.RemoveAll();
 	int i = m_ImagePackers.AddToTail();
@@ -404,6 +411,11 @@ void CMatLightmaps::EndLightmapAllocation()
       m_pLightmapDataPtrArray = new FloatBitMap_t*[GetNumLightmapPages()];
    }
 
+   if( GetMaterialSystem()->GetPaintmaps()->IsEnabled() )
+   {
+		GetMaterialSystem()->GetPaintmaps()->BeginPaintTextureAllocation( GetNumLightmapPages() );
+   }
+
 	int i;
 	m_LightmapPageTextureHandles.EnsureCapacity( GetNumLightmapPages() );
 	for ( i = 0; i < GetNumLightmapPages(); i++ )
@@ -415,6 +427,11 @@ void CMatLightmaps::EndLightmapAllocation()
 		m_pLightmapPages[i].m_Flags = 0;
 
 		AllocateLightmapTexture( i );
+		
+		if ( GetMaterialSystem()->GetPaintmaps()->IsEnabled() )
+		{
+			GetMaterialSystem()->GetPaintmaps()->AllocatePaintmap( i, GetLightmapWidth(i), GetLightmapHeight(i) );
+		}
 
         if ( mat_lightmap_pfms.GetBool())
         {
@@ -422,16 +439,32 @@ void CMatLightmaps::EndLightmapAllocation()
            m_pLightmapDataPtrArray[i] = NULL;
         }
 	}
+
+	if( GetMaterialSystem()->GetPaintmaps()->IsEnabled() )
+	{
+		GetMaterialSystem()->GetPaintmaps()->EndPaintTextureAllocation();
+	}
 }
+
+
+ConVar mat_dynamiclightmaps( "mat_dynamiclightmaps", "0", FCVAR_CHEAT );
 
 //-----------------------------------------------------------------------------
 // Allocate lightmap textures
 //-----------------------------------------------------------------------------
 void CMatLightmaps::AllocateLightmapTexture( int lightmap )
 {
-	bool bUseDynamicTextures = HardwareConfig()->PreferDynamicTextures();
+	bool bUseDynamicTextures = HardwareConfig()->PreferDynamicTextures() && mat_dynamiclightmaps.GetBool();
 
-	int flags = bUseDynamicTextures ? TEXTURE_CREATE_DYNAMIC : TEXTURE_CREATE_MANAGED;
+	int flags = 0;
+	if ( bUseDynamicTextures || IsPS3() ) // On PS3, we need the dynamic flag as a hint that we're going to update this texture incrementally in the future
+	{
+		flags |= TEXTURE_CREATE_DYNAMIC;
+	}
+	else
+	{
+		flags |= TEXTURE_CREATE_MANAGED;
+	}
 
 	m_LightmapPageTextureHandles.EnsureCount( lightmap + 1 );
 
@@ -471,13 +504,22 @@ void CMatLightmaps::AllocateLightmapTexture( int lightmap )
 		break;
 	}
 
+#ifdef _PS3
+	// PS3 needs 16F textures...but the HDR_TYPE_FLOAT codepath has a lot of other baggage with it.  Just lie here.
+	imageFormat = IMAGE_FORMAT_RGBA16161616F;
+#endif // _PS3
+
+
 	switch ( m_eLightmapsState )
 	{
 	case STATE_DEFAULT:
 		// Allow allocations in default state
 		{
+			int iWidth = GetLightmapWidth(lightmap);
+			int iHeight = GetLightmapHeight(lightmap);
+
 			m_LightmapPageTextureHandles[lightmap] = g_pShaderAPI->CreateTexture( 
-				GetLightmapWidth(lightmap), GetLightmapHeight(lightmap), 1,
+				iWidth, iHeight, 1,
 				imageFormat, 
 				1, 1, flags, debugName, TEXTURE_GROUP_LIGHTMAP );	// don't mipmap lightmaps
 
@@ -567,6 +609,8 @@ void CMatLightmaps::ReleaseLightmapPages()
 	{
 		g_pShaderAPI->DeleteTexture( m_LightmapPageTextureHandles[i] );
 	}
+
+	GetMaterialSystem()->GetPaintmaps()->ReleasePaintmaps();
 	
 	// We are now in released state
 	m_eLightmapsState = STATE_RELEASED;
@@ -588,6 +632,11 @@ void CMatLightmaps::RestoreLightmapPages()
 
 	// Switch to default state to allow allocations
 	m_eLightmapsState = STATE_DEFAULT;
+
+	if( GetMaterialSystem()->GetPaintmaps()->IsEnabled() )
+	{
+		GetMaterialSystem()->GetPaintmaps()->RestorePaintmaps( GetNumLightmapPages() );
+	}
 
 	for( int i = 0; i < GetNumLightmapPages(); i++ )
 	{
@@ -636,6 +685,10 @@ void CMatLightmaps::InitLightmapBits( int lightmap )
 	}
 	else
 	{
+#if defined( _X360 ) && defined( _DEBUG )
+		float vGreenData[4] =  { 0.0f, 2.0f, 0.0f, 0.0f };
+		fltx4 vGreen = LoadUnalignedSIMD( vGreenData );
+#endif
 		for ( int j = 0; j < height; ++j )
 		{
 			writer.Seek( 0, j );
@@ -644,16 +697,39 @@ void CMatLightmaps::InitLightmapBits( int lightmap )
 #ifndef _DEBUG
 				// note: make this white to find multisample centroid sampling problems.
 				//				writer.WritePixel( 255, 255, 255 );
-				writer.WritePixel( 0, 0, 0 );
-#else // _DEBUG
-				if ( ( j + k ) & 1 )
+				#ifdef _X360
 				{
-					writer.WritePixel( 0, 255, 0 );
+					writer.WritePixel( Four_Zeros );
 				}
-				else
+				#else
 				{
 					writer.WritePixel( 0, 0, 0 );
 				}
+				#endif
+#else // _DEBUG
+				#ifdef _X360
+				{
+					if ( ( j + k ) & 1 )
+					{
+						writer.WritePixel( vGreen );
+					}
+					else
+					{
+						writer.WritePixel( Four_Zeros );
+					}
+				}
+				#else
+				{
+					if ( ( j + k ) & 1 )
+					{
+						writer.WritePixel( 0, 255, 0 );
+					}
+					else
+					{
+						writer.WritePixel( 0, 0, 0 );
+					}
+				}
+				#endif // _X360
 #endif // _DEBUG
 			}
 		}
@@ -686,6 +762,7 @@ Vector4D ConvertLightmapColorToRGBScale( const float *lightmapColor )
 {
 	Vector4D result;
 
+
 	float fScale = lightmapColor[0];
 	for( int i = 1; i != 3; ++i )
 	{
@@ -694,7 +771,7 @@ Vector4D ConvertLightmapColorToRGBScale( const float *lightmapColor )
 	}
 
 	fScale = ceil( fScale * (255.0f/16.0f) ) * (16.0f/255.0f);
-	fScale = min( fScale, 16.0f );
+	fScale = MIN( fScale, 16.0f );
 
 	float fInvScale = 1.0f / fScale;
 
@@ -702,7 +779,7 @@ Vector4D ConvertLightmapColorToRGBScale( const float *lightmapColor )
 	{
 		result[i] = lightmapColor[i] * fInvScale;
 		result[i] = ceil( result[i] * 255.0f ) * (1.0f/255.0f);
-		result[i] = min( result[i], 1.0f );
+		result[i] = MIN( result[i], 1.0f );
 	}
 
 	fScale /= 16.0f;
@@ -827,7 +904,7 @@ void CMatLightmaps::BumpedLightmapBitsToPixelWriter_LDR( float* pFloatImage, flo
 				pixelData.Green = color[0][1];                  
 				pixelData.Blue = color[0][2];
 				pixelData.Alpha = alpha;
-				pfmOut->WritePixelRGBAF( pOffsetIntoLightmapPage[0] + s, pOffsetIntoLightmapPage[1] + t, pixelData);
+				pfmOut->WritePixelRGBAF( pOffsetIntoLightmapPage[0] + s, pOffsetIntoLightmapPage[1] + t, 0, pixelData);
 			}
 		}
 
@@ -856,24 +933,56 @@ void CMatLightmaps::BumpedLightmapBitsToPixelWriter_HDRF( float* pFloatImage, fl
 		int srcTexelOffset = ( sizeof( Vector4D ) / sizeof( float ) ) * ( 0 + t * nLightmapSize0 );
 		m_LightmapPixelWriter.Seek( pOffsetIntoLightmapPage[0], pOffsetIntoLightmapPage[1] + t );
 
-		for( int s = 0; 
-			s < nLightmapSize0; 
-			s++, m_LightmapPixelWriter.SkipBytes(nRewindToNextPixel),srcTexelOffset += (sizeof(Vector4D)/sizeof(float)))
+		// if it's anything but 4 x float16 on a PPC...
+		if ( !IsGameConsole() ||
+			 !(m_LightmapPixelWriter.GetPixelSize() == 4*sizeof(unsigned short)) ||
+			 !(m_LightmapPixelWriter.IsUsing16BitFloatFormat())						)
 		{
-			m_LightmapPixelWriter.WritePixelNoAdvanceF( pFloatImage[srcTexelOffset], pFloatImage[srcTexelOffset+1],
-				pFloatImage[srcTexelOffset+2], pFloatImage[srcTexelOffset+3] );
+			for( int s = 0; 
+				s < nLightmapSize0; 
+				s++, m_LightmapPixelWriter.SkipBytes(nRewindToNextPixel),srcTexelOffset += (sizeof(Vector4D)/sizeof(float)))
+			{
+				m_LightmapPixelWriter.WritePixelNoAdvanceF( pFloatImage[srcTexelOffset], pFloatImage[srcTexelOffset+1],
+					pFloatImage[srcTexelOffset+2], pFloatImage[srcTexelOffset+3] );
 
-			m_LightmapPixelWriter.SkipBytes( nLightmap0WriterSizeBytes );
-			m_LightmapPixelWriter.WritePixelNoAdvanceF( pFloatImageBump1[srcTexelOffset], pFloatImageBump1[srcTexelOffset+1],
-				pFloatImageBump1[srcTexelOffset+2], pFloatImage[srcTexelOffset+3] );
+				m_LightmapPixelWriter.SkipBytes( nLightmap0WriterSizeBytes );
+				m_LightmapPixelWriter.WritePixelNoAdvanceF( pFloatImageBump1[srcTexelOffset], pFloatImageBump1[srcTexelOffset+1],
+					pFloatImageBump1[srcTexelOffset+2], pFloatImage[srcTexelOffset+3] );
 
-			m_LightmapPixelWriter.SkipBytes( nLightmap0WriterSizeBytes );
-			m_LightmapPixelWriter.WritePixelNoAdvanceF( pFloatImageBump2[srcTexelOffset], pFloatImageBump2[srcTexelOffset+1],
-				pFloatImageBump2[srcTexelOffset+2], pFloatImage[srcTexelOffset+3] );
+				m_LightmapPixelWriter.SkipBytes( nLightmap0WriterSizeBytes );
+				m_LightmapPixelWriter.WritePixelNoAdvanceF( pFloatImageBump2[srcTexelOffset], pFloatImageBump2[srcTexelOffset+1],
+					pFloatImageBump2[srcTexelOffset+2], pFloatImage[srcTexelOffset+3] );
 
-			m_LightmapPixelWriter.SkipBytes( nLightmap0WriterSizeBytes );
-			m_LightmapPixelWriter.WritePixelNoAdvanceF( pFloatImageBump3[srcTexelOffset], pFloatImageBump3[srcTexelOffset+1],
-				pFloatImageBump3[srcTexelOffset+2], pFloatImage[srcTexelOffset+3] );
+				m_LightmapPixelWriter.SkipBytes( nLightmap0WriterSizeBytes );
+				m_LightmapPixelWriter.WritePixelNoAdvanceF( pFloatImageBump3[srcTexelOffset], pFloatImageBump3[srcTexelOffset+1],
+					pFloatImageBump3[srcTexelOffset+2], pFloatImage[srcTexelOffset+3] );
+			}
+		}
+		else // use a faster technique on PPC cores for float16 lightmaps, that's not so branchy and load-hit-store-y
+		{
+			for( int s = 0; 
+				s < nLightmapSize0; 
+				s++, m_LightmapPixelWriter.SkipBytes(nRewindToNextPixel),srcTexelOffset += (sizeof(Vector4D)/sizeof(float)))
+			{
+				float16::ConvertFourFloatsTo16BitsAtOnce( (float16*) m_LightmapPixelWriter.GetCurrentPixel(),
+						&pFloatImage[srcTexelOffset], &pFloatImage[srcTexelOffset+1],
+						&pFloatImage[srcTexelOffset+2], &pFloatImage[srcTexelOffset+3] );
+
+				m_LightmapPixelWriter.SkipBytes( nLightmap0WriterSizeBytes );
+				float16::ConvertFourFloatsTo16BitsAtOnce( (float16*) m_LightmapPixelWriter.GetCurrentPixel(),
+					&pFloatImageBump1[srcTexelOffset], &pFloatImageBump1[srcTexelOffset+1],
+					&pFloatImageBump1[srcTexelOffset+2], &pFloatImage[srcTexelOffset+3] );
+
+				m_LightmapPixelWriter.SkipBytes( nLightmap0WriterSizeBytes );
+				float16::ConvertFourFloatsTo16BitsAtOnce( (float16*) m_LightmapPixelWriter.GetCurrentPixel(),
+					&pFloatImageBump2[srcTexelOffset], &pFloatImageBump2[srcTexelOffset+1],
+						&pFloatImageBump2[srcTexelOffset+2], &pFloatImage[srcTexelOffset+3] );
+
+				m_LightmapPixelWriter.SkipBytes( nLightmap0WriterSizeBytes );
+				float16::ConvertFourFloatsTo16BitsAtOnce( (float16*) m_LightmapPixelWriter.GetCurrentPixel(),
+					&pFloatImageBump3[srcTexelOffset], &pFloatImageBump3[srcTexelOffset+1],
+						&pFloatImageBump3[srcTexelOffset+2], &pFloatImage[srcTexelOffset+3] );
+			}
 		}
 	}
 }
@@ -1338,7 +1447,7 @@ static void BumpedLightmapBitsToPixelWriter_HDRI_BGRA_X360( float* RESTRICT pFlo
 	}
 }
 
-#endif // _X360
+#endif //_X360
 
 // write bumped lightmap update to HDR integer lightmap
 void CMatLightmaps::BumpedLightmapBitsToPixelWriter_HDRI( float* RESTRICT pFloatImage, float * RESTRICT pFloatImageBump1, float * RESTRICT pFloatImageBump2, 
@@ -1469,7 +1578,7 @@ void CMatLightmaps::BumpedLightmapBitsToPixelWriter_HDRI( float* RESTRICT pFloat
 					pixelData.Green = color[0][1];                  
 					pixelData.Blue = color[0][2];
 					pixelData.Alpha = alpha;
-					pfmOut->WritePixelRGBAF(pOffsetIntoLightmapPage[0] + s, pOffsetIntoLightmapPage[1] + t, pixelData);
+					pfmOut->WritePixelRGBAF(pOffsetIntoLightmapPage[0] + s, pOffsetIntoLightmapPage[1] + t, 0, pixelData);
 				}
 			}
 		}
@@ -1487,7 +1596,10 @@ void CMatLightmaps::BumpedLightmapBitsToPixelWriter_HDRI( float* RESTRICT pFloat
 				pFloatImageBump3, pLightmapSize, pOffsetIntoLightmapPage, pfmOut, &m_LightmapPixelWriter );
 		}
 		else
-		{	// This case should actually never be hit -- we do not use RGBA.
+		{
+			// This case is used in Portal 2 to fill RGBA16161616 lightmaps
+			Assert( m_LightmapPixelWriter.GetPixelSize() == 8 );
+
 			for( int t = 0; t < pLightmapSize[1]; t++ )
 			{
 				// assert that 1 * 4 = 4 
@@ -1525,6 +1637,8 @@ void CMatLightmaps::BumpedLightmapBitsToPixelWriter_HDRI( float* RESTRICT pFloat
 					vColor[2] = MinSIMD(vColor[2], vSixteen);
 					vColor[3] = MinSIMD(vColor[3], vSixteen);
 
+					// Not doing the following anymore. This path is for writing 16161616 int lightmaps.
+					/*
 					// compute the scaling factor, transform the RGB,
 					// and place the scale in w. Obliterates whatever was
 					// already in alpha.
@@ -1535,7 +1649,7 @@ void CMatLightmaps::BumpedLightmapBitsToPixelWriter_HDRI( float* RESTRICT pFloat
 					vColor[1] = ConvertLightmapColorToRGBScale( vColor[1] );
 					vColor[2] = ConvertLightmapColorToRGBScale( vColor[2] );
 					vColor[3] = ConvertLightmapColorToRGBScale( vColor[3] );
-
+					*/
 
 					m_LightmapPixelWriter.WritePixelNoAdvance( vColor[0] );
 					m_LightmapPixelWriter.SkipBytes( nLightmap0WriterSizeBytes );
@@ -1594,7 +1708,7 @@ void CMatLightmaps::LightmapBitsToPixelWriter_LDR( float* pFloatImage, int pLigh
 				pixelData.Green = color[1];                  
 				pixelData.Blue = color[2];
 				pixelData.Alpha = color[3];
-				pfmOut->WritePixelRGBAF( pOffsetIntoLightmapPage[0] + s, pOffsetIntoLightmapPage[1] + t, pixelData );
+				pfmOut->WritePixelRGBAF( pOffsetIntoLightmapPage[0] + s, pOffsetIntoLightmapPage[1] + t, 0, pixelData );
 			}
 		}
 	}
@@ -1711,7 +1825,7 @@ void CMatLightmaps::LightmapBitsToPixelWriter_HDRI( float* RESTRICT pFloatImage,
 					pixelData.Green = pSrc[1];                  
 					pixelData.Blue = pSrc[2];
 					pixelData.Alpha = pSrc[3];
-					pfmOut->WritePixelRGBAF( pOffsetIntoLightmapPage[0] + s, pOffsetIntoLightmapPage[1] + t, pixelData );
+					pfmOut->WritePixelRGBAF( pOffsetIntoLightmapPage[0] + s, pOffsetIntoLightmapPage[1] + t, 0, pixelData );
 				}				
 			}
 		}
@@ -1777,9 +1891,6 @@ void CMatLightmaps::LightmapBitsToPixelWriter_HDRI( float* RESTRICT pFloatImage,
 		float * RESTRICT pSrc = pFloatImage;
 		// Assert((reinterpret_cast<unsigned int>(pSrc) & 15) == 0); // 16-byte aligned?
 		COMPILE_TIME_ASSERT(sizeof(Vector4D)/sizeof(*pSrc) == 4); // assert that 1 * 4 = 4
-#ifndef USE_32BIT_LIGHTMAPS_ON_360 
-#pragma error("This function only supports 32 bit lightmaps.")
-#endif
 
 		// input numbers from pSrc are on the domain [0..+inf]
 		// we clamp them to the range [0..16]
@@ -1882,6 +1993,24 @@ void CMatLightmaps::LightmapBitsToPixelWriter_HDRI( float* RESTRICT pFloatImage,
 			}
 			break;
 		}
+
+		case IMAGE_FORMAT_RGBA16161616:
+		case IMAGE_FORMAT_LINEAR_RGBA16161616:
+			{
+				for ( int t = 0; t < pLightmapSize[1]; ++t )
+				{
+					m_LightmapPixelWriter.Seek( pOffsetIntoLightmapPage[0], pOffsetIntoLightmapPage[1] + t );
+					for ( int s = 0; s < pLightmapSize[0]; ++s, pSrc += 4 )
+					{	
+						static const fltx4 vSixteen = {16.0f, 16.0f, 16.0f, 16.0f};
+						fltx4 rgba = LoadUnalignedSIMD(pSrc);
+						rgba = MinSIMD(rgba, vSixteen);	// clamp to 0..16 float
+						m_LightmapPixelWriter.WritePixelNoAdvance_RGBA16161616(rgba);
+						m_LightmapPixelWriter.SkipBytes(8);
+					}
+				}
+				break;
+			}
 
 		default:
 			AssertMsg1(false,"Unsupported pixel format %d while writing lightmaps!", m_LightmapPixelWriter.GetFormat() );
@@ -2021,6 +2150,19 @@ void CMatLightmaps::UpdateLightmap( int lightmapPageID, int lightmapSize[2],
 	{
 		// account for the part spent in math:
 		VPROF_( "LightmapBitsToPixelWriter", 2, VPROF_BUDGETGROUP_DLIGHT_RENDERING, false, 0 );
+#ifdef _PS3
+		// PS3 uses 16-bit half floats per channel...but the HDR_TYPE_FLOAT codepath has a lot of other assumptions, so just
+		// lie about the format right here on PS3 only
+		if ( hasBump )
+		{
+			BumpedLightmapBitsToPixelWriter_HDRF( pFloatImage, pFloatImageBump1, pFloatImageBump2, pFloatImageBump3, 
+				lightmapSize, bLockSubRect ? subRectOffset : offsetIntoLightmapPage, pfmOut );
+		}
+		else
+		{
+			LightmapBitsToPixelWriter_HDRF( pFloatImage, lightmapSize, bLockSubRect ? subRectOffset : offsetIntoLightmapPage, pfmOut );
+		}
+#else // _PS3
 		if ( hasBump )
 		{
 			switch( HardwareConfig()->GetHDRType() )
@@ -2060,6 +2202,7 @@ void CMatLightmaps::UpdateLightmap( int lightmapPageID, int lightmapSize[2],
 				break;
 			}
 		}
+#endif // !_PS3
 	}
 
 	if( bLockSubRect )

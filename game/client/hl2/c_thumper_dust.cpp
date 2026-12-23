@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -104,7 +104,7 @@ void FX_ThumperDust( const CEffectData &data )
 
 	Vector	offset;
 
-	//int	numPuffs = IsXbox() ? THUMPER_MAX_PARTICLES/2 : THUMPER_MAX_PARTICLES;
+	//int	numPuffs = THUMPER_MAX_PARTICLES;
 	int	numPuffs = THUMPER_MAX_PARTICLES;
 
 	float flYaw = 0;
@@ -167,4 +167,4 @@ void ThumperDustCallback( const CEffectData &data )
 	FX_ThumperDust( data );
 }
 
-DECLARE_CLIENT_EFFECT( "ThumperDust", ThumperDustCallback );
+DECLARE_CLIENT_EFFECT( ThumperDust, ThumperDustCallback );

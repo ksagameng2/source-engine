@@ -12,12 +12,24 @@ def options(opt):
 	return
 
 def configure(conf):
-	return
+	conf.check_cfg(package='libavformat libavcodec libavutil libswresample', args='--cflags --libs',
+		uselib_store='FFMPEG', mandatory=True)
+	if conf.env.LIB_FFMPEG:
+		conf.check_cxx(
+			msg='Checking whether FFmpeg links for the target',
+			fragment='''extern "C" {
+				#include <libavformat/avformat.h>
+				#include <libavcodec/avcodec.h>
+				#include <libswresample/swresample.h>
+			}
+			int main() { return avformat_version() && avcodec_version() && avutil_version() && swresample_version() ? 0 : 1; }''',
+			uselib='FFMPEG', mandatory=True)
 
 def build(bld):
 	source = [
 		'bink_material.cpp',
 		'bink_video.cpp',
+		'bik_ffmpeg.cpp',
 		'yuv_rgb.c',
 		'../../public/tier0/memoverride.cpp'
 	]
@@ -33,10 +45,12 @@ def build(bld):
 
 	defines = []
 
-	libs = ['tier0','tier1','tier2','tier3','vstdlib', 'AVCODEC', 'AVUTIL', 'AVFORMAT']
+	libs = ['tier0','tier1','tier2','tier3','vstdlib', 'FFMPEG']
 
 	if bld.env.DEST_OS == 'win32':
 		libs += ['USER32']
+	elif bld.env.DEST_OS == 'darwin':
+		libs += ['AUDIOTOOLBOX']
 
 	install_path = bld.env.LIBDIR
 

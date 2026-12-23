@@ -16,12 +16,26 @@
 // Commands for the screen shake effect.
 //
 
+#include "mathlib/vector.h"
+
 struct ScreenShake_t
 {
 	int		command;
 	float	amplitude;
 	float	frequency;
 	float	duration;
+	Vector	direction;
+
+	inline ScreenShake_t() : command(0), amplitude(0.0f), frequency(0.0f), duration(0.0f), direction(0,0,0) {};
+};
+
+struct ScreenTilt_t
+{
+	int		command;
+	bool	easeInOut;
+	QAngle	angle;
+	float	duration;
+	float	time;
 };
 
 enum ShakeCommand_t

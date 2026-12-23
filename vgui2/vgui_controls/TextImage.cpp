@@ -47,6 +47,7 @@ TextImage::TextImage(const char *text) : Image()
 	_drawWidth = 0;
 	_textBufferLen = 0;
 	_textLen = 0;
+	m_bNoShortcutSyntax = false;
 	m_bWrap = false;
 	m_bWrapCenter = false;
 	m_LineBreaks.RemoveAll();
@@ -55,6 +56,8 @@ TextImage::TextImage(const char *text) : Image()
 	m_bUseFallbackFont = false;
 	m_bRenderUsingFallbackFont = false;
 	m_bAllCaps = false;
+	m_bUseAsianWordWrapping = false;
+	m_bRecalculateTruncation = true;
 	
 	SetText(text); // set the text.
 }
@@ -72,6 +75,7 @@ TextImage::TextImage(const wchar_t *wszText) : Image()
 	_drawWidth = 0;
 	_textBufferLen = 0;
 	_textLen = 0;
+	m_bNoShortcutSyntax = false;
 	m_bWrap = false;
 	m_bWrapCenter = false;
 	m_LineBreaks.RemoveAll();
@@ -79,6 +83,8 @@ TextImage::TextImage(const wchar_t *wszText) : Image()
 	m_bUseFallbackFont = false;
 	m_bRenderUsingFallbackFont = false;
 	m_bAllCaps = false;
+	m_bUseAsianWordWrapping = false;
+	m_bRecalculateTruncation = true;
 
 	SetText(wszText); // set the text.
 }
@@ -399,7 +405,7 @@ void TextImage::Paint()
 			y += lineHeight;
 			continue;
 		}
-		else if (ch == '&')
+		else if ((ch == '&') && !m_bNoShortcutSyntax)
 		{
 			// "&&" means draw a single ampersand, single one is a shortcut character
 			if (wsz[1] == '&')
@@ -623,6 +629,10 @@ void TextImage::RecalculateNewLinePositions()
 	{
 		startChar++;
 	}
+
+	// If we're using Asian word wrap rules, we need to know if the current potential line break is due to a space
+	// or because the rules allow us to break between the previous character and the current character.
+	bool bStartAsianWordHere = m_bUseAsianWordWrapping;
 		
 	// loop through all the characters	
 	for (wchar_t *wsz = &_utext[startChar]; *wsz != 0; wsz++)
@@ -640,11 +650,11 @@ void TextImage::RecalculateNewLinePositions()
 		{
 			ch = towupper( ch );
 		}
-		
+
 		// line break only on whitespace characters
-		if (!iswspace(ch))
+		if ( !iswspace(ch) )
 		{
-			if ( !hasWord )
+			if ( !hasWord || bStartAsianWordHere ) // Asian word-breaking doesn't require spaces between "words"
 			{
 				// Start a new word
 				wordStartIndex = wsz;
@@ -660,7 +670,10 @@ void TextImage::RecalculateNewLinePositions()
 			// end the word
 			hasWord = false;
 		}
-		
+
+		// Can we start a new word after the current character?
+		bStartAsianWordHere = m_bUseAsianWordWrapping && 0;
+
 		// get the width
 #if USE_GETKERNEDCHARWIDTH
 		wchar_t chBefore = 0;
@@ -770,7 +783,7 @@ void TextImage::RecalculateEllipsesPosition()
 				// ignore, just use \n for newlines
 				continue;
 			}
-			else if (ch == '&')
+			else if ((ch == '&') && !m_bNoShortcutSyntax)
 			{
 				// "&&" means draw a single ampersand, single one is a shortcut character
 				if (wsz[1] == '&')
@@ -842,14 +855,41 @@ void TextImage::RecalculateEllipsesPosition()
 	}
 }
 
+void TextImage::SetUseAsianWordWrapping()
+{
+	static bool bCheckForAsianLanguage = false;
+	static bool bIsAsianLanguage = false;
+
+	if ( !bCheckForAsianLanguage )
+	{
+		bCheckForAsianLanguage = true;
+		bIsAsianLanguage = false;
+	}
+
+	m_bUseAsianWordWrapping = bIsAsianLanguage;
+}
+
 void TextImage::SetWrap( bool bWrap )
 {
 	m_bWrap = bWrap;
+	if ( m_bWrap )
+	{
+		SetUseAsianWordWrapping();
+	}
 }
 
 void TextImage::SetCenterWrap( bool bWrap )
 {
 	m_bWrapCenter = bWrap;
+	if ( m_bWrapCenter )
+	{
+		SetUseAsianWordWrapping();
+	}
+}
+
+void TextImage::SetNoShortcutSyntax( bool bNoShortcutSyntax )
+{
+	m_bNoShortcutSyntax = bNoShortcutSyntax;
 }
 
 
@@ -925,7 +965,7 @@ void TextImage::RecalculateCenterWrapIndents()
 			iCurLineW = 0;
 			continue;
 		}
-		else if (ch == '&')
+		else if ((ch == '&') && !m_bNoShortcutSyntax)
 		{
 			// "&&" means draw a single ampersand, single one is a shortcut character
 			if (wsz[1] == '&')
@@ -971,6 +1011,12 @@ void TextImage::RecalculateCenterWrapIndents()
 	// Add the final line
 	int iIdx = m_LineXIndent.AddToTail();
 	m_LineXIndent[iIdx] = (_drawWidth - iCurLineW) * 0.5;
+}
+
+void TextImage::SetBounds( int x, int y, int w, int h )
+{
+	SetPos( x, y );
+	SetSize( w, h );
 }
 
 void TextImage::AddColorChange( Color col, int iTextStreamIndex )

@@ -1,0 +1,250 @@
+//-----------------------------------------------------------------------------
+//	SERVER_CSTRIKE2.VPC
+//
+//	Project Script
+//-----------------------------------------------------------------------------
+
+$Macro SRCDIR		"..\.."
+$Macro GAMENAME 	"cstrike2"
+
+$Include "$SRCDIR\game\server\server_base.vpc"
+
+$Configuration
+{
+	$Compiler
+	{
+		$AdditionalIncludeDirectories	"$BASE;$SRCDIR\game\shared\cstrike2\control,$SRCDIR\game\shared\cstrike2,.\cstrike2,.\cstrike2\bot,.\cstrike2\bot\states,$SRCDIR\game\shared\cstrike2\bot,.\cstrike2\hostage,.\cstrike2\control,$SRCDIR\game\shared\items"
+		$PreprocessorDefinitions		"$BASE;BOTS;CSTRIKE_DLL;CSTRIKE2_DLL;USES_PERSISTENT_ITEMS"
+	}
+
+	$Linker
+	{
+		$AdditionalDependencies			"$BASE ws2_32.lib" [$WIN32]
+	}
+}
+
+$Project "Server (CStrike2)"
+{
+	$Folder	"Source Files"
+	{
+		$File	"hl2\Func_Monitor.cpp"
+		$File	"h_cycler.cpp"
+		$File	"h_cycler.h"
+		//$File	"$SRCDIR\game\shared\predicted_viewmodel.cpp"
+		//$File	"$SRCDIR\game\shared\predicted_viewmodel.h"
+		$File	"$SRCDIR\game\shared\hl2\survival_gamerules.cpp"
+		$File	"team_objectiveresource.cpp"
+		$File	"team_objectiveresource.h"
+		$File	"team_spawnpoint.cpp"
+		$File	"team_spawnpoint.h"
+		$File	"$SRCDIR\game\shared\teamplayroundbased_gamerules.cpp"
+		$File	"team_train_watcher.cpp"
+		$File	"team_train_watcher.h"
+
+		$Folder	"Item Generation"
+		{
+			$File	"$SRCDIR\common\persistent_items.cpp"
+			$File	"$SRCDIR\common\persistent_items.h"
+			$File	"$SRCDIR\common\persistent_item_system.cpp"
+			$File	"$SRCDIR\common\persistent_item_system.h"
+			$File	"$SRCDIR\game\shared\items\attribute_manager.cpp"
+			$File	"$SRCDIR\game\shared\items\attribute_manager.h"
+			$File	"$SRCDIR\game\shared\items\ihasattributes.h"
+			$File	"$SRCDIR\game\shared\items\item_base.cpp"
+			$File	"$SRCDIR\game\shared\items\item_base.h"
+			$File	"$SRCDIR\game\shared\items\item_creation.cpp"
+			$File	"$SRCDIR\game\shared\items\item_creation.h"
+			$File	"$SRCDIR\game\shared\items\item_inventory.cpp"
+		}
+
+		$Folder	"CounterStrike2 DLL"
+		{
+			$File	"$SRCDIR\game\shared\cstrike2\basecsgrenade_projectile.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\basecsgrenade_projectile.h"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_ammodef.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_ammodef.h"
+			$File	"cstrike2\cs_autobuy.cpp"
+			$File	"cstrike2\cs_autobuy.h"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_blackmarket.cpp"
+			$File	"cstrike2\cs_client.cpp"
+			$File	"cstrike2\cs_client.h"
+			$File	"cstrike2\cs_eventlog.cpp"
+			$File	"cstrike2\cs_gameinterface.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_gamemovement.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_gamerules.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_gamerules.h"
+			$File	"cstrike2\cs_gamestats.cpp"
+			$File	"cstrike2\cs_hltvdirector.cpp"
+			$File	"cstrike2\cs_player.cpp"
+			$File	"cstrike2\cs_player.h"
+			$File	"cstrike2\cs_player_resource.cpp"
+			$File	"cstrike2\cs_player_resource.h"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_player_shared.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_player_shared.h"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_playeranimstate.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_playeranimstate.h"
+			$File	"cstrike2\cs_playermove.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_shareddefs.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_shareddefs.h"
+			$File	"cstrike2\cs_team.cpp"
+			$File	"cstrike2\cs_team.h"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_usermessages.cpp"
+			$File	"cstrike2\cs_vehicle_jeep.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_weapon_parse.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_weapon_parse.h"
+			$File	"$SRCDIR\game\shared\cstrike2\flashbang_projectile.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\flashbang_projectile.h"
+			$File	"cstrike2\func_bomb_target.cpp"
+			$File	"cstrike2\func_bomb_target.h"
+			$File	"cstrike2\func_buy_zone.cpp"
+			$File	"cstrike2\func_hostage_rescue.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\fx_cs_shared.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\fx_cs_shared.h"
+			$File	"$SRCDIR\game\shared\cstrike2\hegrenade_projectile.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\hegrenade_projectile.h"
+			$File	"cstrike2\info_view_parameters.cpp"
+			$File	"cstrike2\item_ammo.cpp"
+			$File	"cstrike2\item_assaultsuit.cpp"
+			$File	"cstrike2\item_defuser.cpp"
+			$File	"cstrike2\item_kevlar.cpp"
+			$File	"cstrike2\item_nvgs.cpp"
+			$File	"cstrike2\mapinfo.cpp"
+			$File	"cstrike2\mapinfo.h"
+			$File	"cstrike2\point_surroundtest.cpp"
+			$File	"cstrike2\smokegrenade_projectile.cpp"
+			$File	"cstrike2\smokegrenade_projectile.h"
+			$File	"cstrike2\te_radioicon.cpp"
+			$File	"cstrike2\te_shotgun_shot.cpp"
+			$File	"cstrike2\te_shotgun_shot.h"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_viewmodel.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_viewmodel.h"
+
+			$File	"$SRCDIR\game\shared\cstrike2\cs_urlretrieveprices.cpp"
+			{
+				$Configuration
+				{
+					$Compiler
+					{
+						$Create/UsePrecompiledHeader	"Not Using Precompiled Headers"
+					}
+				}
+			}
+
+			$File	"$SRCDIR\game\shared\cstrike2\cs_urlretrieveprices.h"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_ak47.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_aug.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_awp.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_basecsgrenade.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_basecsgrenade.h"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_c4.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_c4.h"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_csbase.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_csbase.h"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_csbasegun.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_csbasegun.h"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_deagle.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_elite.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_famas.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_fiveseven.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_flashbang.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_flashbang.h"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_g3sg1.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_galil.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_glock.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_hegrenade.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_hegrenade.h"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_knife.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_m249.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_m3.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_m4a1.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_mac10.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_mp5navy.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_p228.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_p90.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_scout.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_sg550.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_sg552.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_smokegrenade.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_tmp.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_ump45.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_usp.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\weapon_xm1014.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_item_base.h"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_item_base.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_weaponbase.h"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_weaponbase.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_weapon_smg.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_weapon_smg.h"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_weaponbase_gun.cpp"
+			$File	"$SRCDIR\game\shared\cstrike2\cs_weaponbase_gun.h"
+
+			$Folder	"Bot"
+			{
+				$File	"cstrike2\bot\cs_bot.cpp"
+				$File	"cstrike2\bot\cs_bot.h"
+				$File	"cstrike2\bot\cs_bot_chatter.cpp"
+				$File	"cstrike2\bot\cs_bot_chatter.h"
+				$File	"cstrike2\bot\cs_bot_event.cpp"
+				$File	"cstrike2\bot\cs_bot_event_bomb.cpp"
+				$File	"cstrike2\bot\cs_bot_event_player.cpp"
+				$File	"cstrike2\bot\cs_bot_event_weapon.cpp"
+				$File	"cstrike2\bot\cs_bot_init.cpp"
+				$File	"cstrike2\bot\cs_bot_listen.cpp"
+				$File	"cstrike2\bot\cs_bot_manager.cpp"
+				$File	"cstrike2\bot\cs_bot_manager.h"
+				$File	"cstrike2\bot\cs_bot_nav.cpp"
+				$File	"cstrike2\bot\cs_bot_pathfind.cpp"
+				$File	"cstrike2\bot\cs_bot_radio.cpp"
+				$File	"cstrike2\bot\cs_bot_statemachine.cpp"
+				$File	"cstrike2\bot\cs_bot_update.cpp"
+				$File	"cstrike2\bot\cs_bot_vision.cpp"
+				$File	"cstrike2\bot\cs_bot_weapon.cpp"
+				$File	"cstrike2\bot\cs_bot_weapon_id.cpp"
+				$File	"cstrike2\bot\cs_gamestate.cpp"
+				$File	"cstrike2\bot\cs_gamestate.h"
+
+				$Folder	"States"
+				{
+					$File	"cstrike2\bot\states\cs_bot_attack.cpp"
+					$File	"cstrike2\bot\states\cs_bot_buy.cpp"
+					$File	"cstrike2\bot\states\cs_bot_defuse_bomb.cpp"
+					$File	"cstrike2\bot\states\cs_bot_escape_from_bomb.cpp"
+					$File	"cstrike2\bot\states\cs_bot_fetch_bomb.cpp"
+					$File	"cstrike2\bot\states\cs_bot_follow.cpp"
+					$File	"cstrike2\bot\states\cs_bot_hide.cpp"
+					$File	"cstrike2\bot\states\cs_bot_hunt.cpp"
+					$File	"cstrike2\bot\states\cs_bot_idle.cpp"
+					$File	"cstrike2\bot\states\cs_bot_investigate_noise.cpp"
+					$File	"cstrike2\bot\states\cs_bot_move_to.cpp"
+					$File	"cstrike2\bot\states\cs_bot_open_door.cpp"
+					$File	"cstrike2\bot\states\cs_bot_plant_bomb.cpp"
+					$File	"cstrike2\bot\states\cs_bot_use_entity.cpp"
+				}
+
+				$Folder	"Shared"
+				{
+					$File	"$SRCDIR\game\shared\cstrike2\bot\bot.cpp"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\bot.h"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\bot_constants.h"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\bot_hide.cpp"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\bot_manager.cpp"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\bot_manager.h"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\bot_profile.cpp"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\bot_profile.h"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\bot_util.cpp"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\bot_util.h"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\nav_path.cpp"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\nav_path.h"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\shared_util.cpp"
+					$File	"$SRCDIR\game\shared\cstrike2\bot\shared_util.h"
+				}
+			}
+
+			$Folder	"Hostage"
+			{
+				$File	"cstrike2\hostage\cs_simple_hostage.cpp"
+				$File	"cstrike2\hostage\cs_simple_hostage.h"
+			}
+		}
+	}
+}

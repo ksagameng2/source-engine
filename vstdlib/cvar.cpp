@@ -8,6 +8,7 @@
 
 #include "vstdlib/cvar.h"
 #include <ctype.h>
+#include "fmtstr.h"
 #include "tier0/icommandline.h"
 #include "tier1/utlrbtree.h"
 #include "tier1/strtools.h"
@@ -16,6 +17,7 @@
 #include "tier0/vprof.h"
 #include "tier1/tier1.h"
 #include "tier1/utlbuffer.h"
+#include "utlmap.h"
 
 #ifdef _X360
 #include "xbox/xbox_console.h"
@@ -98,6 +100,12 @@ public:
 	virtual void			PublishToVXConsole( );
 #endif
 
+	virtual void			SetMaxSplitScreenSlots( int nSlots );
+	virtual int				GetMaxSplitScreenSlots() const;
+
+	virtual void			AddSplitScreenConVars();
+	virtual void			RemoveSplitScreenConVars( CVarDLLIdentifier_t id );
+
 	virtual bool			IsMaterialThreadSetAllowed( ) const;
 	virtual void			QueueMaterialThreadSetValue( ConVar *pConVar, const char *pValue );
 	virtual void			QueueMaterialThreadSetValue( ConVar *pConVar, int nValue );
@@ -117,10 +125,13 @@ private:
 	CUtlVector< FnChangeCallback_t >	m_GlobalChangeCallbacks;
 	CUtlVector< IConsoleDisplayFunc* >	m_DisplayFuncs;
 	int									m_nNextDLLIdentifier;
+
 	ConCommandBase						*m_pConCommandList;
 
 	// temporary console area so we can store prints before console display funs are installed
 	mutable CUtlBuffer					m_TempConsoleBuffer;
+	int									m_nMaxSplitScreenSlots;
+
 protected:
 
 	// internals for  ICVarIterator
@@ -161,6 +172,39 @@ protected:
 		float m_flFloat;
 		CUtlString m_String;
 	};
+
+	struct SplitScreenConVar_t
+	{
+		SplitScreenConVar_t()
+		{
+			Reset();
+		}
+
+		void Reset()
+		{
+			m_VarName = "";
+			m_pVar = NULL;
+		}
+
+		CUtlString					m_VarName;
+		CSplitScreenAddedConVar		*m_pVar;
+	};
+
+	struct SplitScreenAddedConVars_t
+	{
+		SplitScreenAddedConVars_t() 
+		{
+			for ( int i = 0; i < MAX_SPLITSCREEN_CLIENTS - 1; ++i )
+			{
+				m_Vars[ i ].Reset();
+			}
+		}
+
+		// Var names need "static" buffers...
+		SplitScreenConVar_t		m_Vars[ MAX_SPLITSCREEN_CLIENTS - 1 ];
+	};
+
+	CUtlMap< ConVar *, SplitScreenAddedConVars_t > m_SplitScreenAddedConVarsMap;
 	CUtlVector< QueuedConVarSet_t > m_QueuedConVarSets;
 	bool m_bMaterialSystemThreadSetAllowed;
 
@@ -219,11 +263,11 @@ CreateInterfaceFn VStdLib_GetICVarFactory()
 //-----------------------------------------------------------------------------
 // Constructor
 //-----------------------------------------------------------------------------
-CCvar::CCvar() : m_TempConsoleBuffer( 0, 1024 )
+CCvar::CCvar() : m_TempConsoleBuffer( 0, 1024 ), m_SplitScreenAddedConVarsMap( 0, 0, DefLessFunc( ConVar * ) )
 {
 	m_nNextDLLIdentifier = 0;
 	m_pConCommandList = NULL;
-
+	m_nMaxSplitScreenSlots = 1;
 	m_bMaterialSystemThreadSetAllowed = false;
 }
 
@@ -250,6 +294,8 @@ void CCvar::Disconnect()
 	ConVar_Unregister();
 	s_pCVarQuery = NULL;
 	DisconnectTier1Libraries();
+
+	Assert( m_SplitScreenAddedConVarsMap.Count() == 0 );
 }
 
 InitReturnVal_t CCvar::Init()
@@ -337,22 +383,22 @@ void CCvar::RegisterConCommand( ConCommandBase *variable )
 					}
 				}
 
-				const_cast<ConVar*>( pChildVar )->m_pParent = const_cast<ConVar*>( pParentVar )->m_pParent;
+				ConVar *parent = const_cast<ConVar*>( pParentVar );
+				ConVar *child = const_cast<ConVar*>( pChildVar );
+				child->m_pParent = parent->m_pParent;
 
 				// Absorb material thread related convar flags
-				const_cast<ConVar*>( pParentVar )->m_nFlags |= pChildVar->m_nFlags & ( FCVAR_MATERIAL_THREAD_MASK | FCVAR_ACCESSIBLE_FROM_THREADS );
+				parent->m_nFlags |= child->m_nFlags & ( FCVAR_MATERIAL_THREAD_MASK );
 
-				// check the parent's callbacks and slam if doesn't have, warn if both have callbacks
-				if(  pChildVar->m_fnChangeCallback )
+				// Transfer children's callbacks to parent
+				if ( child->m_fnChangeCallbacks.Count() )
 				{
-					if ( !pParentVar->m_fnChangeCallback )
+					for ( int i = 0; i < child->m_fnChangeCallbacks.Count(); ++i )
 					{
-						const_cast<ConVar*>( pParentVar )->m_fnChangeCallback = pChildVar->m_fnChangeCallback;
+						parent->m_fnChangeCallbacks.AddToTail( child->m_fnChangeCallbacks[ i ] );
 					}
-					else
-					{
-						Warning( "Convar %s has multiple different change callbacks\n", variable->GetName() );
-					}
+					// Wipe child callbacks
+					child->m_fnChangeCallbacks.RemoveAll();
 				}
 
 				// make sure we don't have conflicting help strings.
@@ -406,6 +452,105 @@ void CCvar::RegisterConCommand( ConCommandBase *variable )
 	variable->m_pNext = m_pConCommandList;
 	m_pConCommandList = variable;
 }
+
+void CCvar::AddSplitScreenConVars()
+{
+	if ( m_nMaxSplitScreenSlots == 1 )
+		return;
+
+	for( ConCommandBase *pCommand = m_pConCommandList; pCommand; pCommand = pCommand->m_pNext )
+	{
+		if ( pCommand->IsCommand() )
+			continue;
+
+		ConVar *pConVar = static_cast< ConVar * >( pCommand );
+
+		if ( !pConVar->IsFlagSet( FCVAR_SS ) )
+			continue;
+
+		// See if it's already mapped in
+		int idx = m_SplitScreenAddedConVarsMap.Find( pConVar );
+		if ( idx == m_SplitScreenAddedConVarsMap.InvalidIndex() )
+		{
+			idx = m_SplitScreenAddedConVarsMap.Insert( pConVar );
+		}
+
+		SplitScreenAddedConVars_t &info = m_SplitScreenAddedConVarsMap[ idx ];
+		for ( int i = 1 ; i < m_nMaxSplitScreenSlots; ++i )
+		{
+			// Already registered it
+			if ( info.m_Vars[ i - 1 ].m_pVar )
+				continue;
+
+			// start at name2, etc.
+			info.m_Vars[ i - 1 ].m_VarName = CFmtStr( "%s%d", pConVar->GetName(), i + 1 );
+
+			CSplitScreenAddedConVar *pVar = new CSplitScreenAddedConVar( i, info.m_Vars[ i - 1 ].m_VarName.Get(), pConVar );
+			info.m_Vars[ i - 1 ].m_pVar = pVar;
+			pVar->SetSplitScreenPlayerSlot( i );
+
+			RegisterConCommand( pVar );
+		}
+	}
+
+	ConCommandBase::s_pConCommandBases = NULL;
+}
+
+void CCvar::RemoveSplitScreenConVars( CVarDLLIdentifier_t id )
+
+{
+	if ( m_nMaxSplitScreenSlots == 1 )
+	{
+		Assert( m_SplitScreenAddedConVarsMap.Count() == 0 );
+		return;
+	}
+
+	CUtlVector< ConVar * > deleted;
+
+	FOR_EACH_MAP( m_SplitScreenAddedConVarsMap, i )
+	{
+		ConVar *key = m_SplitScreenAddedConVarsMap.Key( i );
+
+		if ( key->GetDLLIdentifier() != id )
+		{
+			continue;
+		}
+		
+		SplitScreenAddedConVars_t &info = m_SplitScreenAddedConVarsMap[ i ];
+
+ 
+
+		for ( int i = 1 ; i < m_nMaxSplitScreenSlots; ++i )
+		{
+
+			if ( info.m_Vars[ i - 1 ].m_pVar )
+			{
+				UnregisterConCommand( info.m_Vars[ i - 1 ].m_pVar );
+				delete info.m_Vars[ i - 1 ].m_pVar;
+				info.m_Vars[ i - 1 ].m_pVar = NULL;
+			}
+		}
+		deleted.AddToTail( key );
+	}
+
+	for ( int i = 0; i < deleted.Count(); ++i )
+	{
+		m_SplitScreenAddedConVarsMap.Remove( deleted[ i ] );
+	}
+}
+
+void CCvar::SetMaxSplitScreenSlots( int nSlots )
+{
+	m_nMaxSplitScreenSlots = nSlots;
+
+	AddSplitScreenConVars();
+}
+
+int CCvar::GetMaxSplitScreenSlots() const
+{
+	return m_nMaxSplitScreenSlots;
+}
+
 
 void CCvar::UnregisterConCommand( ConCommandBase *pCommandToRemove )
 {

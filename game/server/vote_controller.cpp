@@ -780,10 +780,15 @@ void CVoteController::TrackVoteCaller( CBasePlayer *pPlayer )
 	if ( !pPlayer )
 		return;
 
+	#ifndef NO_STEAM
 	CSteamID steamID;
 	pPlayer->GetSteamID( &steamID );
+	const uint64 caller = steamID.ConvertToUint64();
+#else
+	const uint64 caller = pPlayer->GetUserID();
+#endif
 
-	int iIdx = m_VoteCallers.Find( steamID.ConvertToUint64() );
+	int iIdx = m_VoteCallers.Find( caller );
 	if ( iIdx != m_VoteCallers.InvalidIndex() )
 	{
 		// Already being tracked - update timer
@@ -791,7 +796,7 @@ void CVoteController::TrackVoteCaller( CBasePlayer *pPlayer )
 		return;
 	}
 
-	m_VoteCallers.Insert( steamID.ConvertToUint64(), gpGlobals->curtime + sv_vote_creation_timer.GetInt() );
+	m_VoteCallers.Insert( caller, gpGlobals->curtime + sv_vote_creation_timer.GetInt() );
 };
 
 //-----------------------------------------------------------------------------
@@ -802,11 +807,16 @@ bool CVoteController::CanEntityCallVote( CBasePlayer *pPlayer, int &nCooldown )
 	if ( !pPlayer )
 		return false;
 	
+	#ifndef NO_STEAM
 	CSteamID steamID;
 	pPlayer->GetSteamID( &steamID );
+	const uint64 caller = steamID.ConvertToUint64();
+#else
+	const uint64 caller = pPlayer->GetUserID();
+#endif
 
 	// Has this SteamID tried to call a vote recently?
-	int iIdx = m_VoteCallers.Find( steamID.ConvertToUint64() );
+	int iIdx = m_VoteCallers.Find( caller );
 	if ( iIdx != m_VoteCallers.InvalidIndex() )
 	{
 		// Timer elapsed?

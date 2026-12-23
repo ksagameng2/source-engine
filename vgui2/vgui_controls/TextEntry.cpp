@@ -9,6 +9,14 @@
 #include "tier2/tier2.h"
 #include <assert.h>
 #include <ctype.h>
+#ifdef _PS3
+#include <wctype.h>
+//!!BUG!! "wcsicmp is unsupported on PS3"
+#ifdef wcsicmp
+#undef wcsicmp
+#endif
+#define wcsicmp wcscmp
+#endif
 #include <stdio.h>
 #include <utlvector.h>
 
@@ -71,11 +79,13 @@ TextEntry::TextEntry(Panel *parent, const char *panelName) : BaseClass(parent, p
 	_mouseDragSelection = false;
 	_vertScrollBar=NULL;
 	_catchEnterKey = false;
+	_catchTabKey = false;
 	_maxCharCount = -1;
 	_charCount = 0;
 	_wrap = false; // don't wrap by default
 	_sendNewLines = false; // don't pass on a newline msg by default
 	_drawWidth = 0;
+	_tabSpaces = 4;
 	m_bAutoProgressOnHittingCharLimit = false;
 	m_pIMECandidates = NULL;
 	m_hPreviousIME = input()->GetEnglishIMEHandle();
@@ -83,6 +93,7 @@ TextEntry::TextEntry(Panel *parent, const char *panelName) : BaseClass(parent, p
 	m_nLangInset = 0;
 	m_bUseFallbackFont = false;
 	m_hFallbackFont = INVALID_FONT;
+	m_bAutoLocalize = true;
 
 	//a -1 for _select[0] means that the selection is empty
 	_select[0] = -1;
@@ -166,6 +177,11 @@ void TextEntry::SetSelectionBgColor( const Color& clr )
 void TextEntry::SetSelectionUnfocusedBgColor( const Color& clr )
 {
 	_defaultSelectionBG2Color = clr;
+}
+
+void TextEntry::SetCursorColor( const Color &color )
+{
+	_cursorColor = color;
 }
 
 //-----------------------------------------------------------------------------
@@ -254,7 +270,7 @@ void TextEntry::SetText(const char *text)
 		text = "";
 	}
 
-	if (text[0] == '#')
+	if (text[0] == '#' && m_bAutoLocalize)
 	{
 		// check for localization
 		wchar_t *wsz = g_pVGuiLocalize->Find(text);
@@ -1018,9 +1034,10 @@ void TextEntry::RecalculateLineBreaks()
 		startChar = m_LineBreaks[_recalculateBreaksIndex];
 	}
 	
-	// handle the case where this char is a new line, in that case
-	// we have already taken its break index into account above so skip it.
-	if (m_TextStream[startChar] == '\r' || m_TextStream[startChar] == '\n') 
+	// handle the case where this char is a new line, in that case we have already 
+	// taken its break index into account above so skip it, except if it is the
+	// first character because in that case the break has not been accounted for.
+	if ( (m_TextStream[startChar] == '\r' || m_TextStream[startChar] == '\n') && ( startChar > 0 ) )
 	{
 		startChar++;
 	}
@@ -1215,6 +1232,26 @@ void TextEntry::SetCatchEnterKey(bool state)
 {
 	_catchEnterKey = state;
 }
+
+
+//-----------------------------------------------------------------------------
+// Purpose: set the number of spaces inserted for a tab key press when catch
+// tab is enabled.
+//-----------------------------------------------------------------------------
+void TextEntry::SetTabSpaces(int count)
+{
+	_tabSpaces = count;
+}
+
+
+//-----------------------------------------------------------------------------
+// Purpose: sets whether or not the edit catches and stores TAB key presses
+//-----------------------------------------------------------------------------
+void TextEntry::SetCatchTabKey(bool state)
+{
+	_catchTabKey = state;
+}
+
 
 //-----------------------------------------------------------------------------
 // Purpose: Sets whether a vertical scrollbar is visible
@@ -1780,6 +1817,21 @@ void TextEntry::OnKeyCodeTyped(KeyCode code)
 		switch(code)
 		{
 		case KEY_TAB:
+			if ( _catchTabKey )
+			{
+				DeleteSelected();
+				SaveUndoState();
+
+				for ( int i = 0; i < _tabSpaces; ++i )
+				{
+					InsertChar(' ');
+				}
+			}
+			else
+			{
+				fallThrough = true;
+			}
+			break;
 		case KEY_LSHIFT:
 		case KEY_RSHIFT:
 		case KEY_ESCAPE:
@@ -2847,7 +2899,11 @@ void TextEntry::InsertChar(wchar_t ch)
 
 	if (m_bAllowNumericInputOnly)
 	{
-		if (!iswdigit(ch) && ((char)ch != '.'))
+		// Allow digits, decimal places, and a single leading minus sign
+
+		// A minus sign is allowed if the cursor is at the 0th position AND there is not already a minus sign there.
+		bool bMinusSignAllowed = ( _cursorPos == 0 ) && ( ( m_TextStream.Count() > 0 && m_TextStream[0] != '-' ) || m_TextStream.Count() == 0 );
+		if (!iswdigit(ch) && ((char)ch != '.') && !( bMinusSignAllowed && ch == '-' ))
 		{
 			surface()->PlaySound("Resource\\warning.wav");
 			return;
@@ -3036,7 +3092,7 @@ void TextEntry::InsertString(const wchar_t *wszText)
 void TextEntry::InsertString(const char *text)
 {
 	// check for to see if the string is in the localization tables
-	if (text[0] == '#')
+	if (text[0] == '#' && m_bAutoLocalize)
 	{
 		wchar_t *wsz = g_pVGuiLocalize->Find(text);
 		if (wsz)
@@ -3382,6 +3438,9 @@ void TextEntry::CopySelected()
 //-----------------------------------------------------------------------------
 void TextEntry::Paste()
 {
+	if (_hideText)
+		return;
+	
 	if (!IsEditable())
 		return;
 
@@ -3786,6 +3845,23 @@ int TextEntry::GetNumLines()
 {
 	return m_LineBreaks.Count();
 }
+
+
+//-----------------------------------------------------------------------------
+// Purpose: Get the current starting line
+//-----------------------------------------------------------------------------
+int TextEntry::GetCurrentStartLine() const
+{
+	if ( _multiline )
+	{
+		return _currentStartLine;
+	}
+	else
+	{
+		return 0;
+	}
+}
+
 
 //-----------------------------------------------------------------------------
 // Purpose: Sets the height of the text entry window so all text will fit inside
@@ -4285,4 +4361,10 @@ void TextEntry::SetUseFallbackFont( bool bState, HFont hFallback )
 {
 	m_bUseFallbackFont = bState;
 	m_hFallbackFont = hFallback;
+}
+
+void TextEntry::GetSizerMinimumSize(int &wide, int &tall)
+{
+	tall = 5;
+	wide = 5;
 }

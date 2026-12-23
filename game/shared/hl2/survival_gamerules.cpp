@@ -1,4 +1,3 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
 #include "cbase.h"
 
 #ifdef HL2_EPISODIC
@@ -21,8 +20,11 @@
 #include "globalstate.h"
 #include "ai_basenpc.h"
 #include "weapon_physcannon.h"
-#include "ammodef.h"
 #endif
+
+// NOTE: This has to be the last file included!
+#include "tier0/memdbgon.h"
+
 
 #ifdef CLIENT_DLL
 #define CHalfLife2Survival C_HalfLife2Survival
@@ -51,6 +53,10 @@ class CSurvivalSettings
 public:
 
 	CSurvivalSettings();
+	~CSurvivalSettings()
+	{
+		m_Loadout.PurgeAndDeleteElements();
+	}
 
 	CUtlVector<char*, CUtlMemory<char*> > m_Loadout;
 	int		 m_iSpawnHealth;
@@ -203,11 +209,12 @@ void CHalfLife2Survival::ParseSurvivalSettings( KeyValues *pSubKey )
 		if ( !stricmp( pTestKey->GetName(), "weapons" ) )
 		{
 			const char *pLoadout =  pTestKey->GetString();
+			m_SurvivalSettings.m_Loadout.PurgeAndDeleteElements();
 			Q_SplitString( pLoadout, ";", m_SurvivalSettings.m_Loadout );
 		}
 		else if ( !stricmp( pTestKey->GetName(), "spawnhealth" ) )
 		{
-			m_SurvivalSettings.m_iSpawnHealth = pTestKey->GetInt( 0, 100 );
+			m_SurvivalSettings.m_iSpawnHealth = pTestKey->GetInt( NULL, 100 );
 		}
 		else if ( !stricmp( pTestKey->GetName(), "allowedpickups" ) )
 		{
@@ -241,7 +248,7 @@ void CHalfLife2Survival::ParseSurvivalAmmo( KeyValues *pSubKey )
 void CHalfLife2Survival::ReadSurvivalScriptFile( void )
 {
 	char szFullName[512];
-	Q_snprintf( szFullName, sizeof( szFullName ), "maps/%s_survival.txt", STRING(gpGlobals->mapname) );
+	Q_snprintf( szFullName, sizeof( szFullName ), "maps/%s_survival.txt", gpGlobals->mapname );
 
 	KeyValues *pkvFile = new KeyValues( "Survival" );
 	if ( pkvFile->LoadFromFile( filesystem, szFullName, "MOD" ) )

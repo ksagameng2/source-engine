@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -10,7 +10,6 @@
 #include "beam_shared.h"
 #include "materialsystem/imaterial.h"
 #include "model_types.h"
-#include "clienteffectprecachesystem.h"
 #include "beamdraw.h"
 
 class C_RollerMine : public C_AI_BaseNPC
@@ -21,14 +20,19 @@ public:
 
 			C_RollerMine( void ) {}
 
-	int		DrawModel( int flags );
+	int		DrawModel( int flags, const RenderableInstance_t &instance );
+	virtual void OnDataChanged( DataUpdateType_t nUpdateType )
+	{
+		BaseClass::OnDataChanged( nUpdateType );
+		OnTranslucencyTypeChanged();
+	}
 
-	RenderGroup_t GetRenderGroup( void ) 
+	virtual RenderableTranslucencyType_t ComputeTranslucencyType()
 	{	
 		if ( m_bIsOpen )
-			return RENDER_GROUP_TRANSLUCENT_ENTITY;	
+			return RENDERABLE_IS_TRANSLUCENT;	
 		else
-			return RENDER_GROUP_OPAQUE_ENTITY;
+			return RENDERABLE_IS_OPAQUE;
 	}
 
 private:
@@ -54,7 +58,7 @@ END_RECV_TABLE()
 // Input  : flags - 
 // Output : int
 //-----------------------------------------------------------------------------
-int C_RollerMine::DrawModel( int flags )
+int C_RollerMine::DrawModel( int flags, const RenderableInstance_t &instance )
 {
 	if ( m_bIsOpen && m_flActiveTime <= gpGlobals->curtime )
 	{
@@ -170,5 +174,5 @@ int C_RollerMine::DrawModel( int flags )
 		}
 	}
 
-	return BaseClass::DrawModel( flags );
+	return BaseClass::DrawModel( flags, instance );
 }

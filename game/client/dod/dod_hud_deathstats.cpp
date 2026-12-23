@@ -32,7 +32,7 @@ extern ConVar cl_deathicon_height;
 CDODDeathStatsPanel::CDODDeathStatsPanel( const char *pElementName )
 : EditablePanel( NULL, "DeathStats" ), CHudElement( pElementName )
 {
-	vgui::Panel *pParent = g_pClientMode->GetViewport();
+	vgui::Panel *pParent = GetClientMode()->GetViewport();
 	SetParent( pParent );
 	SetVisible( false );
 	SetAlpha( 0 );

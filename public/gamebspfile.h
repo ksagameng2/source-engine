@@ -125,21 +125,18 @@ enum
 	// These are automatically computed
 	STATIC_PROP_FLAG_FADES	= 0x1,
 	STATIC_PROP_USE_LIGHTING_ORIGIN	= 0x2,
-	STATIC_PROP_NO_DRAW = 0x4,	// computed at run time based on dx level
-
+	
 	// These are set in WC
+	STATIC_PROP_NO_FLASHLIGHT = 0x4,	// computed at run time based on dx level
 	STATIC_PROP_IGNORE_NORMALS	= 0x8,
 	STATIC_PROP_NO_SHADOW	= 0x10,
-	STATIC_PROP_SCREEN_SPACE_FADE	= 0x20,
+	STATIC_PROP_MARKED_FOR_FAST_REFLECTION = 0x20,
 
-	STATIC_PROP_NO_PER_VERTEX_LIGHTING = 0x40,				// in vrad, compute lighting at
-															// lighting origin, not for each vertex
+	STATIC_PROP_NO_PER_VERTEX_LIGHTING = 0x40,				// in vrad, compute smoother lighting by ignoring occlusion
 	
 	STATIC_PROP_NO_SELF_SHADOWING = 0x80,					// disable self shadowing in vrad
 
-	STATIC_PROP_NO_PER_TEXEL_LIGHTING = 0x100,				// whether we should do per-texel lightmaps in vrad.
-
-	STATIC_PROP_WC_MASK		= 0x1d8,						// all flags settable in hammer (?)
+	STATIC_PROP_WC_MASK		= 0xdc,							// all flags settable in hammer (?)
 };
 
 struct StaticPropDictLump_t
@@ -354,101 +351,19 @@ struct StaticPropLump_t
 	unsigned short	m_FirstLeaf;
 	unsigned short	m_LeafCount;
 	unsigned char	m_Solid;
+	unsigned char	m_Flags;
 	int				m_Skin;
 	float			m_FadeMinDist;
 	float			m_FadeMaxDist;
 	Vector			m_LightingOrigin;
 	float			m_flForcedFadeScale;
-	unsigned short	m_nMinDXLevel;
-	unsigned short	m_nMaxDXLevel;
+	unsigned char	m_nMinCPULevel;
+	unsigned char	m_nMaxCPULevel;
+	unsigned char	m_nMinGPULevel;
+	unsigned char	m_nMaxGPULevel;
 	//	int				m_Lighting;			// index into the GAMELUMP_STATIC_PROP_LIGHTING lump
-	unsigned int	m_Flags;
-	unsigned short  m_nLightmapResolutionX;
-	unsigned short  m_nLightmapResolutionY;
-
 	color32			m_DiffuseModulation;	// per instance color and alpha modulation
 	bool			m_bDisableX360;
-	int				m_FlagsEx;				// more flags (introduced in v10)
-
-	inline StaticPropLump_t& operator=(const StaticPropLumpV4_t& _rhs)
-	{
-		m_Origin				= _rhs.m_Origin;
-		m_Angles				= _rhs.m_Angles;
-		m_PropType				= _rhs.m_PropType;
-		m_FirstLeaf				= _rhs.m_FirstLeaf;
-		m_LeafCount				= _rhs.m_LeafCount;
-		m_Solid					= _rhs.m_Solid;
-		m_Flags					= _rhs.m_Flags;
-		m_Skin					= _rhs.m_Skin;
-		m_FadeMinDist			= _rhs.m_FadeMinDist;
-		m_FadeMaxDist			= _rhs.m_FadeMaxDist;
-		m_LightingOrigin		= _rhs.m_LightingOrigin;
-
-		// These get potentially set twice--once here and once in the caller.
-		// Value judgement: This makes the code easier to work with, so unless it's a perf issue...
-		m_flForcedFadeScale		= 1.0f;
-		m_nMinDXLevel			= 0;
-		m_nMaxDXLevel			= 0;
-		m_nLightmapResolutionX	= 0;
-		m_nLightmapResolutionY	= 0;
-		m_DiffuseModulation.r = 0;
-		m_DiffuseModulation.g = 0;
-		m_DiffuseModulation.b = 0;
-		m_DiffuseModulation.a = 0;
-
-		// Older versions don't want this.
-		m_Flags					|= STATIC_PROP_NO_PER_TEXEL_LIGHTING;		
-		return *this;
-	}
-
-	inline StaticPropLump_t& operator=(const StaticPropLumpV5_t& _rhs)
-	{
-		(*this) = reinterpret_cast<const StaticPropLumpV4_t&>(_rhs);
-
-		m_flForcedFadeScale = _rhs.m_flForcedFadeScale;
-		return *this;
-	}
-
-	inline StaticPropLump_t& operator=(const StaticPropLumpV6_t& _rhs)
-	{
-		(*this) = reinterpret_cast<const StaticPropLumpV5_t&>(_rhs);
-
-		m_nMinDXLevel = _rhs.m_nMinDXLevel;
-		m_nMaxDXLevel = _rhs.m_nMaxDXLevel;
-		return *this;
-	}
-
-	inline StaticPropLump_t& operator=(const StaticPropLumpV9_t& _rhs)
-	{
-		(*this) = reinterpret_cast<const StaticPropLumpV5_t&>(_rhs);
-
-		m_DiffuseModulation = _rhs.m_DiffuseModulation;
-		return *this;
-	}
-
-	inline StaticPropLump_t& operator=(const StaticPropLumpV10_t& _rhs)
-	{
-		(*this) = reinterpret_cast<const StaticPropLumpV6_t&>(_rhs);
-
-		m_Flags = _rhs.m_Flags;
-		m_nLightmapResolutionX = _rhs.m_nLightmapResolutionX;
-		m_nLightmapResolutionY = _rhs.m_nLightmapResolutionY;
-		return *this;
-	}
-
-	inline StaticPropLump_t& operator=(const StaticPropLumpV10_21_t& _rhs)
-	{
-		(*this) = reinterpret_cast<const StaticPropLumpV9_t&>(_rhs);
-
-		m_FlagsEx = _rhs.m_FlagsEx;
-		return *this;
-	}
-
-	inline StaticPropLump_t& operator=(const StaticPropLumpV11_t& _rhs)
-	{
-		(*this) = reinterpret_cast<const StaticPropLumpV10_21_t&>(_rhs);
-		return *this;
-	}
 };
 
 struct StaticPropLeafLump_t

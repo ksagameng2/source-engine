@@ -47,6 +47,8 @@ projects={
 	'game': [
 		'appframework',
 		'bitmap',
+		'blobulator',
+		'bonesetup',
 		'choreoobjects',
 		'datacache',
 		'datamodel',
@@ -71,7 +73,9 @@ projects={
 		'materialsystem/shaderlib',
 		'materialsystem/stdshaders',
 		'mathlib',
+		'meshutils',
 		'particles',
+		'raytrace',
 		'scenefilecache',
 		'serverbrowser',
 		'soundemittersystem',
@@ -80,6 +84,7 @@ projects={
 		'tier0',
 		'tier1',
 		'tier2',
+		'videocfg',
 		'tier3',
 		'vgui2/matsys_controls',
 		'vgui2/src',
@@ -89,11 +94,12 @@ projects={
 		'video',
 		'vphysics',
 		'vpklib',
+		'vscript',
 		'vstdlib',
 		'vtf',
 		'utils/vtex',
 		'unicode',
-		'video',
+		'video/video_bink',
 	],
 	'tests': [
 		'appframework',
@@ -116,6 +122,7 @@ projects={
 	'dedicated': [
 		'appframework',
 		'bitmap',
+		'bonesetup',
 		'choreoobjects',
 		'datacache',
 		'dedicated',
@@ -130,6 +137,7 @@ projects={
 		'ivp/ivp_physics',
 		'materialsystem',
 		'mathlib',
+		'meshutils',
 		'particles',
 		'scenefilecache',
 		'materialsystem/shaderapiempty',
@@ -143,6 +151,7 @@ projects={
 		'vgui2/vgui_controls',
 		'vphysics',
 		'vpklib',
+		'vscript',
 		'vstdlib',
 		'vtf',
 		'stub_steam'
@@ -181,6 +190,7 @@ def define_platform(conf):
 	conf.env.TESTS = conf.options.TESTS
 	conf.env.TOGLES = conf.options.TOGLES
 	conf.env.GL = conf.options.GL and not conf.options.TESTS and not conf.options.DEDICATED
+	conf.env.MT = conf.options.MT and not conf.options.TESTS and not conf.options.DEDICATED
 	conf.env.OPUS = conf.options.OPUS
 	conf.env.IOS = conf.options.IOS
 	conf.env.ANGLE = conf.options.ANGLE
@@ -207,6 +217,9 @@ def define_platform(conf):
 
 	if conf.options.TOGLES:
 		conf.env.append_unique('DEFINES', ['TOGLES'])
+
+	if conf.options.MT:
+		conf.env.append_unique('DEFINES', ['TOMT'])
 
 	if conf.env.ANGLE:
 		conf.env.append_unique('DEFINES', ['ANGLE'])
@@ -297,6 +310,7 @@ def define_platform(conf):
 			'NDEBUG'
 		])
 
+	conf.env.append_unique('DEFINES', ['NO_STEAM=1'])
 	conf.define('GIT_COMMIT_HASH', conf.env.GIT_VERSION)
 
 
@@ -320,6 +334,9 @@ def options(opt):
 
 	grp.add_option('--use-togl', action = 'store', dest = 'GL', type = 'int', default = sys.platform != 'win32',
 		help = 'build engine with ToGL [default: %default]')
+
+	grp.add_option('--tomt', action = 'store_true', dest = 'MT', default = False,
+		help = 'build engine with ToMT [default: %default]')
 
 	grp.add_option('--build-games', action = 'store', dest = 'GAMES', type = 'string', default = 'hl2',
 		help = 'build games [default: %default]')
@@ -403,6 +420,8 @@ def check_deps(conf):
 		if not conf.env.IOS:
 			conf.check(lib='iconv', uselib_store='ICONV')
 			conf.env.FRAMEWORK_APPKIT = "AppKit"
+			conf.env.FRAMEWORK_QUARTZCORE = "QuartzCore"
+			conf.env.FRAMEWORK_METAL = "Metal"
 			conf.env.FRAMEWORK_CARBON = "Carbon"
 			conf.env.FRAMEWORK_OPENGL = "OpenGL"
 			conf.env.FRAMEWORK_APPLICATIONSERVICES = "ApplicationServices"
@@ -414,8 +433,10 @@ def check_deps(conf):
 			conf.env.FRAMEWORK_QUARTZCORE = "QuartzCore"
 			if not conf.env.ANGLE:
 				conf.env.FRAMEWORK_OPENGLES = "OpenGLES"
+				conf.env.FRAMEWORK_METAL = "Metal"
 			else:
 				conf.env.FRAMEWORK_OPENGLES = "libEGL"
+				conf.env.FRAMEWORK_METAL = "MetalKit"
 	if conf.options.TESTS:
 		return
 
@@ -507,6 +528,8 @@ def configure(conf):
 
 	if conf.env.TOGLES:
 		projects['game'] += ['togles']
+	elif conf.env.MT:
+		projects['game'] += ['tomt']
 	elif conf.env.GL:
 		projects['game'] += ['togl']
 
@@ -547,8 +570,10 @@ def configure(conf):
 	if conf.options.SANITIZE:
 		flags += ['-fsanitize=%s'%conf.options.SANITIZE, '-fno-sanitize=vptr']
 
-	if conf.env.DEST_OS != 'win32':
+	if conf.env.DEST_OS != 'win32' and not conf.env.IOS:
 		flags += ['-pipe', '-fPIC', '-L'+os.path.abspath('.')+'/lib/'+conf.env.DEST_OS+'/'+conf.env.DEST_CPU+'/']
+	if conf.env.IOS:
+		flags += ['-pipe', '-fPIC', '-L'+os.path.abspath('.')+'/lib/ios/'+conf.env.DEST_CPU+'/', '-F'+os.path.abspath('.')+'/lib/ios/'+conf.env.DEST_CPU+'/']
 	if conf.env.COMPILER_CC != 'msvc':
 		flags += ['-pthread']
 
@@ -573,7 +598,7 @@ def configure(conf):
 	if conf.env.DEST_CPU in ['x86', 'x86_64']:
 		flags += ['-mfpmath=sse']
 	elif conf.env.DEST_CPU in ['arm', 'aarch64']:
-		flags += ['-fsigned-char']
+		flags += ['-fsigned-char', '-fno-finite-math-only']
 
 	if conf.env.DEST_CPU == 'arm':
 		flags += ['-march=armv7-a', '-mfpu=neon-vfpv4']
@@ -624,7 +649,9 @@ def configure(conf):
 	# And here C++ flags starts to be treated separately
 	cxxflags = list(cflags)
 	if conf.env.DEST_OS != 'win32':
-		cxxflags += ['-std=c++11','-fpermissive']
+		cxxflags += ['-std=c++17' if conf.env.MT else '-std=c++11', '-fpermissive']
+		if conf.env.MT and conf.env.CXX_NAME == 'clang':
+			cxxflags += ['-Wno-register']
 
 	if conf.env.COMPILER_CC == 'gcc':
 		conf.define('COMPILER_GCC', 1)
@@ -653,12 +680,6 @@ def configure(conf):
 	conf.env.append_unique('INCLUDES', [os.path.abspath('common/')])
 
 	check_deps( conf )
-
-	conf.load('sdl2')
-	if not conf.env.HAVE_SDL2:
-		conf.fatal("SDL2 isn't available")
-	else:
-		conf.env.append_unique('INCLUDES', conf.env.INCLUDES_SDL2)
 
 	# indicate if we are packaging for Linux/BSD
 	if conf.env.DEST_OS != 'android' and not conf.env.IOS:
@@ -701,6 +722,8 @@ def build(bld):
 	else:
 		if bld.env.TOGLES:
 			projects['game'] += ['togles']
+		elif bld.env.MT:
+			projects['game'] += ['tomt']
 		elif bld.env.GL:
 			projects['game'] += ['togl']
 

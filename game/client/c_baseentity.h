@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright (c) Valve Corporation, All rights reserved. ======//
 //
 // Purpose: A base class for the client-side representation of entities.
 //
@@ -7,7 +7,7 @@
 //			client.
 //
 // $NoKeywords: $
-//===========================================================================//
+//==================================================================//
 
 #ifndef C_BASEENTITY_H
 #define C_BASEENTITY_H
@@ -17,7 +17,6 @@
 
 #include "mathlib/vector.h"
 #include "icliententityinternal.h"
-#include "engine/ivmodelinfo.h"
 #include "engine/ivmodelrender.h"
 #include "client_class.h"
 #include "iclientshadowmgr.h"
@@ -30,11 +29,15 @@
 #include "soundflags.h"
 #include "shareddefs.h"
 #include "networkvar.h"
-#include "interpolatedvar.h"
+#include "sharedvar.h"
+#include "tier1/interpolatedvar.h"
 #include "collisionproperty.h"
 #include "particle_property.h"
 #include "toolframework/itoolentity.h"
 #include "tier0/threadtools.h"
+
+#include "vscript/ivscript.h"
+#include "vscript_shared.h"
 
 class C_Team;
 class IPhysicsObject;
@@ -57,15 +60,14 @@ class CTakeDamageInfo;
 class C_BaseCombatCharacter;
 class CEntityMapData;
 class ConVar;
-class CDmgAccumulator;
-
+class CClientAlphaProperty;
 struct CSoundParameters;
+class CCallQueue;
 
 typedef unsigned int			AimEntsListHandle_t;
 
 #define		INVALID_AIMENTS_LIST_HANDLE		(AimEntsListHandle_t)~0
 
-extern void RecvProxy_IntToColor32( const CRecvProxyData *pData, void *pStruct, void *pOut );
 extern void RecvProxy_LocalVelocity( const CRecvProxyData *pData, void *pStruct, void *pOut );
 
 enum CollideType_t
@@ -105,7 +107,7 @@ struct VarMapping_t
 
 
 // How many data slots to use when in multiplayer.
-#define MULTIPLAYER_BACKUP			90
+#define MULTIPLAYER_BACKUP			150
 
 
 struct serialentity_t;
@@ -121,7 +123,7 @@ typedef C_BaseEntity* (*DISPATCHFUNCTION)( void );
 #include "touchlink.h"
 #include "groundlink.h"
 
-#if !defined( NO_ENTITY_PREDICTION )
+#if !defined( NO_ENTITY_PREDICTION ) && defined( USE_PREDICTABLEID )
 //-----------------------------------------------------------------------------
 // Purpose: For fully client side entities we use this information to determine
 //  authoritatively if the server has acknowledged creating this entity, etc.
@@ -168,10 +170,232 @@ struct thinkfunc_t
 #define ENTCLIENTFLAG_DONTUSEIK					0x0002		// Don't use IK on this entity even if its model has IK.
 #define ENTCLIENTFLAG_ALWAYS_INTERPOLATE		0x0004		// Used by view models.
 
+enum entity_list_ids_t
+{
+	ENTITY_LIST_INTERPOLATE = 0,
+	ENTITY_LIST_TELEPORT,
+	ENTITY_LIST_PRERENDER,
+	ENTITY_LIST_SIMULATE,
+	ENTITY_LIST_DELETE,
+	
+	NUM_ENTITY_LISTS
+};
+
+template< typename Type >
+class CDiscontinuousInterpolatedVar : public CInterpolatedVar<Type>
+{
+public:
+	CDiscontinuousInterpolatedVar( const char *pDebugName = NULL )
+		: CInterpolatedVar<Type>(pDebugName)
+	{
+
+	}
+
+	// Returns 1 if the value will always be the same if currentTime is always increasing.
+	virtual int Interpolate( float currentTime )
+	{
+		int iRetVal = CInterpolatedVar<Type>::Interpolate(currentTime);
+		if( m_Discontinuities.Count() == 0 )
+		{
+			return iRetVal;
+		}
+
+		ClearOldDiscontinuities();
+
+		float fInterpolatedTime = currentTime - this->m_InterpolationAmount;
+
+		for( int i = m_Discontinuities.Count(); --i >= 0; )
+		{
+			if( m_Discontinuities[i].fBeforeTime < fInterpolatedTime )
+			{
+				break;
+			}
+
+			TransformValue( m_Discontinuities[i].matTransform, *(this->m_pValue) );
+			iRetVal = 0;
+		}
+
+		return iRetVal;
+	}
+
+	virtual void Reset( float flCurrentTime )
+	{
+		CInterpolatedVar<Type>::Reset(flCurrentTime);
+		ClearOldDiscontinuities();
+	}
+
+	//transforms all history prior to fDiscontinuityTime by matTransform (with the assumption that newer entries are in the new space)
+	//base interpolation is applied in the new space, with the inverse of matTransform applied to values interpolated to a time prior to fDiscontinuityTime
+	void InsertDiscontinuity( const matrix3x4_t &matTransform, float fDiscontinuityTime )
+	{
+		ClearOldDiscontinuities();
+
+		TransformBefore( matTransform, fDiscontinuityTime );
+
+		int iInsertAfter;
+		for( iInsertAfter = m_Discontinuities.Count(); --iInsertAfter >= 0; )
+		{
+			if( m_Discontinuities[iInsertAfter].fBeforeTime <= fDiscontinuityTime )
+				break;
+		}
+		if( iInsertAfter < 0 )
+		{
+			iInsertAfter = m_Discontinuities.AddToTail();
+		}
+		else
+		{
+			iInsertAfter = m_Discontinuities.InsertAfter( iInsertAfter );
+		}
+
+		MatrixInvert( matTransform, m_Discontinuities[iInsertAfter].matTransform );
+		m_Discontinuities[iInsertAfter].fBeforeTime = fDiscontinuityTime;
+	}
+
+	bool RemoveDiscontinuity( float fDiscontinuityTime, const matrix3x4_t *pFailureTransform = NULL )
+	{
+		//assume the general case for this is rolling back in time for prediction
+		for( int i = m_Discontinuities.Count(); --i >= 0; )
+		{
+			if( m_Discontinuities[i].fBeforeTime == fDiscontinuityTime )
+			{
+				TransformBefore( m_Discontinuities[i].matTransform, fDiscontinuityTime );
+				m_Discontinuities.Remove( i );
+				return true;
+			}
+		}
+
+		if( pFailureTransform )
+		{
+			TransformBefore( *pFailureTransform, fDiscontinuityTime );
+		}
+		return false;
+	}
+
+	float GetInterpolationAmount( void ) { return this->m_InterpolationAmount; }
+	float GetInterpolatedTime( float fCurTime ) //What's the timestamp on the value we'll use.
+	{
+		float fTargetTime = fCurTime - this->m_InterpolationAmount;
+		float fOldestEntryTime = this->GetOldestEntry();
+		fOldestEntryTime = MIN( fOldestEntryTime, fCurTime ); //pull entries in the future to now
+		return MAX( fTargetTime, fOldestEntryTime );
+	}
+
+	bool HasDiscontinuityForTime( float fCurTime )
+	{
+		if( m_Discontinuities.Count() == 0 )
+			return false;
+
+		float fTargetTime = GetInterpolatedTime( fCurTime );
+
+		return ( fTargetTime < m_Discontinuities[m_Discontinuities.Count()-1].fBeforeTime );
+	}
+
+	bool GetDiscontinuityTransform( float fCurTime, matrix3x4_t &matOut )
+	{		
+		if( m_Discontinuities.Count() == 0 )
+			return false;
+
+		float fTargetTime = GetInterpolatedTime( fCurTime );
+
+		if( fTargetTime >= m_Discontinuities[m_Discontinuities.Count()-1].fBeforeTime )
+			return false;
+
+		//common case is exactly 0 or 1 transforms. 0's handled above. Do a copy of the first transform now and skip it in the iterator below
+		matOut = m_Discontinuities[m_Discontinuities.Count() - 1].matTransform;
+
+		matrix3x4_t matTemp;
+		matrix3x4_t *pSwapMatrices[2] = { &matOut, &matTemp };
+		int iSwapRead = 0; //which of the swap indices has the newest value
+		for( int i = m_Discontinuities.Count() - 1; --i >= 0; )
+		{
+			if( m_Discontinuities[i].fBeforeTime < fTargetTime )
+			{
+				break;
+			}
+
+			ConcatTransforms( m_Discontinuities[i].matTransform, *pSwapMatrices[iSwapRead], *pSwapMatrices[1 - iSwapRead] );
+			iSwapRead = 1 - iSwapRead;
+		}
+
+		if( iSwapRead == 1 ) //matTemp has the most recent value one final copy necessary to output matrix
+			matOut = matTemp;
+
+		return true;			
+	}
+
+protected:
+	struct Discontinuity_t
+	{
+		matrix3x4_t matTransform; //from current space to previous space
+		float fBeforeTime;
+	};
+
+	void ClearOldDiscontinuities( void )
+	{
+		if( m_Discontinuities.Count() == 0 )
+			return;
+
+		float fOldestEntry = this->GetOldestEntry();
+		while( fOldestEntry >= m_Discontinuities[0].fBeforeTime )
+		{
+			m_Discontinuities.Remove( 0 );
+			if( m_Discontinuities.Count() == 0 )
+				break;
+		}
+	}
+
+	void TransformBefore( const matrix3x4_t &matTransform, float fDiscontinuityTime )
+	{
+		int iHead = this->GetHead();
+		if( !this->IsValidIndex( iHead ) )
+			return;
+
+#ifdef _DEBUG
+		float fHeadTime;
+		this->GetHistoryValue( iHead, fHeadTime );
+#endif
+
+		float fTime;
+		Type *pCurrent;
+		int iCurrent;
+
+		iCurrent = iHead;
+
+		while( (pCurrent = this->GetHistoryValue( iCurrent, fTime )) != NULL )
+		{
+			Assert( (fTime <= fHeadTime) || (iCurrent == iHead) ); //asserting that head is always newest
+
+			if( fTime < fDiscontinuityTime )
+				TransformValue( matTransform, *pCurrent );
+
+			iCurrent = this->GetNext( iCurrent );
+			if( iCurrent == iHead )
+				break;
+		}
+	}
+
+	static void TransformValue( const matrix3x4_t &matTransform, Type &Value );
+
+	CUtlVector<Discontinuity_t> m_Discontinuities;	
+};
+
+template<>
+inline void CDiscontinuousInterpolatedVar<Vector>::TransformValue( const matrix3x4_t &matTransform, Vector &Value )
+{
+	Vector vTemp = Value;
+	VectorTransform( vTemp, matTransform, Value );
+}
+
+template<>
+inline void CDiscontinuousInterpolatedVar<QAngle>::TransformValue( const matrix3x4_t &matTransform, QAngle &Value )
+{
+	Value = TransformAnglesToWorldSpace( Value, matTransform );
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Base client side entity object
 //-----------------------------------------------------------------------------
-class C_BaseEntity : public IClientEntity
+class C_BaseEntity : public IClientEntity, public IClientModelRenderable
 {
 // Construction
 	DECLARE_CLASS_NOBASE( C_BaseEntity );
@@ -183,22 +407,28 @@ public:
 	DECLARE_DATADESC();
 	DECLARE_CLIENTCLASS();
 	DECLARE_PREDICTABLE();
+	// script description
+	DECLARE_ENT_SCRIPTDESC();
 
 									C_BaseEntity();
+
+protected:
+	// Use UTIL_Remove to delete!
 	virtual							~C_BaseEntity();
 
+public:
 	static C_BaseEntity				*CreatePredictedEntityByName( const char *classname, const char *module, int line, bool persist = false );
-	
+	static void						UpdateVisibilityAllEntities();
+
 	// FireBullets uses shared code for prediction.
 	virtual void					FireBullets( const FireBulletsInfo_t &info );
-	virtual void					ModifyFireBulletsDamage( CTakeDamageInfo* dmgInfo ) {}
 	virtual bool					ShouldDrawUnderwaterBulletBubbles();
 	virtual bool					ShouldDrawWaterImpacts( void ) { return true; }
 	virtual bool					HandleShotImpactingWater( const FireBulletsInfo_t &info, 
 		const Vector &vecEnd, ITraceFilter *pTraceFilter, Vector *pVecTracerDest );
 	virtual ITraceFilter*			GetBeamTraceFilter( void );
-	virtual void					DispatchTraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr, CDmgAccumulator *pAccumulator = NULL );
-	virtual void					TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr, CDmgAccumulator *pAccumulator = NULL );
+	virtual void					DispatchTraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr );
+	virtual void					TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr );
 	virtual void					DoImpactEffect( trace_t &tr, int nDamageType );
 	virtual void					MakeTracer( const Vector &vecTracerSrc, const trace_t &tr, int iTracerType );
 	virtual int						GetTracerAttachment( void );
@@ -207,14 +437,19 @@ public:
 	virtual int						BloodColor();
 	virtual const char*				GetTracerType();
 
+	// called when entity is damaged by predicted attacks
+	virtual void					TakeDamage( const CTakeDamageInfo &info ) { }
+
 	virtual void					Spawn( void );
 	virtual void					SpawnClientEntity( void );
 	virtual void					Precache( void );
 	virtual void					Activate();
 
-	virtual void					ParseMapData( CEntityMapData *mapData );
+	void							ParseMapData( CEntityMapData *mapData );
+	virtual void					OnParseMapDataFinished();
 	virtual bool					KeyValue( const char *szKeyName, const char *szValue );
 	virtual bool					KeyValue( const char *szKeyName, float flValue );
+	virtual bool					KeyValue( const char *szKeyName, int nValue );
 	virtual bool					KeyValue( const char *szKeyName, const Vector &vecValue );
 	virtual bool					GetKeyValue( const char *szKeyName, char *szValue, int iMaxLen );
 
@@ -226,12 +461,14 @@ public:
 	bool							IsAIWalkable( void );
 
 
+	virtual void					InitSharedVars( void ) {};
+
 	void							Interp_SetupMappings( VarMapping_t *map );
 	
 	// Returns 1 if there are no more changes (ie: we could call RemoveFromInterpolationList).
 	int								Interp_Interpolate( VarMapping_t *map, float currentTime );
 	
-	void							Interp_RestoreToLastNetworked( VarMapping_t *map );
+	void							Interp_RestoreToLastNetworked( VarMapping_t *map, int flags );
 	void							Interp_UpdateInterpolationAmounts( VarMapping_t *map );
 	void							Interp_HierarchyUpdateInterpolationAmounts();
 
@@ -254,7 +491,14 @@ public:
 	virtual C_BaseAnimating*		GetBaseAnimating() { return NULL; }
 	virtual void					SetClassname( const char *className );
 
+	virtual Class_T					Classify( void ) { return CLASS_NONE; }
+
 	string_t						m_iClassname;
+
+	HSCRIPT GetScriptInstance();
+
+	HSCRIPT			m_hScriptInstance;
+	string_t		m_iszScriptId;
 
 // IClientUnknown overrides.
 public:
@@ -272,19 +516,33 @@ public:
 	bool					IsToolRecording() const;
 	bool					HasRecordedThisFrame() const;
 	virtual void			RecordToolMessage();
+	virtual void			OnToolStartRecording( void ) {};
 
 	// used to exclude entities from being recorded in the SFM tools
 	void					DontRecordInTools();
 	bool					ShouldRecordInTools() const;
 
+protected:
 	virtual void					Release();
+
+// IClientEntity
+public:
 	virtual ICollideable*			GetCollideable()		{ return &m_Collision; }
 	virtual IClientNetworkable*		GetClientNetworkable()	{ return this; }
 	virtual IClientRenderable*		GetClientRenderable()	{ return this; }
 	virtual IClientEntity*			GetIClientEntity()		{ return this; }
 	virtual C_BaseEntity*			GetBaseEntity()			{ return this; }
 	virtual IClientThinkable*		GetClientThinkable()	{ return this; }
+	virtual IClientModelRenderable*	GetClientModelRenderable();
+	virtual IClientAlphaProperty*	GetClientAlphaProperty();
 
+	// Inherited from IClientModelRenderable
+public:
+	virtual bool GetRenderData( void *pData, ModelDataCategory_t nCategory );
+
+#if 0	
+	virtual string_t		GetModelName( void ) const;
+#endif
 
 // Methods of IClientRenderable
 public:
@@ -294,14 +552,9 @@ public:
 	virtual Vector					GetObserverCamOrigin( void ) { return GetRenderOrigin(); }	// Return the origin for player observers tracking this target
 	virtual const matrix3x4_t &		RenderableToWorldTransform();
 	virtual bool					IsTransparent( void );
-	virtual bool					IsTwoPass( void );
-	virtual bool					UsesPowerOfTwoFrameBufferTexture();
-	virtual bool					UsesFullFrameBufferTexture();
-	virtual bool					IgnoresZBuffer( void ) const;
+	virtual int 					GetRenderFlags( void );
 	virtual const model_t			*GetModel( void ) const;
-	virtual int						DrawModel( int flags );
-	virtual void					ComputeFxBlend( void );
-	virtual int						GetFxBlend( void );
+	virtual int						DrawModel( int flags, const RenderableInstance_t &instance );
 	virtual bool					LODTest() { return true; }   // NOTE: UNUSED
 	virtual void					GetRenderBounds( Vector& mins, Vector& maxs );
 	virtual IPVSNotify*				GetPVSNotifyInterface();
@@ -324,6 +577,8 @@ public:
 	C_BaseEntity					*GetEffectEntity( void ) const;
 	void							SetEffectEntity( C_BaseEntity *pEffectEnt );
 
+	bool							IsAbleToHaveFireEffect( void ) const;
+
 	// This function returns a value that scales all damage done by this entity.
 	// Use CDamageModifier to hook in damage modifiers on a guy.
 	virtual float					GetAttackDamageScale( void );
@@ -335,12 +590,15 @@ public:
 	// save out interpolated values
 	virtual void					PreDataUpdate( DataUpdateType_t updateType );
 	virtual void					PostDataUpdate( DataUpdateType_t updateType );
+	virtual void					OnDataUnchangedInPVS();
 
 	virtual void					ValidateModelIndex( void );
 
 	// pvs info. NOTE: Do not override these!!
 	virtual void					SetDormant( bool bDormant );
-	virtual bool					IsDormant( void );
+	virtual bool					IsDormant( void ) const;
+
+	virtual void					OnSetDormant( bool bDormant ) {}
 
 	// Tells the entity that it's about to be destroyed due to the client receiving
 	// an uncompressed update that's caused it to destroy all entities & recreate them.
@@ -390,6 +648,8 @@ public:
 	const CCollisionProperty*CollisionProp() const;
 	CParticleProperty		*ParticleProp();
 	const CParticleProperty *ParticleProp() const;
+	CClientAlphaProperty	*AlphaProp();
+	const CClientAlphaProperty *AlphaProp() const;
 
 	// Simply here for game shared 
 	bool					IsFloating();
@@ -405,16 +665,18 @@ public:
 	virtual int						Save( ISave &save );
 	virtual int						Restore( IRestore &restore );
 
-private:
+	bool IsRenderingInFastReflections() const;
 
+private:
 	int SaveDataDescBlock( ISave &save, datamap_t *dmap );
 	int RestoreDataDescBlock( IRestore &restore, datamap_t *dmap );
+	bool ComputeIsRenderingInFastReflections() const;
 
-	// Called after restoring data into prediction slots. This function is used in place of proxies
-	// on the variables, so if some variable like m_nModelIndex needs to update other state (like 
-	// the model pointer), it is done here.
-	void OnPostRestoreData();
-
+	// Client code should call this under any circumstances where fast reflection rendering type may change
+	void OnFastReflectionRenderingChanged();
+	void OnDisableShadowDepthRenderingChanged();
+	void OnShadowDepthRenderingCacheableStateChanged();
+	
 public:
 
 	// Called after spawn, and in the case of self-managing objects, after load
@@ -437,27 +699,30 @@ private:
 public:
 
 	void			VPhysicsSetObject( IPhysicsObject *pPhysics );
+	void			VPhysicsSwapObject( IPhysicsObject *pSwap );
 	// destroy and remove the physics object for this entity
 	virtual void	VPhysicsDestroyObject( void );
 
 	// Purpose: My physics object has been updated, react or extract data
 	virtual void					VPhysicsUpdate( IPhysicsObject *pPhysics );
+	virtual void					VPhysicsShadowUpdate( IPhysicsObject *pPhysics ) {}
 	inline IPhysicsObject			*VPhysicsGetObject( void ) const { return m_pPhysicsObject; }
 	virtual int						VPhysicsGetObjectList( IPhysicsObject **pList, int listMax );
 	virtual bool					VPhysicsIsFlesh( void );
+	virtual void					VPhysicsCompensateForPredictionErrors( const byte *predictedFrame ); //compare your predictive data vs the server data and do something about any discrepancies.
 
 // IClientEntity implementation.
 public:
-	virtual bool					SetupBones( matrix3x4_t *pBoneToWorldOut, int nMaxBones, int boneMask, float currentTime );
+	virtual bool					SetupBones( matrix3x4a_t *pBoneToWorldOut, int nMaxBones, int boneMask, float currentTime );
 	virtual void					SetupWeights( const matrix3x4_t *pBoneToWorld, int nFlexWeightCount, float *pFlexWeights, float *pFlexDelayedWeights );
 	virtual bool					UsesFlexDelayedWeights() { return false; }
 	virtual void					DoAnimationEvents( void );
 
-	// Add entity to visible entities list?
-	virtual void					AddEntity( void );
-
 	virtual const Vector&			GetAbsOrigin( void ) const;
-	virtual const QAngle&			GetAbsAngles( void ) const;
+	virtual const QAngle&			GetAbsAngles( void ) const;  // see also GetVectors()
+	inline Vector					Forward() const RESTRICT; ///< get my forward (+x) vector
+	inline Vector					Left() const RESTRICT;    ///< get my left    (+y) vector
+	inline Vector					Up() const RESTRICT;      ///< get my up      (+z) vector
 
 	const Vector&					GetNetworkOrigin() const;
 	const QAngle&					GetNetworkAngles() const;
@@ -478,6 +743,10 @@ public:
 	virtual const Vector&			GetPrevLocalOrigin() const;
 	virtual const QAngle&			GetPrevLocalAngles() const;
 
+	// change position, velocity, orientation instantly
+	// passing NULL means no change
+	virtual void					Teleport( const Vector *newPosition, const QAngle *newAngles, const Vector *newVelocity );
+
 	void							SetLocalTransform( const matrix3x4_t &localTransform );
 
 	void							SetModelName( string_t name );
@@ -485,7 +754,6 @@ public:
 
 	int								GetModelIndex( void ) const;
 	void							SetModelIndex( int index );
-	virtual int						CalcOverrideModelIndex() { return -1; }
 
 	// These methods return a *world-aligned* box relative to the absorigin of the entity.
 	// This is used for collision purposes and is *not* guaranteed
@@ -532,7 +800,7 @@ public:
 	// pointing you right at a variable in your parent.
 	matrix3x4_t&					GetParentToWorldTransform( matrix3x4_t &tempMatrix );
 
-	void							GetVectors(Vector* forward, Vector* right, Vector* up) const;
+	virtual void						GetVectors(Vector* forward, Vector* right, Vector* up) const;
 
 	// Sets abs angles, but also sets local angles to be appropriate
 	void							SetAbsOrigin( const Vector& origin );
@@ -543,6 +811,12 @@ public:
 	void							ToggleFlag( int flagToToggle );
 	int								GetFlags( void ) const;
 	void							ClearFlags();
+
+	void							SetDistanceFade( float flMinDist, float flMaxDist );
+	void							SetGlobalFadeScale( float flFadeScale );
+	float							GetMinFadeDist( ) const;
+	float							GetMaxFadeDist( ) const;
+	float							GetGlobalFadeScale( ) const;
 
 	MoveType_t						GetMoveType( void ) const;
 	MoveCollide_t					GetMoveCollide( void ) const;
@@ -567,6 +841,7 @@ public:
 	virtual bool					GetAttachment( int number, Vector &origin );
 	virtual	bool					GetAttachment( int number, Vector &origin, QAngle &angles );
 	virtual bool					GetAttachmentVelocity( int number, Vector &originVel, Quaternion &angleVel );
+	virtual void					InvalidateAttachments() {}
 
 	// Team handling
 	virtual C_Team					*GetTeam( void );
@@ -578,37 +853,36 @@ public:
 
 	// ID Target handling
 	virtual bool					IsValidIDTarget( void ) { return false; }
-	virtual const char				*GetIDString( void ) { return ""; };
+	virtual char					*GetIDString( void ) { return ""; };
 
 	// See CSoundEmitterSystem
-	virtual void ModifyEmitSoundParams( EmitSound_t &params );
-
-	void	EmitSound( const char *soundname, float soundtime = 0.0f, float *duration = NULL );  // Override for doing the general case of CPASAttenuationFilter( this ), and EmitSound( filter, entindex(), etc. );
-	void	EmitSound( const char *soundname, HSOUNDSCRIPTHANDLE& handle, float soundtime = 0.0f, float *duration = NULL );  // Override for doing the general case of CPASAttenuationFilter( this ), and EmitSound( filter, entindex(), etc. );
+	// Will return the sound guid. If negative, the guid is unknown (call may be successful or not). 0 if the sound was not emitted. Positive if the guid is valid.
+	int		EmitSound( const char *soundname, float soundtime = 0.0f, float *duration = NULL );  // Override for doing the general case of CPASAttenuationFilter( this ), and EmitSound( filter, entindex(), etc. );
+	int		EmitSound( const char *soundname, HSOUNDSCRIPTHASH& handle, float soundtime = 0.0f, float *duration = NULL );  // Override for doing the general case of CPASAttenuationFilter( this ), and EmitSound( filter, entindex(), etc. );
 	void	StopSound( const char *soundname );
-	void	StopSound( const char *soundname, HSOUNDSCRIPTHANDLE& handle );
+	void	StopSound( const char *soundname, HSOUNDSCRIPTHASH& handle );
 	void	GenderExpandString( char const *in, char *out, int maxlen );
 
 	static float GetSoundDuration( const char *soundname, char const *actormodel );
 
 	static bool	GetParametersForSound( const char *soundname, CSoundParameters &params, const char *actormodel );
-	static bool	GetParametersForSound( const char *soundname, HSOUNDSCRIPTHANDLE& handle, CSoundParameters &params, const char *actormodel );
+	static bool	GetParametersForSound( const char *soundname, HSOUNDSCRIPTHASH& handle, CSoundParameters &params, const char *actormodel );
 
-	static void EmitSound( IRecipientFilter& filter, int iEntIndex, const char *soundname, const Vector *pOrigin = NULL, float soundtime = 0.0f, float *duration = NULL );
-	static void EmitSound( IRecipientFilter& filter, int iEntIndex, const char *soundname, HSOUNDSCRIPTHANDLE& handle, const Vector *pOrigin = NULL, float soundtime = 0.0f, float *duration = NULL );
+	static int EmitSound( IRecipientFilter& filter, int iEntIndex, const char *soundname, const Vector *pOrigin = NULL, float soundtime = 0.0f, float *duration = NULL );
+	static int EmitSound( IRecipientFilter& filter, int iEntIndex, const char *soundname, HSOUNDSCRIPTHASH& handle, const Vector *pOrigin = NULL, float soundtime = 0.0f, float *duration = NULL );
 	static void StopSound( int iEntIndex, const char *soundname );
 	static soundlevel_t LookupSoundLevel( const char *soundname );
-	static soundlevel_t LookupSoundLevel( const char *soundname, HSOUNDSCRIPTHANDLE& handle );
+	static soundlevel_t LookupSoundLevel( const char *soundname, HSOUNDSCRIPTHASH& handle );
 
-	static void EmitSound( IRecipientFilter& filter, int iEntIndex, const EmitSound_t & params );
-	static void EmitSound( IRecipientFilter& filter, int iEntIndex, const EmitSound_t & params, HSOUNDSCRIPTHANDLE& handle );
+	static int EmitSound( IRecipientFilter& filter, int iEntIndex, const EmitSound_t & params );
+	static int EmitSound( IRecipientFilter& filter, int iEntIndex, const EmitSound_t & params, HSOUNDSCRIPTHASH& handle );
 
-	static void StopSound( int iEntIndex, int iChannel, const char *pSample );
+	static void StopSound( int iEntIndex, int iChannel, const char *pSample, bool bIsStoppingSpeakerSound = false );
 
 	static void EmitAmbientSound( int entindex, const Vector& origin, const char *soundname, int flags = 0, float soundtime = 0.0f, float *duration = NULL );
 
 	// These files need to be listed in scripts/game_sounds_manifest.txt
-	static HSOUNDSCRIPTHANDLE PrecacheScriptSound( const char *soundname );
+	static HSOUNDSCRIPTHASH PrecacheScriptSound( const char *soundname );
 	static void PrefetchScriptSound( const char *soundname );
 
 	// For each client who appears to be a valid recipient, checks the client has disabled CC and if so, removes them from 
@@ -627,22 +901,26 @@ public:
 
 	static bool IsSimulatingOnAlternateTicks();
 
+public:
+	static bool	sm_bAccurateTriggerBboxChecks;	// SOLID_BBOX entities do a fully accurate trigger vs bbox check when this is set
+
 // C_BaseEntity local functions
 public:
 
-	void UpdatePartitionListEntry();
+	virtual void UpdatePartitionListEntry();
 
 	// This can be used to setup the entity as a client-only entity. 
 	// Override this to perform per-entity clientside setup
-	virtual bool InitializeAsClientEntity( const char *pszModelName, RenderGroup_t renderGroup );
+	virtual bool InitializeAsClientEntity( const char *pszModelName, bool bRenderWithViewModels );
 
 	
 
 
 
-	// This function gets called on all client entities once per simulation phase.
-	// It dispatches events like OnDataChanged(), and calls the legacy function AddEntity().
-	virtual void					Simulate();	
+	// This function gets called on all client entities once per simulation phase. If the entity
+	// is in the simulate list.  It dispatches events like OnDataChanged()
+	// return false if this entity no longer needs to simulate, true otherwise
+	virtual bool					Simulate() { return false; }
 
 
 	// This event is triggered during the simulation phase if an entity's data has changed. It is 
@@ -673,9 +951,25 @@ public:
 	C_BaseEntity *NextMovePeer( void ) const;
 
 	inline ClientEntityHandle_t		GetClientHandle() const	{ return ClientEntityHandle_t( m_RefEHandle ); }
-	inline bool						IsServerEntity( void );
+	inline bool						IsServerEntity( void ) const;
 
-	virtual RenderGroup_t			GetRenderGroup();
+	void							RenderWithViewModels( bool bEnable );
+	bool							IsRenderingWithViewModels() const;
+	void							DisableCachedRenderBounds( bool bDisabled );
+	bool							IsCachedRenderBoundsDisabled() const;
+
+	// NOTE: The goal of this function is different from IsTranslucent().
+	// Here, we need to determine whether a renderable is inherently translucent
+	// when run-time alpha modulation or any other game code is not taken into account
+	virtual RenderableTranslucencyType_t ComputeTranslucencyType( );
+	virtual uint8	OverrideAlphaModulation( uint8 nAlpha ) { return nAlpha; }
+	virtual uint8	OverrideShadowAlphaModulation( uint8 nAlpha ) { return nAlpha; }
+	
+	// Client code should call this under any circumstances where translucency type may change
+	void							OnTranslucencyTypeChanged();
+
+	// Client code should call this under any circumstances where splitscreen rendering may change
+	void							OnSplitscreenRenderingChanged();
 
 	virtual void					GetToolRecordingState( KeyValues *msg );
 	virtual void					CleanupToolRecordingState( KeyValues *msg );
@@ -685,9 +979,14 @@ public:
 	virtual CollideType_t			GetCollideType( void );
 
 	virtual bool					ShouldDraw();
-	inline	bool					IsVisible() const { return m_hRender != INVALID_CLIENT_RENDER_HANDLE; }
+	inline	bool					IsVisible() const;
+	inline bool						IsVisibleToAnyPlayer() const;
 			void					UpdateVisibility();
 	
+	// Totally sucky, but I can't think of a better way of doing this
+	// without changing zillions of ShouldDraw calls.
+	virtual bool					ShouldSuppressForSplitScreenPlayer( int nSlot ) { return false; }
+
 	// Returns true if the entity changes its position every frame on the server but it doesn't
 	// set animtime. In that case, the client returns true here so it copies the server time to
 	// animtime in OnDataChanged and the position history is correct for interpolation.
@@ -701,6 +1000,7 @@ public:
 	// Initialize things given a new model.
 	virtual CStudioHdr				*OnNewModel();
 	virtual void					OnNewParticleEffect( const char *pszParticleName, CNewParticleEffect *pNewParticleEffect );
+	virtual void					OnParticleEffectDeleted( CNewParticleEffect *pParticleEffect );
 
 	bool							IsSimulatedEveryTick() const;
 	bool							IsAnimatedEveryTick() const;
@@ -713,6 +1013,9 @@ public:
 	float							GetInterpolationAmount( int flags );
 	float							GetLastChangeTime( int flags );
 
+	//Get the time we would pass as an input to our interpolators
+	float							GetEffectiveInterpolationCurTime( float currentTime );
+
 	// Interpolate the position for rendering
 	virtual bool					Interpolate( float currentTime );
 
@@ -721,7 +1024,7 @@ public:
 	// Is this a submodel of the world ( *1 etc. in name ) ( brush models only )
 	virtual bool					IsSubModel( void );
 	// Deal with EF_* flags
-	virtual void					CreateLightEffects( void );
+	virtual bool					CreateLightEffects( void );
 
 	void							AddToAimEntsList();
 	void							RemoveFromAimEntsList();
@@ -729,7 +1032,7 @@ public:
 	// Reset internal fields
 	virtual void					Clear( void );
 	// Helper to draw raw brush models
-	virtual int						DrawBrushModel( bool bTranslucent, int nFlags, bool bTwoPass );
+	virtual int						DrawBrushModel( bool bTranslucent, bool bShadowDepth, bool bTwoPass );
 
 	// returns the material animation start time
 	virtual float					GetTextureAnimationStartTime();
@@ -743,7 +1046,6 @@ public:
 	virtual void					SetHealth(int iHealth) {}
 	virtual int						GetHealth() const { return 0; }
 	virtual int						GetMaxHealth() const { return 1; }
-	virtual bool					IsVisibleToTargetID( void ) { return false; }
 
 	// Returns the health fraction
 	float							HealthFraction() const;
@@ -763,17 +1065,13 @@ public:
 
 	// Sets up a render handle so the leaf system will draw this entity.
 	void							AddToLeafSystem();
-	void							AddToLeafSystem( RenderGroup_t group );
+	void							AddToLeafSystem( bool bRenderWithViewModels );
 	// remove entity form leaf system again
 	void							RemoveFromLeafSystem();	
 
 	// A method to apply a decal to an entity
 	virtual void					AddDecal( const Vector& rayStart, const Vector& rayEnd,
 										const Vector& decalCenter, int hitbox, int decalIndex, bool doTrace, trace_t& tr, int maxLODToDecal = ADDDECAL_TO_ALL_LODS );
-
-	virtual void					AddColoredDecal( const Vector& rayStart, const Vector& rayEnd,
-		const Vector& decalCenter, int hitbox, int decalIndex, bool doTrace, trace_t& tr, Color cColor, int maxLODToDecal = ADDDECAL_TO_ALL_LODS );
-
 	// A method to remove all decals from an entity
 	void							RemoveAllDecals( void );
 
@@ -795,23 +1093,33 @@ public:
 	// Prediction stuff
 	/////////////////
 	void							CheckInitPredictable( const char *context );
+	void							CheckShutdownPredictable( const char *context );
+	virtual C_BasePlayer			*GetPredictionOwner( void );
 
 	void							AllocateIntermediateData( void );
 	void							DestroyIntermediateData( void );
 	void							ShiftIntermediateDataForward( int slots_to_remove, int previous_last_slot );
+	void							ShiftFirstPredictedIntermediateDataForward( int slots_to_remove );
+	void							ShiftIntermediateData_TickAdjust( int delta, int last_slot );
 
 	void							*GetPredictedFrame( int framenumber );
+	void							*GetFirstPredictedFrame( int framenumber ); //similar to GetPredictedFrame() but only stores the results from the first prediction of each command
+	void							GetUnacknowledgedPredictedFrameRange( int &iStart, int &iEnd ); //Get the range of predicted frames we may restore from at any moment.
 	void							*GetOriginalNetworkDataObject( void );
 	bool							IsIntermediateDataAllocated( void ) const;
 
-	void							InitPredictable( void );
+	virtual void					InitPredictable( C_BasePlayer *pOwner );
 	void							ShutdownPredictable( void );
+	int								GetSplitUserPlayerPredictionSlot();
 
 	virtual void					SetPredictable( bool state );
 	bool							GetPredictable( void ) const;
 	void							PreEntityPacketReceived( int commands_acknowledged );
 	void							PostEntityPacketReceived( void );
 	bool							PostNetworkDataReceived( int commands_acknowledged );
+	virtual void					HandlePredictionError( bool bErrorInThisEntity ); //we just processed a network update with errors, bErrorInThisEntity is false if the prediction errors were entirely in other entities and not this one
+	virtual bool					PredictionErrorShouldResetLatchedForAllPredictables( void ) { return true; } //legacy behavior is that any prediction error causes all predictables to reset latched
+	virtual bool					PredictionIsPhysicallySimulated( void ) { return false; } //by default, all prediction is driven by player commands, return true if your prediction is based on server simulation ticks
 	bool							GetPredictionEligible( void ) const;
 	void							SetPredictionEligible( bool canpredict );
 
@@ -820,12 +1128,17 @@ public:
 		SLOT_ORIGINALDATA = -1,
 	};
 
-	int								SaveData( const char *context, int slot, int type );
-	virtual int						RestoreData( const char *context, int slot, int type );
+	void							SaveData( const char *context, int slot, int type );
+	void							RestoreData( const char *context, int slot, int type );
+
+	// Called after restoring data into prediction slots. This function is used in place of proxies
+	// on the variables, so if some variable like m_nModelIndex needs to update other state (like 
+	// the model pointer), it is done here.
+	void OnPostRestoreData();
 
 	virtual char const *			DamageDecal( int bitsDamageType, int gameMaterial );
 	virtual void					DecalTrace( trace_t *pTrace, char const *decalName );
-	virtual void					ImpactTrace( trace_t *pTrace, int iDamageType, const char *pCustomImpactName );
+	virtual void					ImpactTrace( trace_t *pTrace, int iDamageType, char *pCustomImpactName );
 
 	virtual bool					ShouldPredict( void ) { return false; };
 	// interface function pointers
@@ -850,18 +1163,28 @@ public:
 		VISUALIZE_RENDER_BOUNDS			= 0x4,
 	};
 
+	void							ClearBBoxVisualization( void );
 	void							ToggleBBoxVisualization( int fVisFlags );
 	void							DrawBBoxVisualizations( void );
+
+	virtual bool					PreRender( int nSplitScreenPlayerSlot );
+
+	bool							IsViewEntity() const;
 
 // Methods implemented on both client and server
 public:
 	void							SetSize( const Vector &vecMin, const Vector &vecMax ); // UTIL_SetSize( pev, mins, maxs );
-	char const						*GetClassname( void );
+	virtual char const				*GetClassname( void );
 	char const						*GetDebugName( void );
+	virtual const char				*GetPlayerName() const { return NULL; }
 	static int						PrecacheModel( const char *name ); 
 	static bool						PrecacheSound( const char *name );
 	static void						PrefetchSound( const char *name );
 	void							Remove( ); // UTIL_Remove( this );
+
+#ifdef PORTAL2
+	const char						*GetSignifierName( void );
+#endif // PORTAL2
 
 public:
 
@@ -880,7 +1203,7 @@ public:
 	void					DestroyAllDataObjects( void );
 
 	// Determine approximate velocity based on updates from server
-	void					EstimateAbsVelocity( Vector& vel );
+	virtual void			EstimateAbsVelocity( Vector& vel );
 
 #if !defined( NO_ENTITY_PREDICTION )
 	// The player drives simulation of this entity
@@ -922,6 +1245,7 @@ public:
 	void					PhysicsImpact( C_BaseEntity *other, trace_t &trace );
  	void					PhysicsMarkEntitiesAsTouching( C_BaseEntity *other, trace_t &trace );
 	void					PhysicsMarkEntitiesAsTouchingEventDriven( C_BaseEntity *other, trace_t &trace );
+	void					PhysicsTouchTriggers( const Vector *pPrevAbsOrigin = NULL );
 
 	// Physics helper
 	static void				PhysicsRemoveTouchedList( C_BaseEntity *ent );
@@ -954,6 +1278,7 @@ public:
 
 	void					SetGroundEntity( C_BaseEntity *ground );
 	C_BaseEntity			*GetGroundEntity( void );
+	C_BaseEntity			*GetGroundEntity( void ) const { return const_cast<C_BaseEntity *>(this)->GetGroundEntity(); }
 
 	void					PhysicsPushEntity( const Vector& push, trace_t *pTrace );
 	void					PhysicsCheckWaterTransition( void );
@@ -996,20 +1321,29 @@ public:
 
 	bool							IsInWorld( void ) { return true; }
 
-	bool							IsWorld() { return entindex() == 0; }
+	bool							IsWorld() const { return entindex() == 0; }
 	/////////////////
+
+	virtual bool 					ShouldRegenerateOriginFromCellBits() const;
 
 	virtual bool					IsPlayer( void ) const { return false; };
 	virtual bool					IsBaseCombatCharacter( void ) { return false; };
 	virtual C_BaseCombatCharacter	*MyCombatCharacterPointer( void ) { return NULL; }
 	virtual bool					IsNPC( void ) { return false; }
 	C_AI_BaseNPC					*MyNPCPointer( void ); 
-	virtual bool					IsNextBot() { return false; }
+
+	virtual bool					IsSprite( void ) const { return false; }
+	virtual bool					IsProp( void ) const { return false; }
+
 	// TF2 specific
 	virtual bool					IsBaseObject( void ) const { return false; }
 	virtual bool					IsBaseCombatWeapon( void ) const { return false; }
 	virtual class C_BaseCombatWeapon		*MyCombatWeaponPointer() { return NULL; }
-	virtual bool					IsCombatItem( void ) const { return false; }
+
+	// Entities like the player, weapon models, and view models have special logic per-view port related to visibility and the model to be used, etc.
+	virtual bool					ShouldDrawForSplitScreenUser( int nSlot );
+	void							SetBlurState( bool bShouldBlur );
+	virtual bool					IsBlurred( void );
 
 	virtual bool					IsBaseTrain( void ) const { return false; }
 
@@ -1039,11 +1373,10 @@ public:
 	void				SetModelByIndex( int nModelIndex );
 
 	// Set model... (NOTE: Should only be used by client-only entities
-	// Returns false if the model name is bogus or otherwise can't be loaded
+	// Returns false if the model name is bogus
 	bool				SetModel( const char *pModelName );
 
 	void				SetModelPointer( const model_t *pModel );
-
 
 	// Access movetype and solid.
 	void				SetMoveType( MoveType_t val, MoveCollide_t moveCollide = MOVECOLLIDE_DEFAULT );	// Set to one of the MOVETYPE_ defines.
@@ -1075,13 +1408,15 @@ public:
 	virtual const Vector &GetViewOffset() const;
 	virtual void		  SetViewOffset( const Vector& v );
 
-#ifdef SIXENSE
+	virtual void		GetGroundVelocityToApply( Vector &vecGroundVel ) { vecGroundVel = vec3_origin; }
+
+	// TrackIR
 	const Vector&		GetEyeOffset() const;
 	void				SetEyeOffset( const Vector& v );
 
 	const QAngle &		GetEyeAngleOffset() const;
 	void				SetEyeAngleOffset( const QAngle & qa );
-#endif
+	// TrackIR    
 
 	// Invalidates the abs state of all children
 	void InvalidatePhysicsRecursive( int nChangeFlags );
@@ -1089,6 +1424,8 @@ public:
 	ClientRenderHandle_t	GetRenderHandle() const;
 
 	void				SetRemovalFlag( bool bRemove );
+
+	bool				HasSpawnFlags( int nFlags ) const;
 
 	// Effects...
 	bool				IsEffectActive( int nEffectMask ) const;
@@ -1113,6 +1450,11 @@ public:
 	// For shadows rendering the correct body + sequence...
 	virtual int GetBody() { return 0; }
 	virtual int GetSkin() { return 0; }
+
+	const Vector &ScriptGetForward( void ) { static Vector vecForward; GetVectors( &vecForward, NULL, NULL ); return vecForward; }
+	const Vector &ScriptGetLeft( void ) { static Vector vecLeft; GetVectors( NULL, &vecLeft, NULL ); return vecLeft; }
+	const Vector &ScriptGetUp( void ) { static Vector vecUp; GetVectors( NULL, NULL, &vecUp ); return vecUp; }
+
 
 	// Stubs on client
 	void	NetworkStateManualMode( bool activate )		{ }
@@ -1143,19 +1485,21 @@ public:
 	float	GetSimulationTime() const;
 	void	SetSimulationTime( float st );
 
+#if defined(ENABLE_CREATE_TIME)
 	float	GetCreateTime()										{ return m_flCreateTime; }
 	void	SetCreateTime( float flCreateTime )					{ m_flCreateTime = flCreateTime; }
+#endif
 
 	int		GetCreationTick() const;
 
 #ifdef _DEBUG
-	void FunctionCheck( void *pFunction, const char *name );
+	void FunctionCheck( inputfunc_t pFunction, const char *name );
 
 	ENTITYFUNCPTR TouchSet( ENTITYFUNCPTR func, char *name ) 
 	{ 
-		//COMPILE_TIME_ASSERT( sizeof(func) == 4 );
+		//COMPILE_TIME_ASSERT( sizeof(func) == 4 ? 8 );
 		m_pfnTouch = func; 
-		//FunctionCheck( *(reinterpret_cast<void **>(&m_pfnTouch)), name ); 
+		//FunctionCheck( reinterpret_cast<inputfunc_t>(m_pfnTouch), name ); 
 		return func;
 	}
 #endif
@@ -1193,9 +1537,6 @@ protected:
 	// For non-players
 	int	PhysicsClipVelocity (const Vector& in, const Vector& normal, Vector& out, float overbounce );
 
-	// Allow entities to perform client-side fades
-    virtual unsigned char GetClientSideFade() { return 255; }
-
 protected:
 	// Two part guts of Interpolate(). Shared with C_BaseAnimating.
 	enum
@@ -1206,8 +1547,8 @@ protected:
 
 	// Returns INTERPOLATE_STOP or INTERPOLATE_CONTINUE.
 	// bNoMoreChanges is set to 1 if you can call RemoveFromInterpolationList on the entity.
-	int BaseInterpolatePart1( float &currentTime, Vector &oldOrigin, QAngle &oldAngles, Vector &oldVel, int &bNoMoreChanges );
-	void BaseInterpolatePart2( Vector &oldOrigin, QAngle &oldAngles, Vector &oldVel, int nChangeFlags );
+	int BaseInterpolatePart1( float &currentTime, Vector &oldOrigin, QAngle &oldAngles, int &bNoMoreChanges );
+	void BaseInterpolatePart2( Vector &oldOrigin, QAngle &oldAngles, int nChangeFlags );
 
 
 public:
@@ -1244,41 +1585,148 @@ public:
 	
 	static bool IsAbsRecomputationsEnabled( void );
 
+	static void PreRenderEntities( int nSplitScreenPlayerSlot );
+	static void PurgeRemovedEntities();
+	static void SimulateEntities();
+
+	//A queue that processes after we simulate all client entities. For operations that modify the simulate list (portal ghostrenderables)
+	static CCallQueue *				GetSimulateCallQueue( void );
 
 	// Bloat the culling bbox past the parent ent's bbox in local space if EF_BONEMERGE_FASTCULL is set.
 	virtual void BoneMergeFastCullBloat( Vector &localMins, Vector &localMaxs, const Vector &thisEntityMins, const Vector &thisEntityMaxs ) const;
 
 
 	// Accessors for color.
-	const color32 GetRenderColor() const;
+	const color24 GetRenderColor() const;
+	byte GetRenderColorR() const;
+	byte GetRenderColorG() const;
+	byte GetRenderColorB() const;
+	byte GetRenderAlpha() const;
 	void SetRenderColor( byte r, byte g, byte b );
-	void SetRenderColor( byte r, byte g, byte b, byte a );
 	void SetRenderColorR( byte r );
 	void SetRenderColorG( byte g );
 	void SetRenderColorB( byte b );
-	void SetRenderColorA( byte a );
+	void SetRenderAlpha( byte a );
 
 	void SetRenderMode( RenderMode_t nRenderMode, bool bForceUpdate = false );
 	RenderMode_t GetRenderMode() const;
+
+	void SetRenderFX( RenderFx_t nRenderFX, float flStartTime = FLT_MAX, float flDuration = 0.0f );
+	RenderFx_t GetRenderFX() const;
+
+	// Returns true if there was a change.
+	bool SetCellBits( int cellbits = CELL_BASEENTITY_ORIGIN_CELL_BITS );
+
+	static void RecvProxy_CellBits( const CRecvProxyData *pData, void *pStruct, void *pOut );
+	static void RecvProxy_CellX( const CRecvProxyData *pData, void *pStruct, void *pOut );
+	static void RecvProxy_CellY( const CRecvProxyData *pData, void *pStruct, void *pOut );
+	static void RecvProxy_CellZ( const CRecvProxyData *pData, void *pStruct, void *pOut );
+	static void RecvProxy_CellOrigin( const CRecvProxyData *pData, void *pStruct, void *pOut );
+	static void RecvProxy_CellOriginXY( const CRecvProxyData *pData, void *pStruct, void *pOut );
+	static void RecvProxy_CellOriginZ( const CRecvProxyData *pData, void *pStruct, void *pOut );
+
+	const char	*GetEntityName();
 
 public:	
 
 	// Determine what entity this corresponds to
 	int								index;	
 
-	// Render information
-	unsigned char					m_nRenderFX;
-	unsigned char					m_nRenderFXBlend;
-
 	// Entity flags that are only for the client (ENTCLIENTFLAG_ defines).
 	unsigned short					m_EntClientFlags;
-
-	CNetworkColor32( m_clrRender );
 
 private:
 	
 	// Model for rendering
-	const model_t					*model;
+	const model_t					*model;	
+	CNetworkColor32( m_clrRender );
+
+public:
+protected: // Cell data is available to derived classes for RecvProxy issues
+	int								m_cellbits;
+	int								m_cellwidth;
+	int								m_cellX;
+	int								m_cellY;
+	int								m_cellZ;
+	Vector							m_vecCellOrigin; // cached cell offset position
+// BEGIN PREDICTION DATA COMPACTION (these fields are together to allow for faster copying in prediction system)
+// FTYPEDESC_INSENDTABLE STUFF
+private:
+	Vector							m_vecAbsVelocity;
+	Vector							m_vecAbsOrigin;
+	Vector							m_vecOrigin;
+
+	QAngle							m_vecAngVelocity;
+	QAngle							m_angAbsRotation;
+	QAngle							m_angRotation;
+
+	float							m_flGravity;
+	// A random value used by material proxies for each model instance.
+	float							m_flProxyRandomValue;
+
+	int								m_iEFlags;	// entity flags EFL_*
+
+	unsigned char					m_nWaterType;
+	// For client/server entities, true if the entity goes outside the PVS.
+	// Unused for client only entities.
+	bool							m_bDormant;
+
+	bool							m_bCanUseBrushModelFastPath;
+
+// FTYPEDESC_INSENDTABLE STUFF (end)
+private:
+	// Effects to apply
+	int								m_fEffects;
+public:
+	// Team Handling
+	int								m_iTeamNum;
+	int								m_nNextThinkTick;
+	int								m_iHealth;
+private:
+	int								m_fFlags; // Behavior flags
+protected:
+	// Object eye position
+	Vector							m_vecViewOffset;
+private:
+	// Object velocity
+	Vector							m_vecVelocity;
+	Vector							m_vecBaseVelocity;	// Base velocity
+
+	QAngle							m_angNetworkAngles;
+
+	// Last values to come over the wire. Used for interpolation.
+	Vector							m_vecNetworkOrigin;
+
+	// Friction.
+	float							m_flFriction;      
+
+	// The moveparent received from networking data
+	CHandle<C_BaseEntity>			m_hNetworkMoveParent;
+	// The owner!
+	EHANDLE							m_hOwnerEntity;
+	EHANDLE							m_hGroundEntity;
+
+	char							m_iName[MAX_PATH];
+
+#ifdef PORTAL2
+	char							m_iSignifierName[MAX_PATH];
+#endif // PORTAL2
+
+public:
+	// Object model index
+	short							m_nModelIndex;
+private:
+	unsigned char					m_nRenderFX;
+	unsigned char 					m_nRenderMode;
+	unsigned char					m_MoveType;
+	unsigned char					m_MoveCollide;
+	unsigned char					m_nWaterLevel;
+
+public:
+	char							m_lifeState;
+
+// END PREDICTION DATA COMPACTION
+public:
 
 public:
 	// Time animation sequence or frame was last changed
@@ -1288,55 +1736,42 @@ public:
 	float							m_flSimulationTime;
 	float							m_flOldSimulationTime;
 	
+#if defined(ENABLE_CREATE_TIME)
 	float							m_flCreateTime;
-
-	byte							m_ubInterpolationFrame;
-	byte							m_ubOldInterpolationFrame;
+#endif
 
 private:
-	// Effects to apply
-	int								m_fEffects;
-	unsigned char 					m_nRenderMode;
 	unsigned char 					m_nOldRenderMode;
 
 public:
 	// Used to store the state we were added to the BSP as, so it can
 	// reinsert the entity if the state changes.
 	ClientRenderHandle_t			m_hRender;	// link into spatial partition
+	CBitVec< MAX_SPLITSCREEN_PLAYERS > m_VisibilityBits;
 
 	// Interpolation says don't draw yet
 	bool							m_bReadyToDraw;
+	bool							m_bClientSideRagdoll;
 
 	// Should we be interpolating?
 	static bool						IsInterpolationEnabled();
 
-	// Should we interpolate this tick?  (Used to be EF_NOINTERP)
-	bool							IsNoInterpolationFrame();
 
 	// 
-	int								m_nNextThinkTick;
+
 	int								m_nLastThinkTick;
 
-	// Object model index
-	short							m_nModelIndex;
-
-#ifdef TF_CLIENT_DLL
-	int								m_nModelIndexOverrides[MAX_VISION_MODES];
-#endif
 
 	char							m_takedamage;
-	char							m_lifeState;
 
-	int								m_iHealth;
+
+
 
 	// was pev->speed
 	float							m_flSpeed;
 
-	// Team Handling
-	int								m_iTeamNum;
-
-#if !defined( NO_ENTITY_PREDICTION )
 	// Certain entities (projectiles) can be created on the client
+#if !defined( NO_ENTITY_PREDICTION ) && defined( USE_PREDICTABLEID )
 	CPredictableId					m_PredictableID;
 	PredictionContext				*m_pPredictionContext;
 #endif
@@ -1368,8 +1803,8 @@ public:
 	virtual C_BaseEntity 			*GetShadowUseOtherEntity( void ) const;
 	virtual void					SetShadowUseOtherEntity( C_BaseEntity *pEntity );
 
-	CInterpolatedVar< QAngle >& GetRotationInterpolator();
-	CInterpolatedVar< Vector >& GetOriginInterpolator();
+	CDiscontinuousInterpolatedVar< QAngle >& GetRotationInterpolator();
+	CDiscontinuousInterpolatedVar< Vector >& GetOriginInterpolator();
 	virtual bool					AddRagdollToFadeQueue( void ) { return true; }
 
 	// Dirty bits
@@ -1378,11 +1813,19 @@ public:
 	// used by SourceTV since move-parents may be missing when child spawns.
 	void							HierarchyUpdateMoveParent();
 
-	virtual bool					IsDeflectable() { return false; }
+	void							SetCPULevels( int nMinCPULevel, int nMaxCPULevel );
+	void							SetGPULevels( int nMinGPULevel, int nMaxGPULevel );
+	int								GetMinCPULevel( ) const;
+	int								GetMaxCPULevel( ) const;
+	int								GetMinGPULevel( ) const;
+	int								GetMaxGPULevel( ) const;
+
+
+#if defined ( PORTAL2 )
+	int								GetServerObjectCaps() { return m_iObjectCapsCache; }
+#endif
 
 protected:
-	int								m_nFXComputeFrame;
-
 	// FIXME: Should I move the functions handling these out of C_ClientEntity
 	// and into C_BaseEntity? Then we could make these private.
 	// Client handle
@@ -1413,23 +1856,32 @@ protected:
 	CUtlVector< thinkfunc_t >		m_aThinkFunctions;
 	int								m_iCurrentThinkContext;
 
-	// Object eye position
-	Vector							m_vecViewOffset;
 
-#if defined(SIXENSE)
+	// TrackIR
+#if defined(ENABLE_TRACKIR_SUPPORT)
 	Vector							m_vecEyeOffset;
 	QAngle							m_EyeAngleOffset;    
 #endif
+	// TrackIR
+
+	int								m_spawnflags;
+
 	// Allow studio models to tell us what their m_nBody value is
 	virtual int						GetStudioBody( void ) { return 0; }
+	// call this in postdataupdate to detect hierarchy changes
+	bool							IsParentChanging();
 
-public:
-	// This can be used to setup the entity as a client-only entity. It gets an entity handle,
-	// a render handle, and is put into the spatial partition.
-	bool InitializeAsClientEntityByIndex( int iIndex, RenderGroup_t renderGroup );
 
+#if defined ( PORTAL2 )
+	// Received caps from server. Using this for +use validity checking.
+	int								m_iObjectCapsCache;
+#endif
 private:
 	friend void OnRenderStart();
+
+	// This can be used to setup the entity as a client-only entity. It gets an entity handle,
+	// a render handle, and is put into the spatial partition.
+	bool InitializeAsClientEntityByIndex( int iIndex, bool bRenderWithViewModels );
 
 	// Figure out the smoothly interpolated origin for all server entities. Happens right before
 	// letting all entities simulate.
@@ -1468,11 +1920,9 @@ private:
 
 	// methods related to decal adding
 	void AddStudioDecal( const Ray_t& ray, int hitbox, int decalIndex, bool doTrace, trace_t& tr, int maxLODToDecal = ADDDECAL_TO_ALL_LODS );
-	void AddColoredStudioDecal( const Ray_t& ray, int hitbox, int decalIndex, bool doTrace, trace_t& tr, Color cColor, int maxLODToDecal );
 	void AddBrushModelDecal( const Ray_t& ray, const Vector& decalCenter, int decalIndex, bool doTrace, trace_t& tr );
 
 	void ComputePackedOffsets( void );
-	int ComputePackedSize_R( datamap_t *map );
 	int GetIntermediateDataSize( void );
 
 	void UnlinkChild( C_BaseEntity *pParent, C_BaseEntity *pChild );
@@ -1495,16 +1945,7 @@ private:
 	float GetNextThink( int nContextIndex ) const;
 	int	GetNextThinkTick( int nContextIndex ) const;
 
-	// Object velocity
-	Vector							m_vecVelocity;
-	CInterpolatedVar< Vector >		m_iv_vecVelocity;
-
-	Vector							m_vecAbsVelocity;
-
-	// was pev->avelocity
-	QAngle							m_vecAngVelocity;
-
-//	QAngle							m_vecAbsAngVelocity;
+	void CleanUpAlphaProperty();
 
 #if !defined( NO_ENTITY_PREDICTION )
 	// It's still in the list for "fixup purposes" and simulation, but don't try to render it any more...
@@ -1520,54 +1961,55 @@ private:
 	// Timestamp of message arrival
 	float							m_flLastMessageTime;
 
-	// Base velocity
-	Vector							m_vecBaseVelocity;
-	
-	// Gravity multiplier
-	float							m_flGravity;
+
 
 	// Model instance data..
 	ModelInstanceHandle_t			m_ModelInstance;
 
 	// Shadow data
 	ClientShadowHandle_t			m_ShadowHandle;
-
-	// A random value used by material proxies for each model instance.
-	float							m_flProxyRandomValue;
+	CBitVec< MAX_SPLITSCREEN_PLAYERS > m_ShadowBits; // Per-splitscreen user shadow visibility bits
 
 	ClientThinkHandle_t				m_hThink;
 
-	int								m_iEFlags;	// entity flags EFL_*
-
-	// Object movetype
-	unsigned char					m_MoveType;
-	unsigned char					m_MoveCollide;
 	unsigned char					m_iParentAttachment; // 0 if we're relative to the parent's absorigin and absangles.
 	unsigned char					m_iOldParentAttachment;
 
-	unsigned char					m_nWaterLevel;
-	unsigned char					m_nWaterType;
-	// For client/server entities, true if the entity goes outside the PVS.
-	// Unused for client only entities.
-	bool							m_bDormant;
+
+
 	// Prediction system
 	bool							m_bPredictable;
+	bool							m_bRenderWithViewModels;
+	bool							m_bDisableCachedRenderBounds;
+protected:
+	// NOTE: This is a hack for portal2.  There is a piece of networking code in OnDataChangedInPVS() that slams m_flSimulationTime
+	// this causes interpolation bugs on remote players in p2
+	bool							m_bDisableSimulationFix;
 
+	// Fades
+	float							m_fadeMinDist;
+	float							m_fadeMaxDist;
+	float							m_flFadeScale;
+
+public:
+
+	void							OnSimulationTimeChanging( float flPreviousSimulationTime, float flNextSimulationTime );
+
+private:
+	int								m_nSplitUserPlayerPredictionSlot;
 
 	// Hierarchy
 	CHandle<C_BaseEntity>			m_pMoveParent;
 	CHandle<C_BaseEntity>			m_pMoveChild;
 	CHandle<C_BaseEntity>			m_pMovePeer;
 	CHandle<C_BaseEntity>			m_pMovePrevPeer;
-
-	// The moveparent received from networking data
-	CHandle<C_BaseEntity>			m_hNetworkMoveParent;
 	CHandle<C_BaseEntity>			m_hOldMoveParent;
 
 	string_t						m_ModelName;
 
 	CNetworkVarEmbedded( CCollisionProperty, m_Collision );
 	CNetworkVarEmbedded( CParticleProperty, m_Particles );
+	CClientAlphaProperty			*m_pClientAlphaProperty;
 
 	// Physics state
 	float							m_flElasticity;
@@ -1575,35 +2017,20 @@ private:
 	float							m_flShadowCastDistance;
 	EHANDLE							m_ShadowDirUseOtherEntity;
 
-	EHANDLE							m_hGroundEntity;
 	float							m_flGroundChangeTime;
 
 
-	// Friction.
-	float							m_flFriction;       
 
-	Vector							m_vecAbsOrigin;
-
-	// Object orientation
-	QAngle							m_angAbsRotation;
 
 	Vector							m_vecOldOrigin;
 	QAngle							m_vecOldAngRotation;
 
-	Vector							m_vecOrigin;
-	CInterpolatedVar< Vector >		m_iv_vecOrigin;
-	QAngle							m_angRotation;
-	CInterpolatedVar< QAngle >		m_iv_angRotation;
+
+	CDiscontinuousInterpolatedVar< Vector >		m_iv_vecOrigin;
+	CDiscontinuousInterpolatedVar< QAngle >		m_iv_angRotation;
 
 	// Specifies the entity-to-world transform
 	matrix3x4_t						m_rgflCoordinateFrame;
-
-	// Last values to come over the wire. Used for interpolation.
-	Vector							m_vecNetworkOrigin;
-	QAngle							m_angNetworkAngles;
-
-	// Behavior flags
-	int								m_fFlags;
 
 	// used to cull collision tests
 	int								m_CollisionGroup;
@@ -1611,8 +2038,12 @@ private:
 #if !defined( NO_ENTITY_PREDICTION )
 	// For storing prediction results and pristine network state
 	byte							*m_pIntermediateData[ MULTIPLAYER_BACKUP ];
+	byte							*m_pIntermediateData_FirstPredicted[ MULTIPLAYER_BACKUP + 1 ]; //we store just as much as m_pIntermediateData, but also hold onto the frame from our last received packet
 	byte							*m_pOriginalData;
 	int								m_nIntermediateDataCount;
+	static int						s_nIncomingPacketCommandsAcknowledged; //only set to a valid value during entity network update processing
+	int								m_nIntermediateData_FirstPredictedShiftMarker; //can't use predicted commands to optimize first predicted version of ShiftIntermediateDataForward(). Use this instead for its longer lifetime
+	bool							m_bEverHadPredictionErrorsForThisCommand;
 
 	bool							m_bIsPlayerSimulated;
 #endif
@@ -1621,11 +2052,18 @@ private:
 	CNetworkVar( bool, m_bAnimatedEveryTick );
 	CNetworkVar( bool, m_bAlternateSorting );
 
+	unsigned char m_nMinCPULevel;
+	unsigned char m_nMaxCPULevel;
+	unsigned char m_nMinGPULevel;
+	unsigned char m_nMaxGPULevel;
+
 	//Adrian
 	unsigned char					m_iTextureFrameIndex;
 
 	// Bbox visualization
 	unsigned char					m_fBBoxVisFlags;
+
+	bool							m_bIsValidIKAttachment;
 
 	// The list that holds OnDataChanged events uses this to make sure we don't get multiple
 	// OnDataChanged calls in the same frame if the client receives multiple packets.
@@ -1636,8 +2074,7 @@ private:
 	CHandle< CBasePlayer >			m_hPlayerSimulationOwner;
 #endif
 
-	// The owner!
-	EHANDLE							m_hOwnerEntity;
+
 	EHANDLE							m_hEffectEntity;
 	
 	// This is a random seed used by the networking code to allow client - side prediction code
@@ -1663,30 +2100,15 @@ public:
 
 protected:
 
-	void AddToInterpolationList();
-	void RemoveFromInterpolationList();
-	unsigned short m_InterpolationListEntry;	// Entry into g_InterpolationList (or g_InterpolationList.InvalidIndex if not in the list).
+	void AddToEntityList( entity_list_ids_t listId );
+	void RemoveFromEntityList( entity_list_ids_t listId );
+	unsigned short m_ListEntry[NUM_ENTITY_LISTS];	// Entry into each g_EntityList (or InvalidIndex() if not in the list).
 	
-	void AddToTeleportList();
-	void RemoveFromTeleportList();
-	unsigned short m_TeleportListEntry;
-
 	CThreadFastMutex m_CalcAbsolutePositionMutex;
 	CThreadFastMutex m_CalcAbsoluteVelocityMutex;
 
-#ifdef TF_CLIENT_DLL
-	// TF prevents drawing of any entity attached to players that aren't items in the inventory of the player.
-	// This is to prevent servers creating fake cosmetic items and attaching them to players.
-public:
-	virtual bool ValidateEntityAttachedToPlayer( bool &bShouldRetry );
-	bool EntityDeemedInvalid( void ) { return (m_bValidatedOwner && m_bDeemedInvalid); }
-protected:
-	bool m_bValidatedOwner;
-	bool m_bDeemedInvalid;
-	bool m_bWasDeemedInvalid;
-	RenderMode_t m_PreviousRenderMode;
-	color32 m_PreviousRenderColor;
-#endif
+private:
+	bool							m_bIsBlurred;
 };
 
 EXTERN_RECV_TABLE(DT_BaseEntity);
@@ -1694,10 +2116,7 @@ EXTERN_RECV_TABLE(DT_BaseEntity);
 inline bool FClassnameIs( C_BaseEntity *pEntity, const char *szClassname )
 { 
 	Assert( pEntity );
-	if ( pEntity == NULL )
-		return false;
-
-	return !strcmp( pEntity->GetClassname(), szClassname ) ? true : false; 
+	return pEntity && !strcmp( pEntity->GetClassname(), szClassname ); 
 }
 
 #define SetThink( a ) ThinkSet( static_cast <void (CBaseEntity::*)(void)> (a), 0, NULL )
@@ -1725,6 +2144,16 @@ inline const CCollisionProperty *C_BaseEntity::CollisionProp() const
 	return &m_Collision;
 }
 
+inline CClientAlphaProperty *C_BaseEntity::AlphaProp()
+{
+	return m_pClientAlphaProperty;
+}
+
+inline const CClientAlphaProperty *C_BaseEntity::AlphaProp() const
+{
+	return m_pClientAlphaProperty;
+}
+
 //-----------------------------------------------------------------------------
 // An inline version the game code can use
 //-----------------------------------------------------------------------------
@@ -1741,7 +2170,7 @@ inline const CParticleProperty *C_BaseEntity::ParticleProp() const
 //-----------------------------------------------------------------------------
 // Purpose: Returns whether this entity was created on the client.
 //-----------------------------------------------------------------------------
-inline bool C_BaseEntity::IsServerEntity( void )
+inline bool C_BaseEntity::IsServerEntity( void ) const
 {
 	return index != -1;
 }
@@ -1761,26 +2190,6 @@ inline const matrix3x4_t &C_BaseEntity::EntityToWorldTransform() const
 	Assert( s_bAbsQueriesValid );
 	const_cast<C_BaseEntity*>(this)->CalcAbsolutePosition();
 	return m_rgflCoordinateFrame; 
-}
-
-inline const Vector& C_BaseEntity::GetNetworkOrigin() const
-{
-	return m_vecNetworkOrigin;
-}
-
-inline const QAngle& C_BaseEntity::GetNetworkAngles() const
-{
-	return m_angNetworkAngles;
-}
-
-inline const model_t *C_BaseEntity::GetModel( void ) const
-{
-	return model;
-}
-
-inline int C_BaseEntity::GetModelIndex( void ) const
-{
-	return m_nModelIndex;
 }
 
 //-----------------------------------------------------------------------------
@@ -1966,7 +2375,7 @@ inline void	C_BaseEntity::SetBaseVelocity( const Vector& v )
 
 inline void C_BaseEntity::SetFriction( float flFriction ) 
 { 
-	m_flFriction = flFriction; 
+	m_flFriction = flFriction;
 }
 
 inline void C_BaseEntity::SetGravity( float flGravity ) 
@@ -1994,47 +2403,91 @@ inline float C_BaseEntity::GetElasticity( void )	const
 	return m_flElasticity; 
 }
 
-inline const color32 CBaseEntity::GetRenderColor() const
+inline const color24 CBaseEntity::GetRenderColor() const
 {
-	return m_clrRender.Get();
+	color24 c = { m_clrRender->r, m_clrRender->g, m_clrRender->b }; 
+	return c;
+}
+
+inline byte C_BaseEntity::GetRenderColorR() const
+{
+	return m_clrRender->r;
+}
+
+inline byte C_BaseEntity::GetRenderColorG() const
+{
+	return m_clrRender->g;
+}
+
+inline byte C_BaseEntity::GetRenderColorB() const
+{
+	return m_clrRender->b;
 }
 
 inline void C_BaseEntity::SetRenderColor( byte r, byte g, byte b )
 {
-	color32 clr = { r, g, b, m_clrRender->a };
-	m_clrRender = clr;
-}
-
-inline void C_BaseEntity::SetRenderColor( byte r, byte g, byte b, byte a )
-{
-	color32 clr = { r, g, b, a };
-	m_clrRender = clr;
+	m_clrRender.SetR( r );
+	m_clrRender.SetG( g );
+	m_clrRender.SetB( b );
 }
 
 inline void C_BaseEntity::SetRenderColorR( byte r )
 {
-	SetRenderColor( r, GetRenderColor().g, GetRenderColor().b );
+	m_clrRender.SetR( r );
 }
 
 inline void C_BaseEntity::SetRenderColorG( byte g )
 {
-	SetRenderColor( GetRenderColor().r, g, GetRenderColor().b );
+	m_clrRender.SetG( g );
 }
 
 inline void C_BaseEntity::SetRenderColorB( byte b )
 {
-	SetRenderColor( GetRenderColor().r, GetRenderColor().g, b );
+	m_clrRender.SetB( b );
 }
 
-inline void C_BaseEntity::SetRenderColorA( byte a )
-{
-	SetRenderColor( GetRenderColor().r, GetRenderColor().g, GetRenderColor().b, a );
-}
-
-inline RenderMode_t CBaseEntity::GetRenderMode() const
+inline RenderMode_t C_BaseEntity::GetRenderMode() const
 {
 	return (RenderMode_t)m_nRenderMode;
 }
+
+inline RenderFx_t C_BaseEntity::GetRenderFX() const
+{
+	return (RenderFx_t)m_nRenderFX;
+}
+
+inline void	C_BaseEntity::SetCPULevels( int nMinCPULevel, int nMaxCPULevel )
+{
+	m_nMinCPULevel = nMinCPULevel;
+	m_nMaxCPULevel = nMaxCPULevel;
+}
+
+inline void C_BaseEntity::SetGPULevels( int nMinGPULevel, int nMaxGPULevel )
+{
+	m_nMinGPULevel = nMinGPULevel;
+	m_nMaxGPULevel = nMaxGPULevel;
+}
+
+inline int C_BaseEntity::GetMinCPULevel( ) const
+{
+	return m_nMinCPULevel;
+}
+
+inline int C_BaseEntity::GetMaxCPULevel( ) const
+{
+	return m_nMaxCPULevel;
+}
+
+inline int C_BaseEntity::GetMinGPULevel( ) const
+{
+	return m_nMinGPULevel;
+}
+
+inline int C_BaseEntity::GetMaxGPULevel( ) const
+{
+	return m_nMaxGPULevel;
+}
+
 
 //-----------------------------------------------------------------------------
 // checks to see if the entity is marked for deletion
@@ -2074,7 +2527,13 @@ inline ClientRenderHandle_t& CBaseEntity::RenderHandle()
 	return m_hRender;
 }
 
-#ifdef SIXENSE
+// TrackIR
+#if !defined(ENABLE_TRACKIR_SUPPORT)
+inline const Vector& CBaseEntity::GetEyeOffset() const { return vec3_origin; }
+inline void CBaseEntity::SetEyeOffset( const Vector& v ) {}
+inline const QAngle & CBaseEntity::GetEyeAngleOffset() const { return vec3_angle; }
+inline void CBaseEntity::SetEyeAngleOffset( const QAngle & qa ) {}
+#else
 
 inline const Vector& CBaseEntity::GetEyeOffset() const 
 { 
@@ -2095,8 +2554,8 @@ inline void CBaseEntity::SetEyeAngleOffset( const QAngle & qa )
 { 
 	m_EyeAngleOffset = qa; 
 }
-
 #endif
+// TrackIR
 
 //-----------------------------------------------------------------------------
 // Methods to cast away const
@@ -2126,20 +2585,13 @@ inline VarMapping_t* C_BaseEntity::GetVarMapping()
 	return &m_VarMap;
 }
 
+
 //-----------------------------------------------------------------------------
 // Should we be interpolating?
 //-----------------------------------------------------------------------------
 inline bool	C_BaseEntity::IsInterpolationEnabled()
 {
 	return s_bInterpolate;
-}
-
-//-----------------------------------------------------------------------------
-// Should we be interpolating during this frame? (was EF_NOINTERP)
-//-----------------------------------------------------------------------------
-inline bool C_BaseEntity::IsNoInterpolationFrame()
-{
-	return m_ubOldInterpolationFrame != m_ubInterpolationFrame;
 }
 
 //-----------------------------------------------------------------------------
@@ -2180,6 +2632,16 @@ inline bool C_BaseEntity::IsEnabledInToolView() const
 #endif
 }
 
+
+//-----------------------------------------------------------------------------
+// Client version of UTIL_Remove
+//-----------------------------------------------------------------------------
+inline void UTIL_Remove( C_BaseEntity *pEntity )
+{
+	pEntity->Remove();
+}
+
+
 //-----------------------------------------------------------------------------
 // Purpose: 
 // Input  :  - 
@@ -2194,6 +2656,139 @@ inline bool C_BaseEntity::ShouldRecordInTools() const
 #endif
 }
 
+inline bool C_BaseEntity::IsVisible() const
+{
+	ASSERT_LOCAL_PLAYER_RESOLVABLE();
+	if ( INVALID_CLIENT_RENDER_HANDLE == m_hRender )
+		return false;
+	return m_VisibilityBits.IsBitSet( GET_ACTIVE_SPLITSCREEN_SLOT() );
+}
+
+inline bool C_BaseEntity::IsVisibleToAnyPlayer() const
+{
+	return !m_VisibilityBits.IsAllClear();
+}
+
+inline bool C_BaseEntity::HasSpawnFlags( int nFlags ) const
+{ 
+	return (m_spawnflags & nFlags) != 0; 
+}
+
+//-----------------------------------------------------------------------------
+// Inline methods
+//-----------------------------------------------------------------------------
+inline const char *C_BaseEntity::GetEntityName() 
+{ 
+	return m_iName; 
+}
+
+#ifdef PORTAL2
+inline const char *C_BaseEntity::GetSignifierName()
+{
+	return m_iSignifierName;
+}
+#endif // PORTAL2
+
+class CAbsQueryScopeGuard
+{
+public:
+	CAbsQueryScopeGuard( bool state )
+	{
+		m_bSavedState = C_BaseEntity::IsAbsQueriesValid();
+		C_BaseEntity::SetAbsQueriesValid( state );
+	}
+	~CAbsQueryScopeGuard()
+	{
+		C_BaseEntity::SetAbsQueriesValid( m_bSavedState );
+	}
+private:
+	bool	m_bSavedState;
+};
+
+#define ABS_QUERY_GUARD( state ) CAbsQueryScopeGuard s_AbsQueryGuard( state );
+
 C_BaseEntity *CreateEntityByName( const char *className );
+
+#if !defined( NO_ENTITY_PREDICTION )
+
+class CEntIndexLessFunc
+{
+public:
+	bool Less( C_BaseEntity * const & lhs, C_BaseEntity * const & rhs, void *pContext )
+	{
+		int e1 = lhs->entindex();
+		int e2 = rhs->entindex();
+
+		// if an entity has an invalid entity index, then put it at the end of the list
+		e1 = ( e1 == -1 ) ? MAX_EDICTS : e1;
+		e2 = ( e2 == -1 ) ? MAX_EDICTS : e2;
+
+		return e1 < e2;
+	}
+};
+
+
+//-----------------------------------------------------------------------------
+// Purpose: Maintains a list of predicted or client created entities
+//-----------------------------------------------------------------------------
+class CPredictableList
+{
+public:
+	C_BaseEntity	*GetPredictable( int slot );
+	int				GetPredictableCount( void ) const;
+
+protected:
+	void			AddToPredictableList( C_BaseEntity *add );
+	void			RemoveFromPredictablesList( C_BaseEntity *remove );
+
+private:
+	CUtlSortVector< C_BaseEntity *, CEntIndexLessFunc >	m_Predictables;
+
+	friend class C_BaseEntity;
+};
+
+//-----------------------------------------------------------------------------
+// Purpose: 
+// Input  : slot - 
+// Output : C_BaseEntity
+//-----------------------------------------------------------------------------
+FORCEINLINE C_BaseEntity *CPredictableList::GetPredictable( int slot )
+{
+	return m_Predictables[ slot ];
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: 
+// Output : int
+//-----------------------------------------------------------------------------
+FORCEINLINE int CPredictableList::GetPredictableCount( void ) const
+{
+	return m_Predictables.Count();
+}
+
+FORCEINLINE int C_BaseEntity::GetSplitUserPlayerPredictionSlot()
+{
+#if defined( USE_PREDICTABLEID )
+	Assert( m_bPredictable || m_pPredictionContext );
+#else
+	Assert( m_bPredictable );
+#endif
+	return m_nSplitUserPlayerPredictionSlot;
+}
+
+extern CPredictableList *GetPredictables( int nSlot );
+
+// To temporarily muck with gpGlobals->curtime
+class CCurTimeScopeGuard
+{
+public:
+	CCurTimeScopeGuard( float flNewCurTime, bool bOptionalCondition = true );
+	~CCurTimeScopeGuard();
+private:
+
+	float	m_flSavedTime;
+	bool	m_bActive;
+};
+#endif
 
 #endif // C_BASEENTITY_H

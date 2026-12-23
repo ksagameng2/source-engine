@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright � 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: To accomplish X360 TCR 22, we need to call present ever 66msec
 // at least during loading screens.	This amazing hack will do it
@@ -21,19 +21,9 @@
 //-----------------------------------------------------------------------------
 // Activate, deactivate loader updates
 //-----------------------------------------------------------------------------
-#ifdef _X360
-
-void BeginLoadingUpdates( MaterialNonInteractiveMode_t mode );
+inline void BeginLoadingUpdates( MaterialNonInteractiveMode_t mode ) {};
 void RefreshScreenIfNecessary();
-void EndLoadingUpdates();
-
-#else
-
-inline void BeginLoadingUpdates( MaterialNonInteractiveMode_t mode ) {}
-inline void RefreshScreenIfNecessary() {}
-inline void EndLoadingUpdates() {}
-
-#endif
-
+inline void EndLoadingUpdates() {};
+inline void PauseLoadingUpdates( bool bPause ) {};
 
 #endif /* LOAD_SCREEN_UPDATE_H */

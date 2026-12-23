@@ -108,6 +108,17 @@ void ComputeModContentFilename( const char *pGameFileName, char *pBuf, size_t nB
 //-----------------------------------------------------------------------------
 // Purpose: Generates an Xbox 360 filename from a PC filename
 //-----------------------------------------------------------------------------
+char *CreatePlatformFilename( const char *pSourceName, char *pTargetName, int targetLen )
+{
+	Q_StripExtension( pSourceName, pTargetName, targetLen );
+	int idx = Q_strlen( pTargetName );
+
+	// restore extension
+	Q_snprintf( pTargetName, targetLen, "%s" PLATFORM_EXT "%s", pTargetName, &pSourceName[idx] );
+
+	return pTargetName;
+}
+
 char *CreateX360Filename( const char *pSourceName, char *pTargetName, int targetLen )
 {
 	Q_StripExtension( pSourceName, pTargetName, targetLen );

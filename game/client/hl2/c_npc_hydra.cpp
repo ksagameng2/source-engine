@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -29,7 +29,7 @@ public:
 
 	// model specific
 	virtual	void	OnLatchInterpolatedVariables( int flags );
-	virtual bool	SetupBones( matrix3x4_t *pBoneToWorldOut, int nMaxBones, int boneMask, float currentTime );
+	virtual bool	SetupBones( matrix3x4a_t *pBoneToWorldOut, int nMaxBones, int boneMask, float currentTime );
 	virtual	void	StandardBlendingRules( Vector pos[], Quaternion q[], float currentTime, int boneMask );
 
 	void			CalcBoneChain( Vector pos[], const Vector chain[] );
@@ -133,13 +133,13 @@ void C_NPC_Hydra::ResetLatched()
 {
 	for (int i = 0; i < m_numHydraBones; i++)
 	{
-		m_iv_vecPos[i].Reset();
+		m_iv_vecPos[i].Reset( gpGlobals->curtime );
 	}
 
 	BaseClass::ResetLatched();
 }
 
-bool C_NPC_Hydra::SetupBones( matrix3x4_t *pBoneToWorldOut, int nMaxBones, int boneMask, float currentTime )
+bool C_NPC_Hydra::SetupBones( matrix3x4a_t *pBoneToWorldOut, int nMaxBones, int boneMask, float currentTime )
 {
 	return BaseClass::SetupBones( pBoneToWorldOut, nMaxBones, boneMask, currentTime );
 }
@@ -217,7 +217,7 @@ void  C_NPC_Hydra::StandardBlendingRules( Vector pos[], Quaternion q[], float cu
 
 			if ( m_fLatchFlags & LATCH_SIMULATION_VAR )
 			{
-				m_iv_vecPos[i].NoteChanged( currentTime, true );
+				m_iv_vecPos[i].NoteChanged( gpGlobals->curtime, currentTime, true );
 			}
 		}
 		m_bNewChain = false;
@@ -229,7 +229,7 @@ void  C_NPC_Hydra::StandardBlendingRules( Vector pos[], Quaternion q[], float cu
 
 		for (i = 0; i < m_numHydraBones; i++)
 		{
-			m_iv_vecPos[i].Reset();
+			m_iv_vecPos[i].Reset( gpGlobals->curtime );
 		}
 	}
 

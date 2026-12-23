@@ -69,14 +69,14 @@ R_AnimateLight
 */
 void R_AnimateLight (void)
 {
-	INetworkStringTable *table = cl.m_pLightStyleTable;
+	INetworkStringTable *table = GetBaseLocalClient().m_pLightStyleTable;
 
 	if ( !table )
 		return;
 
 	// light animations
 	// 'm' is normal light, 'a' is no light, 'z' is double bright
-	int i = (int)(cl.GetTime()*10);
+	int i = (int)(GetBaseLocalClient().GetTime()*10);
 
 	for (int j=0 ; j<MAX_LIGHTSTYLES ; j++)
 	{
@@ -277,7 +277,7 @@ void R_MarkDLightsOnSurface( mnode_t* pNode )
 	dlight_t	*l = cl_dlights;
 	for (int i=0 ; i<MAX_DLIGHTS ; i++, l++)
 	{
-		if (l->die < cl.GetTime() || !l->IsRadiusGreaterThanZero() )
+		if (l->die < GetBaseLocalClient().GetTime() || !l->IsRadiusGreaterThanZero() )
 			continue;
 		if (l->flags & DLIGHT_NO_WORLD_ILLUMINATION)
 			continue;

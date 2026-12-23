@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -29,7 +29,7 @@ using namespace vgui;
 #include "hudelement.h"
 #include "hud_numericdisplay.h"
 
-#include "convar.h"
+#include "ConVar.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -144,7 +144,7 @@ void CHudBonusProgress::OnThink()
 		SetChallengeLabel();
 	}
 
-	g_pClientMode->GetViewportAnimationController()->StartAnimationSequence("BonusProgressFlash");
+	GetClientMode()->GetViewportAnimationController()->StartAnimationSequence("BonusProgressFlash");
 
 	if ( pGameRules->IsBonusChallengeTimeBased() )
 	{

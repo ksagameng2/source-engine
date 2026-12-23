@@ -1,8 +1,8 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//===== Copyright © 1996-2005, Valve Corporation, All rights reserved. ======//
 //
 // Purpose: 
 //
-//=============================================================================//
+//===========================================================================//
 
 #include "cbase.h"
 #include "fx_quad.h"
@@ -16,9 +16,8 @@ public:
 	DECLARE_CLIENTCLASS();
 
 	void OnDataChanged( DataUpdateType_t updateType );
-	int DrawModel( int flags );
-	
-	RenderGroup_t	GetRenderGroup( void )	{ return RENDER_GROUP_TRANSLUCENT_ENTITY; }
+	int DrawModel( int flags, const RenderableInstance_t &instance );
+	RenderableTranslucencyType_t ComputeTranslucencyType( void )  { return RENDERABLE_IS_TRANSLUCENT; }
 
 private:
 
@@ -54,7 +53,7 @@ void C_MortarShell::OnDataChanged( DataUpdateType_t updateType )
 	if ( updateType == DATA_UPDATE_CREATED )
 	{
 		m_flStarttime = gpGlobals->curtime;
-		AddToLeafSystem( RENDER_GROUP_TRANSLUCENT_ENTITY );
+		AddToLeafSystem( false );
 
 		m_pEmitter = CSimpleEmitter::Create( "C_EntityDissolve" );
 		m_pEmitter->SetSortOrigin( GetAbsOrigin() );
@@ -195,7 +194,7 @@ inline float C_MortarShell::GetEndPerc( void )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-int C_MortarShell::DrawModel( int flags )
+int C_MortarShell::DrawModel( int flags, const RenderableInstance_t &instance )
 {
 	if ( gpGlobals->frametime <= 0.0f )
 		return 0;

@@ -108,7 +108,7 @@ public:
 		if ( !pLocalizeStr || !pLocalizeStr[0] )
 			return;
 
-		g_pClientMode->DisplayReplayMessage( pLocalizeStr, -1.0f, bUrgent, pSound, bDlg );
+		GetClientMode()->DisplayReplayMessage( pLocalizeStr, -1.0f, bUrgent, pSound, bDlg );
 	}
 
 	virtual void DisplayReplayMessage( const wchar_t *pText, bool bUrgent, bool bDlg, const char *pSound )
@@ -120,7 +120,7 @@ public:
 		char *pAnsi = new char[ nLen ];
 		g_pVGuiLocalize->ConvertUnicodeToANSI( pText, pAnsi, nLen );
 
-		g_pClientMode->DisplayReplayMessage( pAnsi, -1.0f, bUrgent, pSound, bDlg );
+		GetClientMode()->DisplayReplayMessage( pAnsi, -1.0f, bUrgent, pSound, bDlg );
 	}
 
 	virtual bool OnConfirmQuit()

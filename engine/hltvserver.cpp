@@ -2282,7 +2282,7 @@ CON_COMMAND( tv_retry, "Reconnects the SourceTV relay proxy." )
 	}
 
 	ConMsg( "Commencing SourceTV connection retry to %s\n", hltv->m_ClientState.m_szRetryAddress );
-	Cbuf_AddText( va( "tv_relay %s\n", hltv->m_ClientState.m_szRetryAddress ) );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "tv_relay %s\n", hltv->m_ClientState.m_szRetryAddress ) );
 }
 
 CON_COMMAND( tv_record, "Starts SourceTV demo recording." )

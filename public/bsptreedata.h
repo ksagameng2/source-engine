@@ -72,6 +72,13 @@ public:
 	virtual bool EnumerateLeavesInBox( Vector const& mins, Vector const& maxs, ISpatialLeafEnumerator* pEnum, intp context ) = 0;
 	virtual bool EnumerateLeavesInSphere( Vector const& center, float radius, ISpatialLeafEnumerator* pEnum, intp context ) = 0;
 	virtual bool EnumerateLeavesAlongRay( Ray_t const& ray, ISpatialLeafEnumerator* pEnum, intp context ) = 0;
+
+	// Used to determine which leaves passed in (specified by leafcount, pLeafs, and nLeafStride ) 
+	// are within radius flRadius of vecCenter and have the flag set.
+	// The result is placed in the pLeafsInSphere array, which specifies _indices_ into the original pLeafs array
+	// The number of leaves found within the sphere is the return value.
+	// The caller is expected to have allocated at least nLeafCount pLeafsInSphere to place the results into
+	virtual int ListLeavesInSphereWithFlagSet( int *pLeafsInSphere, const Vector& vecCenter, float flRadius, int nLeafCount, const uint16 *pLeafs, int nLeafStride = sizeof(uint16), int nFlagsCheck = 0xFFFFFFFF ) = 0;
 };
 
 

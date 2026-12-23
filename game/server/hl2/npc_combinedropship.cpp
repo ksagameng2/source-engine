@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Large vehicle what delivers combine troops.
 //
@@ -343,8 +343,6 @@ private:
 	int			m_iMachineGunRefAttachment;
 	int			m_iAttachmentTroopDeploy;
 	int			m_iAttachmentDeployStart;
-	int 			m_poseWeapon_Pitch;
-	int 			m_poseWeapon_Yaw;
 
 	// Sounds
 	CSoundPatch		*m_pCannonSound;
@@ -365,7 +363,8 @@ protected:
 	// Should the dropship end up having inheritors, their activate may
 	// stomp these numbers, in which case you should make these ordinary members
 	// again.
-	static int m_poseBody_Accel, m_poseBody_Sway, m_poseCargo_Body_Accel, m_poseCargo_Body_Sway;
+	static int m_poseBody_Accel, m_poseBody_Sway, m_poseCargo_Body_Accel, m_poseCargo_Body_Sway, 
+		m_poseWeapon_Pitch, m_poseWeapon_Yaw;
 	static bool m_sbStaticPoseParamsLoaded;
 	virtual void	PopulatePoseParameters( void );
 };
@@ -376,11 +375,13 @@ int CNPC_CombineDropship::m_poseBody_Accel = 0;
 int CNPC_CombineDropship::m_poseBody_Sway = 0;
 int CNPC_CombineDropship::m_poseCargo_Body_Accel = 0;
 int CNPC_CombineDropship::m_poseCargo_Body_Sway = 0;
+int CNPC_CombineDropship::m_poseWeapon_Pitch = 0;
+int CNPC_CombineDropship::m_poseWeapon_Yaw = 0;
 
 //-----------------------------------------------------------------------------
 // Purpose: Cache whatever pose parameters we intend to use
 //-----------------------------------------------------------------------------
-void CNPC_CombineDropship::PopulatePoseParameters( void )
+void	CNPC_CombineDropship::PopulatePoseParameters( void )
 {
 	if (!m_sbStaticPoseParamsLoaded)
 	{
@@ -388,14 +389,10 @@ void CNPC_CombineDropship::PopulatePoseParameters( void )
 		m_poseBody_Sway			= LookupPoseParameter( "body_sway" );
 		m_poseCargo_Body_Accel  = LookupPoseParameter( "cargo_body_accel" );
 		m_poseCargo_Body_Sway   = LookupPoseParameter( "cargo_body_sway" );
+		m_poseWeapon_Pitch		= LookupPoseParameter( "weapon_pitch" );
+		m_poseWeapon_Yaw		= LookupPoseParameter( "weapon_yaw" );
 
 		m_sbStaticPoseParamsLoaded = true;
-	}
-
-	if( m_hContainer )
-	{
-		m_poseWeapon_Pitch = m_hContainer->LookupPoseParameter( "weapon_pitch" );
-		m_poseWeapon_Yaw = m_hContainer->LookupPoseParameter( "weapon_yaw" );
 	}
 
 	BaseClass::PopulatePoseParameters();
@@ -439,6 +436,7 @@ void CCombineDropshipContainer::Precache()
 		PrecacheModel( s_pGibModelName[i] );
 	}
 
+	PrecacheEffect( "GunshipTracer" );
 	PropBreakablePrecacheAll( GetModelName() );
 }
 
@@ -454,11 +452,9 @@ void CCombineDropshipContainer::Spawn()
 
 	BaseClass::Spawn();
 
-#ifdef _XBOX
-	AddEffects( EF_NOSHADOW );
-#endif //_XBOX
-
 	m_iHealth = m_iMaxHealth = sk_dropship_container_health.GetFloat();
+
+	m_flFrozenMax = 0.0f;
 }
 
 
@@ -575,11 +571,7 @@ void CCombineDropshipContainer::ThrowFlamingGib( void )
 		pPhysicsObject->SetVelocity(&vecVelocity, &angImpulse );
 	}
 
-	CEntityFlame *pFlame = CEntityFlame::Create( pChunk, false );
-	if ( pFlame != NULL )
-	{
-		pFlame->SetLifetime( pChunk->m_lifeTime );
-	}
+	CEntityFlame::Create( pChunk, pChunk->m_lifeTime );
 
 	SmokeTrail *pSmokeTrail =  SmokeTrail::CreateSmokeTrail();
 	if( pSmokeTrail )
@@ -850,10 +842,6 @@ void CNPC_CombineDropship::Spawn( void )
 	Precache( );
 	SetModel( "models/combine_dropship.mdl" );
 
-#ifdef _XBOX
-	AddEffects( EF_NOSHADOW );
-#endif //_XBOX
-
 	InitPathingData( DROPSHIP_ARRIVE_DIST, DROPSHIP_MIN_CHASE_DIST_DIFF, DROPSHIP_AVOID_DIST );
 
 	m_iContainerMoveType = MOVETYPE_NONE;
@@ -864,8 +852,6 @@ void CNPC_CombineDropship::Spawn( void )
 	m_iMachineGunRefAttachment = -1;
 	m_iAttachmentTroopDeploy = -1;
 	m_iAttachmentDeployStart = -1;
-	m_poseWeapon_Pitch = -1;
-	m_poseWeapon_Yaw = -1;
 
 	// create the correct bin for the ship to carry
 	switch ( m_iCrateType )
@@ -901,9 +887,6 @@ void CNPC_CombineDropship::Spawn( void )
 			m_iMachineGunBaseAttachment = m_hContainer->LookupAttachment( "gun_base" );
 			// NOTE: gun_ref must have the same position as gun_base, but rotates with the gun
 			m_iMachineGunRefAttachment = m_hContainer->LookupAttachment( "gun_ref" );
-
-			m_poseWeapon_Pitch = m_hContainer->LookupPoseParameter( "weapon_pitch" );
-			m_poseWeapon_Yaw = m_hContainer->LookupPoseParameter( "weapon_yaw" );
 		}
 		break;
 
@@ -2298,7 +2281,7 @@ void CNPC_CombineDropship::PrescheduleThink( void )
 						float flSpeed = GetAbsVelocity().Length();
 						Vector vecVelocity = vecToTarget;
 						VectorNormalize( vecVelocity );
-						SetAbsVelocity( vecVelocity * min(flSpeed,flDistance) );
+						SetAbsVelocity( vecVelocity * MIN(flSpeed,flDistance) );
 					}
 					else
 					*/
@@ -2917,7 +2900,7 @@ bool CNPC_CombineDropship::FireCannonRound( void )
 
 	// Fire the bullet
 	int ammoType = GetAmmoDef()->Index("CombineCannon"); 
-	FireBullets( 1, vecMuzzle, vecAimDir, VECTOR_CONE_2DEGREES, 8192, ammoType, 1, -1, -1, sk_npc_dmg_dropship.GetInt() );
+	FireBullets( 1, vecMuzzle, vecAimDir, VECTOR_CONE_2DEGREES, 8192, ammoType, 1, -1, -1, sk_npc_dmg_dropship.GetFloat() );
 
 	return true;
 }

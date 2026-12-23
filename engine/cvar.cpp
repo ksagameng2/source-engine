@@ -7,6 +7,9 @@
 //===========================================================================//
 
 #include "cvar.h"
+#include "cmd.h"
+#include "host.h"
+#include "tier1/utlrbtree.h"
 #include "gl_cvars.h"
 
 #include "tier1/convar.h"
@@ -58,11 +61,11 @@ static void ConVarNetworkChangeCallback( IConVar *pConVar, const char *pOldValue
 	if ( var.IsFlagSet( FCVAR_USERINFO ) )
 	{
 		// Are we not a server, but a client and have a change?
-		if ( cl.IsConnected() )
+		if ( GetBaseLocalClient().IsConnected() )
 		{
 			// send changed cvar to server
 			NET_SetConVar convar( var.GetName(), var.GetString() );
-			cl.m_NetChannel->SendNetMsg( convar );
+			GetBaseLocalClient().m_NetChannel->SendNetMsg( convar );
 		}
 	} 
 
@@ -364,10 +367,10 @@ bool CCvarUtilities::IsCommand( const CCommand &args )
 	{
 #ifndef SWDS
 		// Connected to server?
-		if ( cl.IsConnected() )
+		if ( GetBaseLocalClient().IsConnected() )
 		{
 			// Is it not a single player game?
-			if ( cl.m_nMaxClients > 1 )
+			if ( GetBaseLocalClient().m_nMaxClients > 1 )
 			{
 				ConMsg( "Can't set %s in multiplayer\n", v->GetName() );
 				return true;
@@ -380,14 +383,8 @@ bool CCvarUtilities::IsCommand( const CCommand &args )
 	{
 #ifndef SWDS
 		// Connected to server?
-		if ( cl.IsConnected() )
+		if ( GetBaseLocalClient().IsConnected() )
 		{
-			extern IBaseClientDLL *g_ClientDLL;
-			if ( v->IsFlagSet( FCVAR_USERINFO ) && g_ClientDLL && g_ClientDLL->IsConnectedUserInfoChangeAllowed( v ) )
-			{
-				// Client.dll is allowing the convar change
-			}
-			else
 			{
 				ConMsg( "Can't change %s when playing, disconnect from the server or switch team to spectators\n", v->GetName() );
 				return true;
@@ -401,7 +398,7 @@ bool CCvarUtilities::IsCommand( const CCommand &args )
 	{
 		if ( !Host_IsSinglePlayerGame() && !CanCheat() 
 #if !defined(SWDS)
-			&& !cl.ishltv
+			&& !GetBaseLocalClient().ishltv
 #if defined( REPLAY_ENABLED )
 			&& !cl.isreplay
 #endif
@@ -427,7 +424,7 @@ bool CCvarUtilities::IsCommand( const CCommand &args )
 		if ( !sv.IsActive() &&
 			!sv.IsLoading() &&
 			(cmd_source == src_command) &&
-			cl.IsConnected() )
+			GetBaseLocalClient().IsConnected() )
 		{
 			ConMsg( "Can't change replicated ConVar %s from console of client, only server operator can change its value\n", v->GetName() );
 			return true;
@@ -496,10 +493,10 @@ bool CCvarUtilities::IsValidToggleCommand( const char *cmd )
 	{
 #ifndef SWDS
 		// Connected to server?
-		if ( cl.IsConnected() )
+		if ( GetBaseLocalClient().IsConnected() )
 		{
 			// Is it not a single player game?
-			if ( cl.m_nMaxClients > 1 )
+			if ( GetBaseLocalClient().m_nMaxClients > 1 )
 			{
 				ConMsg( "Can't set %s in multiplayer\n", v->GetName() );
 				return false;
@@ -512,14 +509,8 @@ bool CCvarUtilities::IsValidToggleCommand( const char *cmd )
 	{
 #ifndef SWDS
 		// Connected to server?
-		if ( cl.IsConnected() )
+		if ( GetBaseLocalClient().IsConnected() )
 		{
-			extern IBaseClientDLL *g_ClientDLL;
-			if ( v->IsFlagSet( FCVAR_USERINFO ) && g_ClientDLL && g_ClientDLL->IsConnectedUserInfoChangeAllowed( v ) )
-			{
-				// Client.dll is allowing the convar change
-			}
-			else
 			{
 				ConMsg( "Can't change %s when playing, disconnect from the server or switch team to spectators\n", v->GetName() );
 				return false;
@@ -555,7 +546,7 @@ bool CCvarUtilities::IsValidToggleCommand( const char *cmd )
 		if ( !sv.IsActive() &&
 			!sv.IsLoading() &&
 			(cmd_source == src_command) &&
-			cl.IsConnected() )
+			GetBaseLocalClient().IsConnected() )
 		{
 			ConMsg( "Can't change replicated ConVar %s from console of client, only server operator can change its value\n", v->GetName() );
 			return false;
@@ -571,26 +562,111 @@ bool CCvarUtilities::IsValidToggleCommand( const char *cmd )
 // Purpose: 
 // Input  : *f - 
 //-----------------------------------------------------------------------------
-void CCvarUtilities::WriteVariables( CUtlBuffer &buff, bool bAllVars )
+static bool CVarSortFunc( ConVar * const &lhs, ConVar * const &rhs )
 {
-	const ConCommandBase	*var;
+	return ( CaselessStringLessThan( lhs->GetName(), rhs->GetName() ) );
+}
+//-----------------------------------------------------------------------------
+// Purpose:
+// Input  : *f -
+//-----------------------------------------------------------------------------
+void CCvarUtilities::WriteVariables( CUtlBuffer *buff, const int iSplitscreenSlot /*= -1*/, bool bSlotRequired /* = false */, void *pConvarsListVoid /*= NULL*/ )
+{
+	CUtlRBTree< ConVar *, int > sorted( 0, 0, CVarSortFunc );
+	CUtlVector< ConVar * > *pConvarsList = (CUtlVector< ConVar * > *)pConvarsListVoid;
 
-	for (var = g_pCVar->GetCommands() ; var ; var = var->GetNext())
+	ICvar::Iterator iter( g_pCVar );
+	for ( iter.SetFirst() ; iter.IsValid() ; iter.Next() )
 	{
+		ConCommandBase *var = iter.Get();
 		if ( var->IsCommand() )
 			continue;
 
-		bool archive = var->IsFlagSet( IsX360() ? FCVAR_ARCHIVE_XBOX : FCVAR_ARCHIVE );
+		ConVar *cv = (ConVar *)var;
+
+		bool archive = cv->IsFlagSet( IsGameConsole() ? FCVAR_ARCHIVE_GAMECONSOLE : FCVAR_ARCHIVE );
 		if ( archive )
 		{
-			const ConVar *pConvar = assert_cast<const ConVar *>( var );
-			// Only write out values that differ from the defaults.
-			if ( bAllVars || Q_strcmp( pConvar->GetString(), pConvar->GetDefault() ) != 0 )
+			if ( iSplitscreenSlot >= 0 )
 			{
-				buff.Printf( "%s \"%s\"\n", var->GetName(), ((ConVar *)var)->GetString() );
+				bool bSlotSpecificConvar = false;
+
+				if ( cv->IsFlagSet( FCVAR_SS ) )
+				{
+					// only valid for the 0'th player
+					if ( iSplitscreenSlot != 0 )
+					{
+						continue;
+					}
+
+					bSlotSpecificConvar = true;
+				}
+
+				if ( cv->IsFlagSet( FCVAR_SS_ADDED ) )
+				{
+					// which added player is this relevant to
+					CSplitScreenAddedConVar *pCheck = dynamic_cast< CSplitScreenAddedConVar * >( cv );
+					if ( pCheck && pCheck->GetSplitScreenPlayerSlot() != iSplitscreenSlot )
+					{
+						continue;
+					}
+
+					bSlotSpecificConvar = true;
+				}
+
+				if ( bSlotRequired != bSlotSpecificConvar )
+				{
+					continue;
+				}
 			}
+
+			sorted.Insert( cv );
 		}
 	}
+
+	for ( int i = sorted.FirstInorder(); i != sorted.InvalidIndex(); i = sorted.NextInorder( i ) )
+	{
+		ConVar *var = sorted[ i ];
+
+		// If we are saving per-controller, we always want to write the base name ( joy_inverty as opposed to joy_inverty2 )
+		const char *name = ( iSplitscreenSlot >= 0 ) ? var->GetBaseName() : var->GetName();
+		DevMsg( 2, "%s \"%s\"\n", name, var->GetString() );
+
+		if ( buff )
+			buff->Printf( "%s \"%s\"\n", name, var->GetString() );
+
+		if ( pConvarsList )
+			pConvarsList->AddToTail( var );
+	}
+}
+
+static void Cmd_SetPlayer( int slot, const CCommand &args )
+{
+	if ( slot >= host_state.max_splitscreen_players )
+	{
+		DevMsg( 1, "ignore:  %d '%s'\n", slot, args.ArgS() );
+		return;
+	}
+
+	// Strip the cmdN and pass the rest of the command to the appropriate slot
+	Cbuf_AddText( (ECommandTarget_t)slot, args.ArgS() );
+}
+
+CON_COMMAND( cmd1, "sets userinfo string for split screen player in slot 1" )
+{
+	Cmd_SetPlayer( 0, args );
+}
+CON_COMMAND( cmd2, "sets userinfo string for split screen player in slot 2" )
+{
+	Cmd_SetPlayer( 1, args );
+}
+CON_COMMAND( cmd3, "sets userinfo string for split screen player in slot 3" )
+{
+	Cmd_SetPlayer( 2, args );
+}
+CON_COMMAND( cmd4, "sets userinfo string for split screen player in slot 4" )
+{
+	Cmd_SetPlayer( 3, args );
 }
 
 static char *StripTabsAndReturns( const char *inbuffer, char *outbuffer, int outbufferSize )
@@ -1135,3 +1211,7 @@ CON_COMMAND( getcvars, "" )
 }
 #endif
 
+
+void ResetGameConVarsToDefaults( void )
+{
+}

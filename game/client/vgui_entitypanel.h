@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: This is a panel which is rendered on top of an entity
 //
@@ -14,7 +14,7 @@
 #endif
 
 #include "c_baseentity.h"
-#include <vgui/MouseCode.h>
+#include <vgui/mousecode.h>
 #include "vgui_basepanel.h"
 
 // forward declarations

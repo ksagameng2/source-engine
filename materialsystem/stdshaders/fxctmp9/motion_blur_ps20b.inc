@@ -1,87 +1,89 @@
+// ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
+// defined $PIXELFOGTYPE && defined $WRITEWATERFOGTODESTALPHA && ( $PIXELFOGTYPE != 1 ) && $WRITEWATERFOGTODESTALPHA
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPTINT && $LIGHTING_PREVIEW && $FASTPATHENVMAPTINT
+// defined $LIGHTING_PREVIEW && defined $FASTPATHENVMAPCONTRAST && $LIGHTING_PREVIEW && $FASTPATHENVMAPCONTRAST
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
+// ($FLASHLIGHT || $FLASHLIGHTSHADOWS) && $LIGHTING_PREVIEW
 #include "shaderlib/cshader.h"
 class motion_blur_ps20b_Static_Index
 {
-private:
-	int m_nCONVERT_TO_SRGB;
-#ifdef _DEBUG
-	bool m_bCONVERT_TO_SRGB;
-#endif
 public:
-	void SetCONVERT_TO_SRGB( int i )
+	// CONSTRUCTOR
+	motion_blur_ps20b_Static_Index( IShaderShadow *pShaderShadow, IMaterialVar **params )
 	{
-		Assert( i >= 0 && i <= 1 );
-		m_nCONVERT_TO_SRGB = i;
-#ifdef _DEBUG
-		m_bCONVERT_TO_SRGB = true;
-#endif
-	}
-	void SetCONVERT_TO_SRGB( bool i )
-	{
-		m_nCONVERT_TO_SRGB = i ? 1 : 0;
-#ifdef _DEBUG
-		m_bCONVERT_TO_SRGB = true;
-#endif
-	}
-public:
-	motion_blur_ps20b_Static_Index( )
-	{
-#ifdef _DEBUG
-		m_bCONVERT_TO_SRGB = true;
-#endif // _DEBUG
-		m_nCONVERT_TO_SRGB =  g_pHardwareConfig->NeedsShaderSRGBConversion();
 	}
 	int GetIndex()
 	{
 		// Asserts to make sure that we aren't using any skipped combinations.
 		// Asserts to make sure that we are setting all of the combination vars.
 #ifdef _DEBUG
-		bool bAllStaticVarsDefined = m_bCONVERT_TO_SRGB;
-		Assert( bAllStaticVarsDefined );
 #endif // _DEBUG
-		return ( 4 * m_nCONVERT_TO_SRGB ) + 0;
+		return 0;
 	}
 };
 #define shaderStaticTest_motion_blur_ps20b 0
 class motion_blur_ps20b_Dynamic_Index
 {
 private:
-	int m_nQUALITY;
+	int m_nD_NUM_BLUR_SAMPLES;
 #ifdef _DEBUG
-	bool m_bQUALITY;
+	bool m_bD_NUM_BLUR_SAMPLES;
 #endif
 public:
-	void SetQUALITY( int i )
+	void SetD_NUM_BLUR_SAMPLES( int i )
 	{
-		Assert( i >= 0 && i <= 3 );
-		m_nQUALITY = i;
+		Assert( i >= 0 && i <= 14 );
+		m_nD_NUM_BLUR_SAMPLES = i;
 #ifdef _DEBUG
-		m_bQUALITY = true;
+		m_bD_NUM_BLUR_SAMPLES = true;
 #endif
 	}
-	void SetQUALITY( bool i )
+	void SetD_NUM_BLUR_SAMPLES( bool i )
 	{
-		m_nQUALITY = i ? 1 : 0;
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 14 );
+		m_nD_NUM_BLUR_SAMPLES = i ? 1 : 0;
 #ifdef _DEBUG
-		m_bQUALITY = true;
+		m_bD_NUM_BLUR_SAMPLES = true;
 #endif
 	}
 public:
-	motion_blur_ps20b_Dynamic_Index()
+	// CONSTRUCTOR
+	motion_blur_ps20b_Dynamic_Index( IShaderDynamicAPI *pShaderAPI )
 	{
 #ifdef _DEBUG
-		m_bQUALITY = false;
+		m_bD_NUM_BLUR_SAMPLES = false;
 #endif // _DEBUG
-		m_nQUALITY = 0;
+		m_nD_NUM_BLUR_SAMPLES = 0;
 	}
 	int GetIndex()
 	{
 		// Asserts to make sure that we aren't using any skipped combinations.
 		// Asserts to make sure that we are setting all of the combination vars.
 #ifdef _DEBUG
-		bool bAllDynamicVarsDefined = m_bQUALITY;
+		bool bAllDynamicVarsDefined = m_bD_NUM_BLUR_SAMPLES;
 		Assert( bAllDynamicVarsDefined );
 #endif // _DEBUG
-		return ( 1 * m_nQUALITY ) + 0;
+		return ( 1 * m_nD_NUM_BLUR_SAMPLES ) + 0;
 	}
 };
-#define shaderDynamicTest_motion_blur_ps20b psh_forgot_to_set_dynamic_QUALITY + 0
+#define shaderDynamicTest_motion_blur_ps20b psh_forgot_to_set_dynamic_D_NUM_BLUR_SAMPLES + 0
+
+static const ShaderComboInformation_t s_DynamicComboArray_motion_blur_ps20b[1] = 
+{
+	{ "D_NUM_BLUR_SAMPLES", 0, 14 },
+};
+static const ShaderComboSemantics_t motion_blur_ps20b_combos =
+{
+	"motion_blur_ps20b", s_DynamicComboArray_motion_blur_ps20b, 1, NULL, 0 
+};
+
+class ConstructMe_motion_blur_ps20b
+{
+public:
+	ConstructMe_motion_blur_ps20b()
+	{
+		GetShaderDLL()->AddShaderComboInformation( &motion_blur_ps20b_combos );
+	}
+};
+
+static ConstructMe_motion_blur_ps20b s_ConstructMe_motion_blur_ps20b;

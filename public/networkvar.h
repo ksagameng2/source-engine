@@ -52,6 +52,52 @@ inline int CheckDeclareClass_Access( T *, const char *pShouldBe )
 	return T::CheckDeclareClass( pShouldBe );
 }
 
+//
+// Networkvar flags.
+//
+#define NETWORKVAR_IS_A_VECTOR				0x0001		// Is it any type of network vector?
+#define NETWORKVAR_VECTOR_XYZ_FLAG			0x0002		// Is it a CNetworkVectorXYZ?
+#define NETWORKVAR_VECTOR_XY_SEPARATEZ_FLAG	0x0004		// Is it a CNetworkVectorXY_SeparateZ?
+
+#define NETWORKVAR_ALL_FLAGS ( NETWORKVAR_IS_A_VECTOR | NETWORKVAR_VECTOR_XYZ_FLAG | NETWORKVAR_VECTOR_XY_SEPARATEZ_FLAG )
+
+// network vars use memcmp when fields are set.  To ensure proper behavior your
+// object's memory should be initialized to zero.  This happens for entities automatically
+// use this for other classes.
+class CMemZeroOnNew
+{
+public:
+	void *operator new( size_t nSize )
+	{
+		void *pMem = MemAlloc_Alloc( nSize );
+		V_memset( pMem, 0, nSize );
+		return pMem;
+	}
+
+	void* operator new( size_t nSize, int nBlockUse, const char *pFileName, int nLine )
+	{
+		void *pMem = MemAlloc_Alloc( nSize, pFileName, nLine );
+		V_memset( pMem, 0, nSize );
+		return pMem;
+	}
+
+	void operator delete(void *pData)
+	{
+		if ( pData )
+		{
+			g_pMemAlloc->Free(pData);
+		}
+	}
+
+	void operator delete( void* pData, int nBlockUse, const char *pFileName, int nLine )
+	{
+		if ( pData )
+		{
+			g_pMemAlloc->Free(pData, pFileName, nLine );
+		}
+	}
+};
+
 #ifndef _STATIC_LINKED
 #ifdef _MSC_VER
 #if defined(_DEBUG) && (_MSC_VER > 1200 )
@@ -175,6 +221,7 @@ static inline void DispatchNetworkStateChanged( T *pObj, void *pVar )
 			DispatchNetworkStateChanged( (ThisClass_##name*)( ((char*)this) - GetOffset_##name() ), pVar ); \
 		} \
 	}; \
+	typedef NetworkVar_##name NetworkVarType_##name; \
 	NetworkVar_##name name; 
 
 template<typename T>
@@ -185,6 +232,9 @@ template< class Type, class Changer >
 class CNetworkVarBase
 {
 public:
+	static FORCEINLINE int GetNetworkVarFlags() { return 0; }
+	explicit CNetworkVarBase( const Type &value ) : m_Value( value ) {}
+
 	inline CNetworkVarBase()
 	{
 		NetworkVarConstruct( m_Value );
@@ -308,6 +358,11 @@ protected:
 	inline void NetworkStateChanged()
 	{
 		Changer::NetworkStateChanged( this );
+	}
+
+	inline void NetworkStateChanged( void *pVar)
+	{
+		Changer::NetworkStateChanged( this, pVar );
 	}
 };
 
@@ -531,6 +586,246 @@ private:
 	}
 };
 
+// Network vector wrapper.
+//
+// The common base is shared between all CNetworkVectors.
+// It includes everything but the Set() and operator=() functions,
+// because the behavior of each of those is different for each vector type.
+template< class Type, class Changer >
+class CNetworkVectorCommonBase : public CNetworkVarBase< Type, Changer >
+{
+	typedef CNetworkVarBase< Type, Changer > base;
+public:
+
+	FORCEINLINE  void Init( float ix=0, float iy=0, float iz=0 ) 
+	{
+		base::Set( Type( ix, iy, iz ) );
+	}
+	
+	FORCEINLINE float GetX() const { return this->m_Value.x; }
+	FORCEINLINE float GetY() const { return this->m_Value.y; }
+	FORCEINLINE float GetZ() const { return this->m_Value.z; }
+	FORCEINLINE float operator[]( int i ) const { return this->m_Value[i]; }
+
+	FORCEINLINE bool operator==( const Type &val ) const 
+	{ 
+		return this->m_Value == (Type)val; 
+	}
+
+	FORCEINLINE bool operator!=( const Type &val ) const 
+	{
+		return this->m_Value != (Type)val; 
+	}
+
+	FORCEINLINE const Type operator+( const Type &val ) const 
+	{
+		return this->m_Value + val; 
+	}
+
+	FORCEINLINE const Type operator-( const Type &val ) const
+	{ 
+		return this->m_Value - val; 
+	}
+
+	FORCEINLINE const Type operator*( const Type &val ) const
+	{
+		return this->m_Value * val; 
+	}
+
+	FORCEINLINE const Type& operator*=( float val )
+	{
+		return base::Set( this->m_Value * val );
+	}
+
+	FORCEINLINE const Type operator*( float val ) const
+	{
+		return this->m_Value * val; 
+	}
+
+	FORCEINLINE const Type operator/( const Type &val ) const
+	{
+		return this->m_Value / val; 
+	}
+
+protected:
+	FORCEINLINE void DetectChange( float &out, float in ) 
+	{
+		if ( out != in ) 
+		{
+			this->NetworkStateChanged();
+			out = in;
+		}
+	}
+};
+
+//
+// This variant of a CNetworkVector should be used if you want to use SendPropFloat
+// on each individual component of the vector.
+//
+template< class Type, class Changer >
+class CNetworkVectorXYZBase : public CNetworkVectorCommonBase< Type, Changer >
+{
+	typedef CNetworkVectorCommonBase< Type, Changer > base;
+public:
+	
+	static FORCEINLINE int GetNetworkVarFlags() { return NETWORKVAR_IS_A_VECTOR | NETWORKVAR_VECTOR_XYZ_FLAG; }
+
+	FORCEINLINE const Type& operator=( const Type &val ) 
+	{ 
+		return Set( val ); 
+	}
+
+	FORCEINLINE const Type& operator=( const CNetworkVectorBase<Type,Changer> &val ) 
+	{ 
+		return Set( val.m_Value );
+	}
+
+	FORCEINLINE const Type& Set( const Type &val )
+	{
+		SetX( val.x );
+		SetY( val.y );
+		SetZ( val.z );
+
+		return this->m_Value;
+	}
+	
+	FORCEINLINE Type& GetForModify()
+	{
+		this->NetworkStateChanged( &((float*)this)[0] );
+		this->NetworkStateChanged( &((float*)this)[1] );
+		this->NetworkStateChanged( &((float*)this)[2] );
+		return this->m_Value;
+	}
+
+	FORCEINLINE const Type& SetDirect( const Type &val )
+	{
+		GetForModify() = val;
+		return this->m_Value;
+	}
+
+	FORCEINLINE void SetX( float val ) { DetectChange( 0, val ); }
+	FORCEINLINE void SetY( float val ) { DetectChange( 1, val ); }
+	FORCEINLINE void SetZ( float val ) { DetectChange( 2, val ); }
+	FORCEINLINE void Set( int i, float val ) { DetectChange( i, val ); }
+
+	FORCEINLINE const Type& operator+=( const Type &val )
+	{
+		return Set( this->m_Value + val );
+	}
+
+	FORCEINLINE const Type& operator-=( const Type &val )
+	{
+		return Set( this->m_Value - val );
+	}
+
+	FORCEINLINE const Type& operator*=( float val )
+	{
+		return Set( this->m_Value * val );
+	}
+
+	FORCEINLINE const Type& operator/=( float val )
+	{
+		return Set( this->m_Value / val );
+	}
+
+private:
+	FORCEINLINE void DetectChange( int nComponent, float in ) 
+	{
+		float *pVar = &((float*)this)[nComponent];
+		if ( *pVar != in ) 
+		{
+			this->NetworkStateChanged();
+			*pVar = in;
+		}
+	}
+};
+
+//
+// This variant of a CNetworkVector should be used if you want to use SendPropVectorXY
+// for the XY components and SendPropFloat for the Z component.
+//
+template< class Type, class Changer >
+class CNetworkVectorXY_SeparateZBase : public CNetworkVectorCommonBase< Type, Changer >
+{
+	typedef CNetworkVectorCommonBase< Type, Changer > base;
+public:
+	
+	static FORCEINLINE int GetNetworkVarFlags() { return NETWORKVAR_IS_A_VECTOR | NETWORKVAR_VECTOR_XY_SEPARATEZ_FLAG; }
+
+	FORCEINLINE const Type& operator=( const Type &val ) 
+	{ 
+		return Set( val ); 
+	}
+
+	FORCEINLINE const Type& operator=( const CNetworkVectorBase<Type,Changer> &val ) 
+	{ 
+		return Set( val.m_Value );
+	}
+
+	FORCEINLINE const Type& Set( const Type &val )
+	{
+		SetX( val.x );
+		SetY( val.y );
+		SetZ( val.z );
+
+		return this->m_Value;
+	}
+	
+	FORCEINLINE Type& GetForModify()
+	{
+		this->NetworkStateChanged( &((float*)this)[0] );	// Mark the offset of our XY SendProp as changed.
+		this->NetworkStateChanged( &((float*)this)[2] );	// Mark the offset of our Z SendProp as changed.
+		return this->m_Value;
+	}
+
+	FORCEINLINE const Type& SetDirect( const Type &val )
+	{
+		GetForModify() = val;
+		return this->m_Value;
+	}
+
+	FORCEINLINE void SetX( float val ) { DetectChange( 0, val ); }
+	FORCEINLINE void SetY( float val ) { DetectChange( 1, val ); }
+	FORCEINLINE void SetZ( float val ) { DetectChange( 2, val ); }
+	FORCEINLINE void Set( int i, float val ) { DetectChange( i, val ); }
+
+	FORCEINLINE const Type& operator+=( const Type &val )
+	{
+		return Set( this->m_Value + val );
+	}
+
+	FORCEINLINE const Type& operator-=( const Type &val )
+	{
+		return Set( this->m_Value - val );
+	}
+
+	FORCEINLINE const Type& operator*=( float val )
+	{
+		return Set( this->m_Value * val );
+	}
+
+	FORCEINLINE const Type& operator/=( float val )
+	{
+		return Set( this->m_Value / val );
+	}
+
+private:
+	FORCEINLINE void DetectChange( int nComponent, float in ) 
+	{
+		float *pVar = &((float*)this)[nComponent];
+		if ( *pVar != in ) 
+		{
+			// If X or Y was changed, generate a change at offset 0.
+			// If Z was changed, generate a change at offset 8.
+			if ( nComponent <= 1 )
+				this->NetworkStateChanged( this );
+			else
+				this->NetworkStateChanged( &((float*)this)[2] );
+
+			*pVar = in;
+		}
+	}
+};
 
 // Network ehandle wrapper.
 #if defined( CLIENT_DLL ) || defined( GAME_DLL )
@@ -620,7 +915,13 @@ private:
 	#define CNetworkVectorForDerived( name ) \
 		virtual void NetworkStateChanged_##name() {} \
 		virtual void NetworkStateChanged_##name( void *pVar ) {} \
-		CNetworkVectorInternal( Vector, name, NetworkStateChanged_##name )
+		CNetworkVectorInternal( Vector, name, NetworkStateChanged_##name, CNetworkVectorBase )
+
+		#define CNetworkVectorXYZForDerived( name ) \
+		virtual void NetworkStateChanged_##name() {} \
+		virtual void NetworkStateChanged_##name( void *pVar ) {} \
+		CNetworkVectorInternal( Vector, name, NetworkStateChanged_##name, CNetworkVectorXYZBase )
+
 		
 	#define CNetworkHandleForDerived( type, name ) \
 		virtual void NetworkStateChanged_##name() {} \
@@ -653,13 +954,20 @@ private:
 
 
 
-// Vectors + some convenient helper functions.
-#define CNetworkVector( name ) CNetworkVectorInternal( Vector, name, NetworkStateChanged )
-#define CNetworkQAngle( name ) CNetworkVectorInternal( QAngle, name, NetworkStateChanged )
+// This is the normal case.. you've got a SendPropVector to match your CNetworkVector
+#define CNetworkVector( name ) CNetworkVectorInternal( Vector, name, NetworkStateChanged, CNetworkVectorBase )
 
-#define CNetworkVectorInternal( type, name, stateChangedFn ) \
+// This variant of a CNetworkVector should be used if you want to use SendPropFloat
+// on each individual component of the vector.
+#define CNetworkVectorXYZ( name ) CNetworkVectorInternal( Vector, name, NetworkStateChanged, CNetworkVectorXYZBase )
+
+// This variant of a CNetworkVector should be used if you want to use SendPropVectorXY
+// for the XY components and SendPropFloat for the Z component.
+#define CNetworkVectorXY_SeparateZ( name ) CNetworkVectorInternal( Vector, name, NetworkStateChanged, CNetworkVectorXY_SeparateZBase )
+
+#define CNetworkVectorInternal( type, name, stateChangedFn, baseClass ) \
 	NETWORK_VAR_START( type, name ) \
-	NETWORK_VAR_END( type, name, CNetworkVectorBase, stateChangedFn )
+	NETWORK_VAR_END( type, name, baseClass, stateChangedFn )
 
 #define CNetworkQuaternion( name ) \
 	NETWORK_VAR_START( Quaternion, name ) \
@@ -678,6 +986,7 @@ private:
 	class NetworkVar_##name \
 	{ \
 	public: \
+		static FORCEINLINE int GetNetworkVarFlags() { return 0; } \
 		NetworkVar_##name() { m_Value[0] = '\0'; } \
 		operator const char*() const { return m_Value; } \
 		const char* Get() const { return m_Value; } \
@@ -694,6 +1003,7 @@ private:
 	private: \
 		char m_Value[length]; \
 	}; \
+	typedef NetworkVar_##name NetworkVarType_##name; \
 	NetworkVar_##name name;
 
 
@@ -708,6 +1018,7 @@ private:
 	class NetworkVar_##name \
 	{ \
 	public: \
+		static FORCEINLINE int GetNetworkVarFlags() { return 0; } \
 		inline NetworkVar_##name() \
 		{ \
 			for ( int i = 0 ; i < count ; ++i ) \
@@ -743,13 +1054,14 @@ private:
 		} \
 		const type* Base() const { return m_Value; } \
 		int Count() const { return count; } \
+		type m_Value[count]; \
 	protected: \
 		inline void NetworkStateChanged( int net_change_index ) \
 		{ \
 			CHECK_USENETWORKVARS ((ThisClass*)(((char*)this) - MyOffsetOf(ThisClass,name)))->stateChangedFn( &m_Value[net_change_index] ); \
 		} \
-		type m_Value[count]; \
 	}; \
+	typedef NetworkVar_##name NetworkVarType_##name; \
 	NetworkVar_##name name;
 
 
@@ -773,9 +1085,19 @@ private:
 		{ \
 			CHECK_USENETWORKVARS ((ThisClass*)(((char*)ptr) - MyOffsetOf(ThisClass,name)))->stateChangedFn( ptr ); \
 		} \
+		static inline void NetworkStateChanged( void *pNetworkVar, void *pChangedPtr ) \
+		{ \
+			CHECK_USENETWORKVARS ((ThisClass*)(((char*)pNetworkVar) - MyOffsetOf(ThisClass,name)))->stateChangedFn( pChangedPtr ); \
+		} \
 	}; \
+	typedef base< type, NetworkVar_##name > NetworkVarType_##name; \
 	base< type, NetworkVar_##name > name;
 
+// This is the normal case.. you've got a SendPropQAngle to match your CNetworkQAngle
+#define CNetworkQAngle( name ) CNetworkVectorInternal( QAngle, name, NetworkStateChanged, CNetworkVectorBase  )
 
+// This variant of a CNetworkQAngle should be used if you want to use SendPropFloat
+// on each individual component of the vector.
+#define CNetworkQAngleXYZ( name ) CNetworkVectorInternal( QAngle, name, NetworkStateChanged, CNetworkVectorXYZBase )
 
 #endif // NETWORKVAR_H

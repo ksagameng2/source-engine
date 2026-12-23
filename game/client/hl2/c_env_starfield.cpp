@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -64,8 +64,10 @@ void C_EnvStarfield::OnDataChanged( DataUpdateType_t updateType )
 {		
 	if ( updateType == DATA_UPDATE_CREATED )
 	{
+		ACTIVE_SPLITSCREEN_PLAYER_GUARD( 0 );
+
 		m_pEmitter = CTrailParticles::Create( "EnvStarfield" );
-		Vector vecCenter = MainViewOrigin() + (MainViewForward() * cl_starfield_distance.GetFloat() );
+		Vector vecCenter = MainViewOrigin(0) + (MainViewForward(0) * cl_starfield_distance.GetFloat() );
 		m_pEmitter->Setup( (Vector &) vecCenter, 
 			NULL, 
 			0.0, 
@@ -90,11 +92,13 @@ void C_EnvStarfield::ClientThink( void )
 	if ( !m_bOn || !m_flDensity ) 
 		return;
 
+	ACTIVE_SPLITSCREEN_PLAYER_GUARD( 0 );
+
 	PMaterialHandle	hParticleMaterial = m_pEmitter->GetPMaterial( "effects/spark_noz" );
 
 	// Find a start & end point for the particle
 	// Start particles straight ahead of the client
-	Vector vecViewOrigin = MainViewOrigin();
+	Vector vecViewOrigin = MainViewOrigin(0);
 
 	// Determine the number of particles
 	m_flNumParticles += 1.0 * (m_flDensity);
@@ -106,8 +110,8 @@ void C_EnvStarfield::ClientThink( void )
 	{
 		float flDiameter = cl_starfield_diameter.GetFloat();
 
-		Vector vecStart = vecViewOrigin + (MainViewForward() * cl_starfield_distance.GetFloat() );
-		Vector vecEnd = vecViewOrigin + (MainViewRight() * RandomFloat(-flDiameter,flDiameter)) + (MainViewUp() * RandomFloat(-flDiameter,flDiameter));
+		Vector vecStart = vecViewOrigin + (MainViewForward(0) * cl_starfield_distance.GetFloat() );
+		Vector vecEnd = vecViewOrigin + (MainViewRight(0) * RandomFloat(-flDiameter,flDiameter)) + (MainViewUp(0) * RandomFloat(-flDiameter,flDiameter));
 		Vector vecDir = (vecEnd - vecStart);
 		float flDistance = VectorNormalize( vecDir );
 		float flTravelTime = 2.0;

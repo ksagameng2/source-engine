@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -12,9 +12,8 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-LINK_ENTITY_TO_CLASS( basehlcombatweapon, CBaseHLCombatWeapon );
-
 IMPLEMENT_NETWORKCLASS_ALIASED( BaseHLCombatWeapon , DT_BaseHLCombatWeapon )
+LINK_ENTITY_TO_CLASS_ALIASED( basehlcombatweapon, BaseHLCombatWeapon );
 
 BEGIN_NETWORK_TABLE( CBaseHLCombatWeapon , DT_BaseHLCombatWeapon )
 #if !defined( CLIENT_DLL )
@@ -75,6 +74,14 @@ void CBaseHLCombatWeapon::ItemHolsterFrame( void )
 
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
+bool CBaseHLCombatWeapon::IsSpecialSuitAbility( void )
+{
+	return false;
+}
+
+
+//-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 bool CBaseHLCombatWeapon::CanLower()
 {
 	if ( SelectWeightedSequence( ACT_VM_IDLE_LOWERED ) == ACTIVITY_NOT_AVAILABLE )
@@ -117,11 +124,20 @@ bool CBaseHLCombatWeapon::Ready( void )
 //-----------------------------------------------------------------------------
 bool CBaseHLCombatWeapon::Deploy( void )
 {
-	// If we should be lowered, deploy in the lowered position
-	// We have to ask the player if the last time it checked, the weapon was lowered
 	if ( GetOwner() && GetOwner()->IsPlayer() )
 	{
 		CHL2_Player *pPlayer = assert_cast<CHL2_Player*>( GetOwner() );
+
+		if ( IsSpecialSuitAbility() )
+		{
+#ifndef CLIENT_DLL
+			pPlayer->SetActiveSpecialSuitAbility( this );
+#endif
+			return false;
+		}
+
+		// If we should be lowered, deploy in the lowered position
+		// We have to ask the player if the last time it checked, the weapon was lowered
 		if ( pPlayer->IsWeaponLowered() )
 		{
 			if ( SelectWeightedSequence( ACT_VM_IDLE_LOWERED ) != ACTIVITY_NOT_AVAILABLE )
@@ -150,6 +166,27 @@ bool CBaseHLCombatWeapon::Deploy( void )
 //-----------------------------------------------------------------------------
 bool CBaseHLCombatWeapon::Holster( CBaseCombatWeapon *pSwitchingTo )
 {
+	// Check if the next weapon is a special suit ability
+	CBaseHLCombatWeapon *pHLSwitchingTo = dynamic_cast<CBaseHLCombatWeapon *>( pSwitchingTo );
+	if ( pHLSwitchingTo )
+	{
+		CBaseCombatCharacter *pOwner = GetOwner();
+		if ( pOwner && pOwner->IsPlayer() )
+		{
+			if ( pHLSwitchingTo->IsSpecialSuitAbility() )
+			{
+				#ifndef CLIENT_DLL
+					// Set the selected weapon as the active special ability
+					CHL2_Player *pPlayer = assert_cast<CHL2_Player*>( pOwner );
+					pPlayer->SetActiveSpecialSuitAbility( pHLSwitchingTo );
+				#endif
+
+				// Don't holster the current weapon!
+				return false;
+			}
+		}
+	}
+
 	if ( BaseClass::Holster( pSwitchingTo ) )
 	{
 		m_flHolsterTime = gpGlobals->curtime;
@@ -226,10 +263,20 @@ void CBaseHLCombatWeapon::WeaponIdle( void )
 	}
 }
 
+bool CBaseHLCombatWeapon::SendWeaponAnim( int iActivity )
+{
+	if ( IsSpecialSuitAbility() )
+	{
+		return false;
+	}
+
+	return BaseClass::SendWeaponAnim( iActivity );
+}
+
 float	g_lateralBob;
 float	g_verticalBob;
 
-#if defined( CLIENT_DLL ) && ( !defined( HL2MP ) && !defined( PORTAL ) )
+#if defined( CLIENT_DLL ) && (!defined(PORTAL) || defined(PORTAL2)) //leave it out of regular portal, bring it back for portal2 (which also defines PORTAL)
 
 #define	HL2_BOB_CYCLE_MIN	1.0f
 #define	HL2_BOB_CYCLE_MAX	0.45f

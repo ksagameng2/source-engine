@@ -936,12 +936,13 @@ void CGameUI::OnDisconnectFromServer( uint8 eSteamLoginFailure )
 //-----------------------------------------------------------------------------
 // Purpose: activates the loading dialog on level load start
 //-----------------------------------------------------------------------------
-void CGameUI::OnLevelLoadingStarted( bool bShowProgressDialog )
+void CGameUI::OnLevelLoadingStarted( const char *levelName, bool bShowProgressDialog )
 {
 	g_VModuleLoader.PostMessageToAllModules( new KeyValues( "LoadingStarted" ) );
 
 	// notify
 	BasePanel()->OnLevelLoadingStarted();
+	ShowLoadingBackgroundDialog();
 
 	if ( bShowProgressDialog )
 	{
@@ -1244,6 +1245,45 @@ void CGameUI::OnCreditsFinished( void )
 bool CGameUI::ValidateStorageDevice( int *pStorageDeviceValidated )
 {
 	return BasePanel()->ValidateStorageDevice( pStorageDeviceValidated );
+}
+
+void CGameUI::SetProgressLevelName( const char *levelName )
+{
+	MEM_ALLOC_CREDIT();
+	if ( g_hLoadingBackgroundDialog )
+	{
+		KeyValues *pKV = new KeyValues( "ProgressLevelName" );
+		pKV->SetString( "levelName", levelName );
+		vgui::ivgui()->PostMessage( g_hLoadingBackgroundDialog, pKV, NULL );
+	}
+
+	if ( g_hLoadingDialog.Get() )
+	{
+		// TODO: g_hLoadingDialog->SetLevelName( levelName );
+	}
+}
+
+void CGameUI::NeedConnectionProblemWaitScreen()
+{
+}
+
+void CGameUI::ShowPasswordUI( char const *pchCurrentPW )
+{
+}
+
+bool CGameUI::LoadingProgressWantsIsolatedRender( bool bContextValid )
+{
+	return false;
+}
+
+bool CGameUI::IsPlayingFullScreenVideo()
+{
+	return false;
+}
+
+bool CGameUI::IsTransitionEffectEnabled()
+{
+	return false;
 }
 
 void CGameUI::SetProgressOnStart()

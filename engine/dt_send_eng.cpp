@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -24,11 +24,19 @@
 extern int host_framecount;
 CRC32_t SendTable_ComputeCRC();
 
+#define CRC_SEND_TABLE_VERBOSE 0
+
+#if CRC_SEND_TABLE_VERBOSE
+#define CRCMSG DevMsg
+#else
+#define CRCMSG (void)
+#endif
+#define CRCMEMx( var, nByte ) ( unsigned int )( ( reinterpret_cast< unsigned char * >( &var ) )[nByte] )
+#define CRCMEM4( var ) CRCMEMx( var, 0 ), CRCMEMx( var, 1 ), CRCMEMx( var, 2 ), CRCMEMx( var, 3 )
+#define CRCFMT4 "%02X%02X%02X%02X"
+
 class CSendTablePrecalc;
 class CSendNode;
-
-extern bool Sendprop_UsingDebugWatch();
-
 
 // This stack doesn't actually call any proxies. It uses the CSendProxyRecipients to tell
 // what can be sent to the specified client.
@@ -145,10 +153,10 @@ public:
 		m_nMaxOutProps = nMaxOutProps;
 		m_nNewProxyProps = 0;
 
-		Init();
+		Init( false, false );
 
 		// This list will have any newly available props written into it. Write a sentinel at the end.
-		m_NewProxyProps[m_nNewProxyProps] = -1; // invalid marker
+		m_NewProxyProps[m_nNewProxyProps] = PROP_SENTINEL;
 		int *pCurNewProxyProp = m_NewProxyProps;
 
 		for ( int i=0; i < nStartProps; i++ )
@@ -208,20 +216,230 @@ private:
 
 
 // ----------------------------------------------------------------------------- //
+// CDeltaCalculator encapsulates part of the functionality for calculating deltas between entity states.
+//
+// To use it, initialize it with the from and to states, then walk through the 'to' properties using
+// SeekToNextToProp(). 
+//
+// At each 'to' prop, either call SkipToProp or CalcDelta
+// ----------------------------------------------------------------------------- //
+class CDeltaCalculator
+{
+public:
+
+						CDeltaCalculator(
+							CSendTablePrecalc *pPrecalc,
+							const void *pFromState,
+							const int nFromBits,
+							const void *pToState,
+							const int nToBits,
+							int *pDeltaProps,
+							int nMaxDeltaProps,
+							const int objectID );
+						
+						~CDeltaCalculator();
+
+	// Returns the next prop index in the 'to' buffer. Returns PROP_SENTINEL if there are no more.
+	// If a valid property index is returned, you MUST call PropSkip() or PropCalcDelta() after calling this.
+	int					SeekToNextProp();	
+
+	// Ignore the current 'to' prop.
+	void				PropSkip();
+
+	// Seek the 'from' buffer up to the current property, determine if there is a delta, and
+	// write the delta (and the property data) into the buffer if there is a delta.
+	void				PropCalcDelta();
+
+	// check if current propert is non zero, if so put it into delta indices list
+	void				PropCalcNonZero();
+
+	// Returns the number of deltas detected throughout the 
+	int					GetNumDeltasDetected();
+		
+
+private:
+	CSendTablePrecalc	*m_pPrecalc;
+
+	bf_read				m_bfFromState;
+	bf_read				m_bfToState;
+	
+	CDeltaBitsReader	m_FromBitsReader;
+	CDeltaBitsReader	m_ToBitsReader;
+
+	int					m_ObjectID;
+	
+	// Current property indices.
+	int					m_iFromProp;
+	int					m_iToProp;
+
+	// Bit position into m_bfToState where the current prop (m_iToProp) starts.
+	int					m_iToStateStart;
+
+	// Output..
+	int					*m_pDeltaProps;
+	int					m_nMaxDeltaProps;
+	int					m_nDeltaProps;
+};
+
+
+CDeltaCalculator::CDeltaCalculator(
+	CSendTablePrecalc *pPrecalc,
+	const void *pFromState,
+	const int nFromBits,
+	const void *pToState,
+	const int nToBits,
+	int *pDeltaProps,
+	int nMaxDeltaProps,
+	const int objectID ) 
+	
+	: m_bfFromState( "CDeltaCalculator->m_bfFromState", pFromState, Bits2Bytes( nFromBits ), nFromBits ),
+	m_FromBitsReader( &m_bfFromState ),
+	m_bfToState( "CDeltaCalculator->m_bfToState", pToState, Bits2Bytes( nToBits ), nToBits ),
+	m_ToBitsReader( &m_bfToState )
+{
+	m_pPrecalc = pPrecalc;
+	m_ObjectID = objectID;
+
+	m_pDeltaProps = pDeltaProps;
+	m_nMaxDeltaProps = nMaxDeltaProps;
+	m_nDeltaProps = 0;
+	
+	// Walk through each property in the to state, looking for ones in the from 
+	// state that are missing or that are different.
+	if ( pFromState)
+	{
+		m_iFromProp = NextProp( &m_FromBitsReader );
+	}
+	else
+	{
+		m_iFromProp = PROP_SENTINEL;
+	}
+	
+	m_iToProp = -1;
+}
+
+
+CDeltaCalculator::~CDeltaCalculator()
+{
+	// Make sure we didn't overflow.
+	ErrorIfNot( 
+		m_nDeltaProps <= m_nMaxDeltaProps, 
+		( "SendTable_CalcDelta: overflowed props %d max %d on datatable '%s'.", m_nDeltaProps, m_nMaxDeltaProps, m_pPrecalc->GetSendTable()->GetName() ) 
+		);
+
+	ErrorIfNot( 
+		!m_bfFromState.IsOverflowed(), 
+		( "SendTable_CalcDelta: m_bfFromState overflowed %d max %d on datatable '%s'.", m_nDeltaProps, m_nMaxDeltaProps, m_pPrecalc->GetSendTable()->GetName() ) 
+		);
+
+	ErrorIfNot( 
+		!m_bfToState.IsOverflowed(), 
+		( "SendTable_CalcDelta: m_bfToState overflowed %d max %d on datatable '%s'.", m_nDeltaProps, m_nMaxDeltaProps, m_pPrecalc->GetSendTable()->GetName() ) 
+		);
+
+	// We may not have read to the end of our input bits, but we don't care.
+	m_FromBitsReader.ForceFinished();
+	m_ToBitsReader.ForceFinished();
+}
+
+
+inline int CDeltaCalculator::SeekToNextProp()
+{
+	m_iToProp = NextProp( &m_ToBitsReader );
+	return m_iToProp;
+}
+		
+
+inline void CDeltaCalculator::PropSkip()
+{
+	Assert( m_iToProp != -1 );
+	SkipPropData( &m_bfToState, m_pPrecalc->GetProp( m_iToProp ) );
+}
+
+void CDeltaCalculator::PropCalcNonZero()
+{
+	const SendProp *pProp = m_pPrecalc->GetProp( m_iToProp );
+
+	if ( !g_PropTypeFns[pProp->m_Type].IsEncodedZero( pProp, &m_bfToState ) )
+	{
+		// add non-zero property to index list
+		if ( m_nDeltaProps < m_nMaxDeltaProps )
+		{
+			m_pDeltaProps[m_nDeltaProps] = m_iToProp;
+		}
+		++m_nDeltaProps;
+	}
+}
+
+void CDeltaCalculator::PropCalcDelta()
+{
+	// Skip any properties in the from state that aren't in the to state.
+	while ( m_iFromProp < m_iToProp )
+	{
+		SkipPropData( &m_bfFromState, m_pPrecalc->GetProp( m_iFromProp ) );
+		m_iFromProp = NextProp( &m_FromBitsReader );
+	}
+
+	const SendProp *pProp = m_pPrecalc->GetProp( m_iToProp );
+
+	int bChange = true;
+
+	if ( m_iFromProp == m_iToProp )
+	{
+		// The property is in both states, so compare them and write the index 
+		// if the states are different.
+		bChange = g_PropTypeFns[pProp->m_Type].CompareDeltas( pProp, &m_bfFromState, &m_bfToState );
+		
+		// Seek to the next properties.
+		m_iFromProp = NextProp( &m_FromBitsReader );
+	}
+	else
+	{
+		// Only the 'to' state has this property, so just skip its data and register a change.
+		SkipPropData( &m_bfToState, pProp );
+	}
+
+	if ( bChange )
+	{
+		// Write the property index.
+		if ( m_nDeltaProps < m_nMaxDeltaProps )
+		{
+			m_pDeltaProps[m_nDeltaProps] = m_iToProp;
+			m_nDeltaProps++;
+		}
+	}
+}
+
+
+inline int CDeltaCalculator::GetNumDeltasDetected()
+{
+	return m_nDeltaProps;
+}
+
+
+// ----------------------------------------------------------------------------- //
 // CEncodeInfo
 // Used by SendTable_Encode.
 // ----------------------------------------------------------------------------- //
 class CEncodeInfo : public CServerDatatableStack
 {
 public:
-	CEncodeInfo( CSendTablePrecalc *pPrecalc, unsigned char *pStructBase, int objectID, bf_write *pOut ) :
-		CServerDatatableStack( pPrecalc, pStructBase, objectID ),
-		m_DeltaBitsWriter( pOut )
-	{
-	}
+					CEncodeInfo( CSendTablePrecalc *pPrecalc, unsigned char *pStructBase, int objectID ) :
+						CServerDatatableStack( pPrecalc, pStructBase, objectID )
+					{
+					}
 
 public:
-	CDeltaBitsWriter m_DeltaBitsWriter;
+
+	bf_write	*m_pOut;
+	bool		m_bEncodeAll;
+	int			m_ObjectID;
+	
+	// Track sizes of what we write..
+	int			m_nOverheadBits;
+	int			m_nDataBits;
+
+	CDeltaBitsWriter	*m_pDeltaBitsWriter;
 };
 
 
@@ -239,11 +457,12 @@ CRC32_t	g_SendTableCRC = 0;
 // SendTable functions.
 // ------------------------------------------------------------------------ //
 
-static bool s_debug_info_shown = false;
-static int  s_debug_bits_start = 0;
+bool s_debug_info_shown = false;
+int  s_debug_bits_start = 0;
 
 
 static inline void ShowEncodeDeltaWatchInfo( 
+	char *what,
 	const SendTable *pTable,
 	const SendProp *pProp, 
 	bf_read &buffer,
@@ -257,7 +476,7 @@ static inline void ShowEncodeDeltaWatchInfo(
 	if ( host_framecount != lastframe )
 	{
 		lastframe = host_framecount;
-		ConDMsg( "delta entity: %i\n", objectID );
+		ConDMsg( "E: delta entity: %i %s\n", objectID, pTable->GetName() );
 	}
 
 	// work on copy of bitbuffer
@@ -271,6 +490,7 @@ static inline void ShowEncodeDeltaWatchInfo(
 	info.m_pRecvProp = NULL;
 	info.m_pProp = pProp;
 	info.m_pIn = &copy;
+	info.m_ObjectID = objectID;
 	info.m_Value.m_Type = (SendPropType)pProp->m_Type;
 	
 	int startBit = copy.GetNumBitsRead();
@@ -282,37 +502,42 @@ static inline void ShowEncodeDeltaWatchInfo(
 	const char *type = g_PropTypeFns[pProp->m_Type].GetTypeNameString();
 	const char *value = info.m_Value.ToString();
 
-	ConDMsg( "+ %s %s, %s, index %i, bits %i, value %s\n", pTable->GetName(), pProp->GetName(), type, index, bits, value );
+	ConDMsg( "E[%s]:%s %s, %s, index %i, offset %i, bits %i, value %s\n", what, pTable->GetName(), pProp->GetName(), type, index, startBit, bits, value );
 }
 
 
-static FORCEINLINE void SendTable_EncodeProp( CEncodeInfo * pInfo, unsigned long iProp )
+
+static inline void SendTable_EncodeProp( CEncodeInfo *pInfo, unsigned long iProp )
 {
+	// Write the index.
+	pInfo->m_pDeltaBitsWriter->WritePropIndex( iProp );
+
+	const SendProp *pProp = pInfo->GetCurProp();
+
 	// Call their proxy to get the property's value.
 	DVariant var;
 	
-	const SendProp *pProp = pInfo->GetCurProp();
-	unsigned char *pStructBase = pInfo->GetCurStructBase();
-
 	pProp->GetProxyFn()( 
 		pProp,
-		pStructBase, 
-		pStructBase + pProp->GetOffset(), 
+		pInfo->GetCurStructBase(), 
+		pInfo->GetCurStructBase() + pProp->GetOffset(), 
 		&var, 
 		0, // iElement
-		pInfo->GetObjectID()
+		pInfo->m_ObjectID
 		);
 
-	// Write the index.
-	pInfo->m_DeltaBitsWriter.WritePropIndex( iProp );
+	// Encode it.
+	int iStartPos = pInfo->m_pOut->GetNumBitsWritten();
 
 	g_PropTypeFns[pProp->m_Type].Encode( 
-		pStructBase, 
+		pInfo->GetCurStructBase(), 
 		&var, 
 		pProp, 
-		pInfo->m_DeltaBitsWriter.GetBitBuf(), 
-		pInfo->GetObjectID()
+		pInfo->m_pOut, 
+		pInfo->m_ObjectID
 		); 
+
+	pInfo->m_nDataBits += ( pInfo->m_pOut->GetNumBitsWritten() - iStartPos ); // record # bits written.
 }
 
 
@@ -322,18 +547,17 @@ static bool SendTable_IsPropZero( CEncodeInfo *pInfo, unsigned long iProp )
 
 	// Call their proxy to get the property's value.
 	DVariant var;
-	unsigned char *pBase = pInfo->GetCurStructBase();
 	
 	pProp->GetProxyFn()( 
 		pProp,
-		pBase, 
-		pBase + pProp->GetOffset(), 
+		pInfo->GetCurStructBase(), 
+		pInfo->GetCurStructBase() + pProp->GetOffset(), 
 		&var, 
 		0, // iElement
-		pInfo->GetObjectID()
+		pInfo->m_ObjectID
 		);
 
-	return g_PropTypeFns[pProp->m_Type].IsZero( pBase, &var, pProp );
+	return g_PropTypeFns[pProp->m_Type].IsZero( pInfo->GetCurStructBase(), &var, pProp );
 }
 
 
@@ -396,8 +620,7 @@ int SendTable_WriteAllDeltaProps(
 		pBufOut,				// output buffer
 		nObjectID,
 		deltaProps,
-		nDeltaProps
-	);
+		nDeltaProps );
 
 	return nDeltaProps;
 }
@@ -423,11 +646,20 @@ bool SendTable_Encode(
 
 	CServerDTITimer timer( pTable, SERVERDTI_ENCODE );
 
+	// This writes and delta-compresses the delta bits.
+	CDeltaBitsWriter deltaBitsWriter( pOut );
+
 	// Setup all the info we'll be walking the tree with.
-	CEncodeInfo info( pPrecalc, (unsigned char*)pStruct, objectID, pOut );
+	CEncodeInfo info( pPrecalc, (unsigned char*)pStruct, objectID );
+	
+	info.m_pOut = pOut;
+	info.m_ObjectID = objectID;
+	info.m_nDataBits = 0;
+	info.m_nOverheadBits = 0; // unused
+	info.m_pDeltaBitsWriter = &deltaBitsWriter;
 	info.m_pRecipients = pRecipients;	// optional buffer to store the bits for which clients get what data.
 
-	info.Init();
+	info.Init( false, false );
 	
 	int iNumProps = pPrecalc->GetNumProps();
 
@@ -457,13 +689,11 @@ void SendTable_WritePropList(
 	bf_write *pOut,
 	const int objectID,
 	const int *pCheckProps,
-	const int nCheckProps
-	)
+	const int nCheckProps )
 {
+	CDeltaBitsWriter deltaBitsWriter( pOut );
 	if ( nCheckProps == 0 )
 	{
-		// Write single final zero bit, signifying that there no changed properties
-		pOut->WriteOneBit( 0 );
 		return;
 	}
 
@@ -473,51 +703,54 @@ void SendTable_WritePropList(
 	s_debug_bits_start = pOut->GetNumBitsWritten();
 	
 	CSendTablePrecalc *pPrecalc = pTable->m_pPrecalc;
-	CDeltaBitsWriter deltaBitsWriter( pOut );
-
+	
 	bf_read inputBuffer( "SendTable_WritePropList->inputBuffer", pState, BitByte( nBits ), nBits );
 	CDeltaBitsReader inputBitsReader( &inputBuffer );
 
 	// Ok, they want to specify a small list of properties to check.
-	unsigned int iToProp = inputBitsReader.ReadNextPropIndex();
+	int iToProp = NextProp( &inputBitsReader );
 	int i = 0;
 	while ( i < nCheckProps )
 	{
 		// Seek the 'to' state to the current property we want to check.
-		while ( iToProp < (unsigned int) pCheckProps[i] )
+		while ( iToProp < pCheckProps[i] )
 		{
-			inputBitsReader.SkipPropData( pPrecalc->GetProp( iToProp ) );
-			iToProp = inputBitsReader.ReadNextPropIndex();
+//			if ( bDebugWatch )
+//			{
+//				ShowEncodeDeltaWatchInfo( "Skip", pTable, pPrecalc->GetProp( iToProp ), inputBuffer, objectID, iToProp );
+//			}
+
+			SkipPropData( &inputBuffer, pPrecalc->GetProp( iToProp ) );
+			iToProp = NextProp( &inputBitsReader );
 		}
 
-		if ( iToProp >= MAX_DATATABLE_PROPS )
+		if ( iToProp == PROP_SENTINEL )
 		{
 			break;
 		}
-		
-		if ( iToProp == (unsigned int) pCheckProps[i] )
+		else if ( iToProp == pCheckProps[i] )
 		{
 			const SendProp *pProp = pPrecalc->GetProp( iToProp );
 
-			// Show debug stuff.
 			if ( bDebugWatch )
 			{
-				ShowEncodeDeltaWatchInfo( pTable, pProp, inputBuffer, objectID, iToProp );
+				ShowEncodeDeltaWatchInfo( "New", pTable, pProp, inputBuffer, objectID, iToProp );
 			}
 
 			// See how many bits the data for this property takes up.
-			int nToStateBits;
-			int iStartBit = pOut->GetNumBitsWritten();
-
-			deltaBitsWriter.WritePropIndex( iToProp );
-			inputBitsReader.CopyPropData( deltaBitsWriter.GetBitBuf(), pProp ); 
-
-			nToStateBits = pOut->GetNumBitsWritten() - iStartBit;
+			int iStartBit = inputBuffer.GetNumBitsRead();
+			SkipPropData( &inputBuffer, pProp );
+			int nToStateBits = inputBuffer.GetNumBitsRead() - iStartBit;
 
 			TRACE_PACKET( ( "    Send Field (%s) = %d (%d bytes)\n", pProp->GetName(), nToStateBits, ( nToStateBits + 7 ) / 8 ) );
 
+			// Write the data into the output.
+			deltaBitsWriter.WritePropIndex( iToProp );
+			inputBuffer.Seek( iStartBit );
+			pOut->WriteBitsFromBuffer( &inputBuffer, nToStateBits );
+
 			// Seek to the next prop.
-			iToProp = inputBitsReader.ReadNextPropIndex();
+			iToProp = NextProp( &inputBitsReader );
 		}
 
 		++i;
@@ -526,7 +759,7 @@ void SendTable_WritePropList(
 	if ( s_debug_info_shown )
 	{
 		int  bits = pOut->GetNumBitsWritten() - s_debug_bits_start;
-		ConDMsg( "= %i bits (%i bytes)\n", bits, Bits2Bytes(bits) );
+		ConDMsg( "E= %i bits (%i bytes)\n", bits, Bits2Bytes(bits) );
 	}
 
 	inputBitsReader.ForceFinished(); // avoid a benign assert
@@ -544,98 +777,46 @@ int SendTable_CalcDelta(
 	
 	int *pDeltaProps,
 	int nMaxDeltaProps,
-
+	
 	const int objectID
 	)
 {
 	CServerDTITimer timer( pTable, SERVERDTI_CALCDELTA );
 
-	int *pDeltaPropsBase = pDeltaProps;
-	int *pDeltaPropsEnd = pDeltaProps + nMaxDeltaProps;
-
 	VPROF( "SendTable_CalcDelta" );
 	
 	// Trivial reject.
-	//if ( CompareBitArrays( pFromState, pToState, nFromBits, nToBits ) )
-	//{
-	//	return 0;
-	//}
-
-	CSendTablePrecalc* pPrecalc = pTable->m_pPrecalc;
-
-	bf_read toBits( "SendTable_CalcDelta/toBits", pToState, BitByte(nToBits), nToBits );
-	CDeltaBitsReader toBitsReader( &toBits );
-	unsigned int iToProp = toBitsReader.ReadNextPropIndex();
-
-	if ( pFromState )
+	if ( CompareBitArrays( pFromState, pToState, nFromBits, nToBits ) )
 	{
-		bf_read fromBits( "SendTable_CalcDelta/fromBits", pFromState, BitByte(nFromBits), nFromBits );
-		CDeltaBitsReader fromBitsReader( &fromBits );
-		unsigned int iFromProp = fromBitsReader.ReadNextPropIndex();
-
-		for ( ; iToProp < MAX_DATATABLE_PROPS; iToProp = toBitsReader.ReadNextPropIndex() )
-		{
-			Assert( (int)iToProp >= 0 );
-
-			// Skip any properties in the from state that aren't in the to state.
-			while ( iFromProp < iToProp )
-			{
-				fromBitsReader.SkipPropData( pPrecalc->GetProp( iFromProp ) );
-				iFromProp = fromBitsReader.ReadNextPropIndex();
-			}
-
-			if ( iFromProp == iToProp )
-			{
-				// The property is in both states, so compare them and write the index 
-				// if the states are different.
-				if ( fromBitsReader.ComparePropData( &toBitsReader, pPrecalc->GetProp( iToProp ) ) )
-				{
-					*pDeltaProps++ = iToProp;
-					if ( pDeltaProps >= pDeltaPropsEnd )
-					{
-						break;
-					}
-				}
-
-				// Seek to the next property.
-				iFromProp = fromBitsReader.ReadNextPropIndex();
-			}
-			else
-			{
-				// Only the 'to' state has this property, so just skip its data and register a change.
-				toBitsReader.SkipPropData( pPrecalc->GetProp( iToProp ) );
-				*pDeltaProps++ = iToProp;
-				if ( pDeltaProps >= pDeltaPropsEnd )
-				{
-					break;
-				}
-			}
-		}
-
-		Assert( iToProp == ~0u );
-
-		fromBitsReader.ForceFinished();
-	}
-	else
-	{
-		for ( ; iToProp != (uint)-1; iToProp = toBitsReader.ReadNextPropIndex() )
-		{
-			Assert( (int)iToProp >= 0 && iToProp < MAX_DATATABLE_PROPS );
-
-			const SendProp *pProp = pPrecalc->GetProp( iToProp );
-			if ( !g_PropTypeFns[pProp->m_Type].IsEncodedZero( pProp, &toBits ) )
-			{
-				*pDeltaProps++ = iToProp;
-				if ( pDeltaProps >= pDeltaPropsEnd )
-				{
-					break;
-				}
-			}
-		}
+		return 0;
 	}
 
+	// Now just walk through each property in the 'to' buffer and write it in if it's a new property
+	// or if it's different from the previous state.
+	CDeltaCalculator deltaCalc( 
+		pTable->m_pPrecalc, 
+		pFromState, nFromBits, 
+		pToState, nToBits, 
+		pDeltaProps, nMaxDeltaProps, 
+		objectID );
+
+	// Just calculate a delta for each prop in the 'to' state.
+	while ( deltaCalc.SeekToNextProp() != PROP_SENTINEL )
+	{
+		if ( pFromState )
+		{
+			// check against from state
+			deltaCalc.PropCalcDelta();
+		}
+		else
+		{
+			// check against zero elements
+			deltaCalc.PropCalcNonZero();
+		}
+	}
+	
 	// Return the # of properties that changed between 'from' and 'to'.
-	return pDeltaProps - pDeltaPropsBase;
+	return deltaCalc.GetNumDeltasDetected();
 }
 
 bool SendTable_WriteInfos( SendTable *pTable, bf_write *pBuf )
@@ -653,6 +834,7 @@ bool SendTable_WriteInfos( SendTable *pTable, bf_write *pBuf )
 		// we now have some flags that aren't networked so strip them off
 		unsigned int networkFlags = pProp->GetFlags() & ((1<<PROPINFOBITS_FLAGS)-1);
 		pBuf->WriteUBitLong( networkFlags, PROPINFOBITS_FLAGS );
+		pBuf->WriteByte( pProp->GetPriority() );
 
 		if( pProp->m_Type == DPT_DataTable )
 		{
@@ -790,9 +972,11 @@ int SendTable_GetNumFlatProps( SendTable *pSendTable )
 CRC32_t SendTable_CRCTable( CRC32_t &crc, SendTable *pTable )
 {
 	CRC32_ProcessBuffer( &crc, (void *)pTable->m_pNetTableName, Q_strlen( pTable->m_pNetTableName) );
+	CRCMSG( "Table: %s\n", pTable->m_pNetTableName );
 
 	int nProps = LittleLong( pTable->m_nProps );
 	CRC32_ProcessBuffer( &crc, (void *)&nProps, sizeof( pTable->m_nProps ) );
+	CRCMSG( "  nProps: " CRCFMT4 "\n", CRCMEM4( nProps ) );
 
 	// Send each property.
 	for ( int iProp=0; iProp < pTable->m_nProps; iProp++ )
@@ -806,20 +990,27 @@ CRC32_t SendTable_CRCTable( CRC32_t &crc, SendTable *pTable )
 		int flags = LittleLong( pProp->GetFlags() );
 		CRC32_ProcessBuffer( &crc, (void *)&flags, sizeof( flags ) );
 
+		CRCMSG( "  %d. %s : type = " CRCFMT4 ", flags = " CRCFMT4 "\n",
+			iProp, pProp->GetName(),
+			CRCMEM4( type ), CRCMEM4( flags ) );
+
 		if( pProp->m_Type == DPT_DataTable )
 		{
 			CRC32_ProcessBuffer( &crc, (void *)pProp->GetDataTable()->m_pNetTableName, Q_strlen( pProp->GetDataTable()->m_pNetTableName ) );
+			CRCMSG( "      DPT_DataTable: %s\n", pProp->GetDataTable()->m_pNetTableName );
 		}
 		else
 		{
 			if ( pProp->IsExcludeProp() )
 			{
 				CRC32_ProcessBuffer( &crc, (void *)pProp->GetExcludeDTName(), Q_strlen( pProp->GetExcludeDTName() ) );
+				CRCMSG( "      ExcludeProp: %s\n", pProp->GetExcludeDTName() );
 			}
 			else if ( pProp->GetType() == DPT_Array )
 			{
 				int numelements = LittleLong( pProp->GetNumElements() );
 				CRC32_ProcessBuffer( &crc, (void *)&numelements, sizeof( numelements ) );
+				CRCMSG( "      DPT_Array: " CRCFMT4 "\n", CRCMEM4( numelements ) );
 			}
 			else
 			{	
@@ -833,6 +1024,9 @@ CRC32_t SendTable_CRCTable( CRC32_t &crc, SendTable *pTable )
 
 				int	bits = LittleLong( pProp->m_nBits );
 				CRC32_ProcessBuffer( &crc, (void *)&bits, sizeof( bits ) );
+
+				CRCMSG( "      DPT: lv " CRCFMT4 ", hv " CRCFMT4 ", bits " CRCFMT4 "\n",
+					CRCMEM4( lowvalue ), CRCMEM4( highvalue ), CRCMEM4( bits ) );
 			}
 		}
 	}
@@ -946,6 +1140,10 @@ void SendTable_Term()
 //-----------------------------------------------------------------------------
 CRC32_t SendTable_ComputeCRC()
 {
+	CRCMSG( "-----------------------------------------------------\n" );
+	CRCMSG( "----------------SendTable_ComputeCRC-----------------\n" );
+	CRCMSG( "-----------------------------------------------------\n" );
+
 	CRC32_t result;
 	CRC32_Init( &result );
 
@@ -957,8 +1155,11 @@ CRC32_t SendTable_ComputeCRC()
 		result = SendTable_CRCTable( result, st );
 	}
 
-
 	CRC32_Final( &result );
+	
+	CRCMSG( "-----------------------------------------------------\n" );
+	CRCMSG( "-------------------CRC=%08X----------------------\n", result );
+	CRCMSG( "-----------------------------------------------------\n" );
 
 	return result;
 }
@@ -995,7 +1196,7 @@ bool SendTable_CheckIntegrity( SendTable *pTable, const void *pData, const int n
 	bf_read bfRead(	"SendTable_CheckIntegrity", pData, Bits2Bytes(nDataBits), nDataBits );
 	CDeltaBitsReader bitsReader( &bfRead );
 
-	int iProp = -1;
+	int iProp = PROP_SENTINEL;
 	int iLastProp = -1;
 	int nMaxProps = pTable->m_pPrecalc->GetNumProps();
 	int nPropCount = 0;

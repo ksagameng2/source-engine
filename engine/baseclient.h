@@ -30,6 +30,7 @@ class CClientFrame;
 struct player_info_s;
 class CFrameSnapshot;
 class CEventInfo;
+class CCommand;
 
 struct Spike_t
 {
@@ -92,6 +93,7 @@ public:
 	virtual	void	Inactivate( void );
 	virtual	void	Reconnect( void );
 	virtual	void	Disconnect( PRINTF_FORMAT_STRING const char *reason, ... );
+	virtual bool	CheckConnect( void ) = 0;
 
 	virtual	void	SetRate( int nRate, bool bForce );
 	virtual	int		GetRate( void ) const;
@@ -121,12 +123,15 @@ public:
 	void			OnSignonStateFull();
 
 	// Is an actual human player or splitscreen player (not a bot and not a HLTV slot)
+	virtual bool	IsHumanPlayer() const;
+	void			SetTraceThreshold( int nThreshold );
 	virtual	bool	IsHearingClient( int index ) const { return false; };
 	virtual	bool	IsProximityHearingClient( int index ) const { return false; };
 
 	virtual void	SetMaxRoutablePayloadSize( int nMaxRoutablePayloadSize );
 
-	virtual bool	IsSplitScreenUser( void ) const { return false; } // !KLUDGE! We don't have splitscreen support, but this makes merges easier
+	virtual bool	IsSplitScreenUser( void ) const { return m_bSplitScreenUser; }
+
 
 public: // IClientMessageHandlers
 	
@@ -134,10 +139,13 @@ public: // IClientMessageHandlers
 	PROCESS_NET_MESSAGE( StringCmd );
 	PROCESS_NET_MESSAGE( SetConVar );
 	PROCESS_NET_MESSAGE( SignonState );
-	
+	PROCESS_NET_MESSAGE( SplitScreenUser );
+
 	PROCESS_CLC_MESSAGE( ClientInfo );
 	PROCESS_CLC_MESSAGE( BaselineAck );
 	PROCESS_CLC_MESSAGE( ListenEvents );
+	PROCESS_CLC_MESSAGE( LoadingProgress );
+	PROCESS_CLC_MESSAGE( SplitPlayerConnect );
 	PROCESS_CLC_MESSAGE( CmdKeyValues );
 	
 	virtual void	ConnectionStart(INetChannel *chan);
@@ -182,6 +190,13 @@ public:
 	void			CheckFlushNameChange( bool bShowStatusMessage = false );
 	bool			IsNameChangeOnCooldown( bool bShowStatusMessage = false );
 
+	void			SplitScreenDisconnect( const CCommand &args );
+	void			DisconnectSplitScreenUser( CBaseClient *pSplitClient );
+	virtual IClient	*GetSplitScreenOwner() { return m_pAttachedTo; }
+	bool			IsSplitScreenPartner( const CBaseClient *pOther ) const;
+
+	virtual int		GetNumPlayers();
+
 	void			SetPlayerNameLocked( bool bValue ) { m_bPlayerNameLocked = bValue; }
 	bool			IsPlayerNameLocked( void ) { return m_bPlayerNameLocked; }
 
@@ -189,8 +204,18 @@ private:
 
 	void			OnRequestFullUpdate();
 
+	int				GetAvailableSplitScreenSlot() const;
+	void			SendFullConnectEvent();
 
 public:
+
+	// One of the subservient split screen users?
+	bool			m_bSplitScreenUser;
+	bool			m_bSplitAllowFastDisconnect;
+	int				m_nSplitScreenPlayerSlot;
+	CBaseClient		*m_SplitScreenUsers[ MAX_SPLITSCREEN_CLIENTS ];
+	CBaseClient		*m_pAttachedTo; // If this is a split screen user, this is the "master"
+	bool			m_bSplitPlayerDisconnecting;
 
 	// Array index in svs.clients:
 	int				m_nClientSlot;	
@@ -233,6 +258,7 @@ public:
 	int				m_nStringTableAckTick; // Highest tick acked for string tables (usually m_nDeltaTick, except when it's -1)
 	int				m_nSignonTick;		// tick the client got his signon data
 	CSmartPtr<CFrameSnapshot,CRefCountAccessorLongName> m_pLastSnapshot;	// last send snapshot
+	int				m_nLoadingProgress;	// 0..100 progress, only valid during loading
 
 	CFrameSnapshot	*m_pBaseline;			// current entity baselines as a snapshot
 	int				m_nBaselineUpdateTick;	// last tick we send client a update baseline signal or -1
@@ -278,6 +304,7 @@ public:
 	};
 
 	unsigned int		m_SnapshotScratchBuffer[ SNAPSHOT_SCRATCH_BUFFER_SIZE / 4 ];
+	unsigned int		m_MegaSnapshotScratchBuffer[ SNAPSHOT_SCRATCH_BUFFER_SIZE / 2 ];
 
 private:
 	void				StartTrace( bf_write &msg );

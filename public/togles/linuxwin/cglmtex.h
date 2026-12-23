@@ -493,7 +493,7 @@ protected:
 		// last param lets us send NULL data ptr (only legal with uncompressed formats, beware)
 		// this helps out ResetSRGB.
 
-#if defined( OSX ) || defined ( ANGLE )
+#if defined( OSX ) || defined( ANGLE ) || defined( IOS )
 	void					HandleSRGBMismatch( bool srgb, int &srgbFlipCount );
 	void					ResetSRGB( bool srgb, bool noDataWrite );
 	// re-specify texture format to match desired sRGB form

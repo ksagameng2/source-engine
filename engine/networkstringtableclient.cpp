@@ -24,9 +24,9 @@
 //-----------------------------------------------------------------------------
 void CL_PrintStringTables( void )
 {
-	if ( cl.m_StringTableContainer )
+	if ( GetBaseLocalClient().m_StringTableContainer )
 	{
-		cl.m_StringTableContainer->Dump();
+		GetBaseLocalClient().m_StringTableContainer->Dump();
 	}
 }
 

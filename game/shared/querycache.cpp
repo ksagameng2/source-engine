@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2008, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -44,8 +44,8 @@ void QueryCacheKey_t::ComputeHashIndex( void )
 	unsigned int ret = ( unsigned int ) m_Type;
 	for( int i = 0 ; i < m_nNumValidPoints; i++ )
 	{
-		ret += ( unsigned int ) m_pEntities[i].ToInt();
-		ret += ( uintp ) m_nOffsetMode;
+		ret += ( unsigned int )( uintp ) m_pEntities[i].ToInt();
+		ret += ( unsigned int )( uintp ) m_nOffsetMode;
 	}
 	ret += *( ( uint32 *) &m_flMinimumUpdateInterval );
 	ret += m_nTraceMask;
@@ -53,7 +53,7 @@ void QueryCacheKey_t::ComputeHashIndex( void )
 }
 
 
-ConVar	sv_disable_querycache("sv_disable_querycache", "0", FCVAR_CHEAT, "debug - disable trace query cache" );
+ConVar	sv_disable_querycache("sv_disable_querycache", "0", FCVAR_CHEAT | FCVAR_REPLICATED | FCVAR_DEVELOPMENTONLY, "debug - disable trace query cache" );
 
 static QueryCacheEntry_t *FindOrAllocateCacheEntry( QueryCacheKey_t const &entry )
 {
@@ -216,14 +216,14 @@ void ProcessQueryCacheUpdate( QueryCacheUpdateRecord_t &workItem )
 
 static void PreUpdateQueryCache()
 {
-	//mdlcache->BeginCoarseLock();			// x360 only - will need to port for this in the future
+	mdlcache->BeginCoarseLock();
 	mdlcache->BeginLock();
 }
 
 static void PostUpdateQueryCache()
 {
 	mdlcache->EndLock();
-	//mdlcache->EndCoarseLock();			// x360 only - will need to port for this in the future
+	mdlcache->EndCoarseLock();
 }
 
 
@@ -329,11 +329,6 @@ CON_COMMAND_F( cl_querycache_stats, "Display status of the query cache (client o
 CON_COMMAND( sv_querycache_stats, "Display status of the query cache (client only)" )
 #endif
 {
-#ifndef CLIENT_DLL
-	if ( !UTIL_IsCommandIssuedByServerAdmin() )
-		return;
-#endif
-
 	Warning( "%d queries, %d misses (%d free) suc spec = %d wasted spec=%d\n",
 			 s_nNumCacheQueries, s_nNumCacheMisses, s_VictimList.Count(),
 			 s_SuccessfulSpeculatives, s_WastedSpeculativeUpdates );

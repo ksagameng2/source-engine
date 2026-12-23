@@ -144,6 +144,17 @@ public:
 	IPhysicsCollisionEvent *GetCollisionEventHandler();
 	// a constraint is being disabled - report the game DLL as "broken"
 	void NotifyConstraintDisabled( IPhysicsConstraint *pConstraint );
+	virtual void SetAlternateGravity( const Vector &gravityVector );
+	virtual void GetAlternateGravity( Vector *pGravityVector ) const;
+	virtual float GetDeltaFrameTime( int maxTicks ) const;
+	virtual void ForceObjectsToSleep( IPhysicsObject **pList, int listCount );
+	virtual void SetPredicted( bool bPredicted );
+	virtual bool IsPredicted( void );
+	virtual void SetPredictionCommandNum( int iCommandNum );
+	virtual int GetPredictionCommandNum( void );
+	virtual void DoneReferencingPreviousCommands( int iCommandNum );
+	virtual void RestorePredictedSimulation( void );
+	virtual void DestroyCollideOnDeadObjectFlush( CPhysCollide *pCollide );
 
 private:
 	IVP_Environment					*m_pPhysEnv;
@@ -164,6 +175,15 @@ private:
 	bool							m_queueDeleteObject;
 	bool							m_fixedTimestep;
 	bool							m_enableConstraintNotify;
+	bool							m_bPredicted;
+	int								m_nPredictionCommandNum;
+	int								m_nHighestPredictionCommandNum;
+	struct PredictedData_t
+	{
+		int m_nCommandNum;
+		float m_flSimTime;
+	};
+	CUtlVector<PredictedData_t>		m_PredictedData;
 };
 
 extern IPhysicsEnvironment *CreatePhysicsEnvironment( void );

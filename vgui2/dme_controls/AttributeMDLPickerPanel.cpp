@@ -39,6 +39,10 @@ void CAttributeMDLPickerPanel::ShowPickerDialog()
 	// Open file
 	CMDLPickerFrame *pMDLPickerDialog = new CMDLPickerFrame( this, "Select .MDL File" );
 	pMDLPickerDialog->AddActionSignalTarget( this );
+
+	char pszModelName[ 1024 ];
+	m_pData->GetText( pszModelName, sizeof( pszModelName ) );
+	pMDLPickerDialog->SetInitialSelection( pszModelName );
 	pMDLPickerDialog->DoModal( );
 }
 
@@ -48,7 +52,7 @@ void CAttributeMDLPickerPanel::ShowPickerDialog()
 //-----------------------------------------------------------------------------
 void CAttributeMDLPickerPanel::OnMDLSelected( KeyValues *pKeyValues )
 {
-	const char *pMDLName = pKeyValues->GetString( "mdl", NULL );
+	const char *pMDLName = pKeyValues->GetString( "asset", NULL );
 	if ( !pMDLName || !pMDLName[ 0 ] )
 		return;
 

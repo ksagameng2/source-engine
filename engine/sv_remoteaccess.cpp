@@ -244,7 +244,7 @@ void CServerRemoteAccess::WriteDataRequest( CRConServer *pNetworkListener, ra_li
 							{
 								if ( Q_stricmp( var->GetName(), "mp_disable_autokick" ) == 0 )
 								{
-									Cbuf_AddText( va( "mp_disable_autokick %d\n", userID ) );
+									Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "mp_disable_autokick %d\n", userID ) );
 									Cbuf_Execute();
 									break;
 								}
@@ -528,7 +528,7 @@ void CServerRemoteAccess::SetValue(const char *variable, const char *value)
 	if (!stricmp(variable, "map"))
 	{
 		// push a map change command
-		Cbuf_AddText( va( "changelevel %s\n", value ) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va( "changelevel %s\n", value ) );
 		Cbuf_Execute();
 	}
 	else if (!stricmp(variable, "mapcycle"))
@@ -556,8 +556,8 @@ void CServerRemoteAccess::SetValue(const char *variable, const char *value)
 	else
 	{
 		// Stick the cvar set in the command string, so client notification, replication, etc happens
-		Cbuf_AddText( va("%s %s", variable, value) );
-		Cbuf_AddText("\n");
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), va("%s %s", variable, value) );
+		Cbuf_AddText( Cbuf_GetCurrentPlayer(), "\n");
 		Cbuf_Execute();
 	}
 }
@@ -567,8 +567,8 @@ void CServerRemoteAccess::SetValue(const char *variable, const char *value)
 //-----------------------------------------------------------------------------
 void CServerRemoteAccess::ExecCommand(const char *cmdString)
 {
-	Cbuf_AddText((char *)cmdString);
-	Cbuf_AddText("\n");
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), (char *)cmdString);
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), "\n");
 	Cbuf_Execute();
 }
 

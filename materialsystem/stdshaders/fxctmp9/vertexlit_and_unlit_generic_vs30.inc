@@ -1,37 +1,20 @@
 // ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
 // ($SEPARATE_DETAIL_UVS) && ($SEAMLESS_DETAIL)
-// ($DONT_GAMMA_CONVERT_VERTEX_COLOR && ( ! $VERTEXCOLOR ) )
+// ($TREESWAY) && ($MORPHING)
+// ($TREESWAY) && ($TESSELLATION)
+// ( $TREESWAY ) && ( $SEAMLESS_DETAIL || $SEAMLESS_BASE )
+// ( $FLATTEN_STATIC_CONTROL_FLOW == 1 ) && ( $HARDWAREFOGBLEND )
+// ( $DOWATERFOG == 0 ) && ( $DOPIXELFOG && $HARDWAREFOGBLEND )
+// ( $STATICLIGHT3 || $VERTEXCOLOR || $SEAMLESS_BASE || $SEAMLESS_DETAIL || $SEPARATE_DETAIL_UVS || $MORPHING || $SKINNING || $COMPRESSED_VERTS ) && $TESSELLATION
 // defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
-
-#ifndef VERTEXLIT_AND_UNLIT_GENERIC_VS30_H
-#define VERTEXLIT_AND_UNLIT_GENERIC_VS30_H
-
-#include "shaderapi/ishaderapi.h"
-#include "shaderapi/ishadershadow.h"
-#include "materialsystem/imaterialvar.h"
-
+#include "shaderlib/cshader.h"
 class vertexlit_and_unlit_generic_vs30_Static_Index
 {
-	unsigned int m_nVERTEXCOLOR : 2;
-	unsigned int m_nCUBEMAP : 2;
-	unsigned int m_nHALFLAMBERT : 2;
-	unsigned int m_nFLASHLIGHT : 2;
-	unsigned int m_nSEAMLESS_BASE : 2;
-	unsigned int m_nSEAMLESS_DETAIL : 2;
-	unsigned int m_nSEPARATE_DETAIL_UVS : 2;
-	unsigned int m_nDECAL : 2;
-	unsigned int m_nDONT_GAMMA_CONVERT_VERTEX_COLOR : 2;
+private:
+	int m_nVERTEXCOLOR;
 #ifdef _DEBUG
-	bool m_bVERTEXCOLOR : 1;
-	bool m_bCUBEMAP : 1;
-	bool m_bHALFLAMBERT : 1;
-	bool m_bFLASHLIGHT : 1;
-	bool m_bSEAMLESS_BASE : 1;
-	bool m_bSEAMLESS_DETAIL : 1;
-	bool m_bSEPARATE_DETAIL_UVS : 1;
-	bool m_bDECAL : 1;
-	bool m_bDONT_GAMMA_CONVERT_VERTEX_COLOR : 1;
-#endif	// _DEBUG
+	bool m_bVERTEXCOLOR;
+#endif
 public:
 	void SetVERTEXCOLOR( int i )
 	{
@@ -39,133 +22,356 @@ public:
 		m_nVERTEXCOLOR = i;
 #ifdef _DEBUG
 		m_bVERTEXCOLOR = true;
-#endif	// _DEBUG
+#endif
 	}
-
+	void SetVERTEXCOLOR( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nVERTEXCOLOR = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bVERTEXCOLOR = true;
+#endif
+	}
+private:
+	int m_nCUBEMAP;
+#ifdef _DEBUG
+	bool m_bCUBEMAP;
+#endif
+public:
 	void SetCUBEMAP( int i )
 	{
 		Assert( i >= 0 && i <= 1 );
 		m_nCUBEMAP = i;
 #ifdef _DEBUG
 		m_bCUBEMAP = true;
-#endif	// _DEBUG
+#endif
 	}
-
+	void SetCUBEMAP( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nCUBEMAP = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bCUBEMAP = true;
+#endif
+	}
+private:
+	int m_nHALFLAMBERT;
+#ifdef _DEBUG
+	bool m_bHALFLAMBERT;
+#endif
+public:
 	void SetHALFLAMBERT( int i )
 	{
 		Assert( i >= 0 && i <= 1 );
 		m_nHALFLAMBERT = i;
 #ifdef _DEBUG
 		m_bHALFLAMBERT = true;
-#endif	// _DEBUG
+#endif
 	}
-
+	void SetHALFLAMBERT( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nHALFLAMBERT = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bHALFLAMBERT = true;
+#endif
+	}
+private:
+	int m_nFLASHLIGHT;
+#ifdef _DEBUG
+	bool m_bFLASHLIGHT;
+#endif
+public:
 	void SetFLASHLIGHT( int i )
 	{
 		Assert( i >= 0 && i <= 1 );
 		m_nFLASHLIGHT = i;
 #ifdef _DEBUG
 		m_bFLASHLIGHT = true;
-#endif	// _DEBUG
+#endif
 	}
-
-	void SetSEAMLESS_BASE( int i )
+	void SetFLASHLIGHT( bool i )
 	{
-		Assert( i >= 0 && i <= 1 );
-		m_nSEAMLESS_BASE = i;
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nFLASHLIGHT = i ? 1 : 0;
 #ifdef _DEBUG
-		m_bSEAMLESS_BASE = true;
-#endif	// _DEBUG
+		m_bFLASHLIGHT = true;
+#endif
 	}
-
-	void SetSEAMLESS_DETAIL( int i )
-	{
-		Assert( i >= 0 && i <= 1 );
-		m_nSEAMLESS_DETAIL = i;
+private:
+	int m_nSEPARATE_DETAIL_UVS;
 #ifdef _DEBUG
-		m_bSEAMLESS_DETAIL = true;
-#endif	// _DEBUG
-	}
-
+	bool m_bSEPARATE_DETAIL_UVS;
+#endif
+public:
 	void SetSEPARATE_DETAIL_UVS( int i )
 	{
-		Assert( i >= 0 && i <= 1 );
+		Assert( i >= 0 && i <= 0 );
 		m_nSEPARATE_DETAIL_UVS = i;
 #ifdef _DEBUG
 		m_bSEPARATE_DETAIL_UVS = true;
-#endif	// _DEBUG
+#endif
 	}
-
+	void SetSEPARATE_DETAIL_UVS( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 0 );
+		m_nSEPARATE_DETAIL_UVS = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bSEPARATE_DETAIL_UVS = true;
+#endif
+	}
+private:
+	int m_nSEAMLESS_BASE;
+#ifdef _DEBUG
+	bool m_bSEAMLESS_BASE;
+#endif
+public:
+	void SetSEAMLESS_BASE( int i )
+	{
+		Assert( i >= 0 && i <= 0 );
+		m_nSEAMLESS_BASE = i;
+#ifdef _DEBUG
+		m_bSEAMLESS_BASE = true;
+#endif
+	}
+	void SetSEAMLESS_BASE( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 0 );
+		m_nSEAMLESS_BASE = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bSEAMLESS_BASE = true;
+#endif
+	}
+private:
+	int m_nSEAMLESS_DETAIL;
+#ifdef _DEBUG
+	bool m_bSEAMLESS_DETAIL;
+#endif
+public:
+	void SetSEAMLESS_DETAIL( int i )
+	{
+		Assert( i >= 0 && i <= 0 );
+		m_nSEAMLESS_DETAIL = i;
+#ifdef _DEBUG
+		m_bSEAMLESS_DETAIL = true;
+#endif
+	}
+	void SetSEAMLESS_DETAIL( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 0 );
+		m_nSEAMLESS_DETAIL = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bSEAMLESS_DETAIL = true;
+#endif
+	}
+private:
+	int m_nDECAL;
+#ifdef _DEBUG
+	bool m_bDECAL;
+#endif
+public:
 	void SetDECAL( int i )
 	{
 		Assert( i >= 0 && i <= 1 );
 		m_nDECAL = i;
 #ifdef _DEBUG
 		m_bDECAL = true;
-#endif	// _DEBUG
+#endif
 	}
-
-	void SetDONT_GAMMA_CONVERT_VERTEX_COLOR( int i )
+	void SetDECAL( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nDECAL = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bDECAL = true;
+#endif
+	}
+private:
+	int m_nSTATICLIGHT3;
+#ifdef _DEBUG
+	bool m_bSTATICLIGHT3;
+#endif
+public:
+	void SetSTATICLIGHT3( int i )
+	{
+		Assert( i >= 0 && i <= 0 );
+		m_nSTATICLIGHT3 = i;
+#ifdef _DEBUG
+		m_bSTATICLIGHT3 = true;
+#endif
+	}
+	void SetSTATICLIGHT3( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 0 );
+		m_nSTATICLIGHT3 = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bSTATICLIGHT3 = true;
+#endif
+	}
+private:
+	int m_nLIGHTING_PREVIEW;
+#ifdef _DEBUG
+	bool m_bLIGHTING_PREVIEW;
+#endif
+public:
+	void SetLIGHTING_PREVIEW( int i )
+	{
+		Assert( i >= 0 && i <= 3 );
+		m_nLIGHTING_PREVIEW = i;
+#ifdef _DEBUG
+		m_bLIGHTING_PREVIEW = true;
+#endif
+	}
+	void SetLIGHTING_PREVIEW( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 3 );
+		m_nLIGHTING_PREVIEW = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bLIGHTING_PREVIEW = true;
+#endif
+	}
+private:
+	int m_nTREESWAY;
+#ifdef _DEBUG
+	bool m_bTREESWAY;
+#endif
+public:
+	void SetTREESWAY( int i )
+	{
+		Assert( i >= 0 && i <= 2 );
+		m_nTREESWAY = i;
+#ifdef _DEBUG
+		m_bTREESWAY = true;
+#endif
+	}
+	void SetTREESWAY( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 2 );
+		m_nTREESWAY = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bTREESWAY = true;
+#endif
+	}
+private:
+	int m_nDOPIXELFOG;
+#ifdef _DEBUG
+	bool m_bDOPIXELFOG;
+#endif
+public:
+	void SetDOPIXELFOG( int i )
 	{
 		Assert( i >= 0 && i <= 1 );
-		m_nDONT_GAMMA_CONVERT_VERTEX_COLOR = i;
+		m_nDOPIXELFOG = i;
 #ifdef _DEBUG
-		m_bDONT_GAMMA_CONVERT_VERTEX_COLOR = true;
-#endif	// _DEBUG
+		m_bDOPIXELFOG = true;
+#endif
 	}
-
-	vertexlit_and_unlit_generic_vs30_Static_Index()
+	void SetDOPIXELFOG( bool i )
 	{
-		m_nVERTEXCOLOR = 0;
-		m_nCUBEMAP = 0;
-		m_nHALFLAMBERT = 0;
-		m_nFLASHLIGHT = 0;
-		m_nSEAMLESS_BASE = 0;
-		m_nSEAMLESS_DETAIL = 0;
-		m_nSEPARATE_DETAIL_UVS = 0;
-		m_nDECAL = 0;
-		m_nDONT_GAMMA_CONVERT_VERTEX_COLOR = 0;
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nDOPIXELFOG = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bDOPIXELFOG = true;
+#endif
+	}
+private:
+	int m_nHARDWAREFOGBLEND;
+#ifdef _DEBUG
+	bool m_bHARDWAREFOGBLEND;
+#endif
+public:
+	void SetHARDWAREFOGBLEND( int i )
+	{
+		Assert( i >= 0 && i <= 0 );
+		m_nHARDWAREFOGBLEND = i;
+#ifdef _DEBUG
+		m_bHARDWAREFOGBLEND = true;
+#endif
+	}
+	void SetHARDWAREFOGBLEND( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 0 );
+		m_nHARDWAREFOGBLEND = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bHARDWAREFOGBLEND = true;
+#endif
+	}
+public:
+	// CONSTRUCTOR
+	vertexlit_and_unlit_generic_vs30_Static_Index( IShaderShadow *pShaderShadow, IMaterialVar **params )
+	{
 #ifdef _DEBUG
 		m_bVERTEXCOLOR = false;
+#endif // _DEBUG
+		m_nVERTEXCOLOR = 0;
+#ifdef _DEBUG
 		m_bCUBEMAP = false;
+#endif // _DEBUG
+		m_nCUBEMAP = 0;
+#ifdef _DEBUG
 		m_bHALFLAMBERT = false;
+#endif // _DEBUG
+		m_nHALFLAMBERT = 0;
+#ifdef _DEBUG
 		m_bFLASHLIGHT = false;
-		m_bSEAMLESS_BASE = false;
-		m_bSEAMLESS_DETAIL = false;
+#endif // _DEBUG
+		m_nFLASHLIGHT = 0;
+#ifdef _DEBUG
 		m_bSEPARATE_DETAIL_UVS = false;
+#endif // _DEBUG
+		m_nSEPARATE_DETAIL_UVS = 0;
+#ifdef _DEBUG
+		m_bSEAMLESS_BASE = false;
+#endif // _DEBUG
+		m_nSEAMLESS_BASE = 0;
+#ifdef _DEBUG
+		m_bSEAMLESS_DETAIL = false;
+#endif // _DEBUG
+		m_nSEAMLESS_DETAIL = 0;
+#ifdef _DEBUG
 		m_bDECAL = false;
-		m_bDONT_GAMMA_CONVERT_VERTEX_COLOR = false;
-#endif	// _DEBUG
+#endif // _DEBUG
+		m_nDECAL = 0;
+#ifdef _DEBUG
+		m_bSTATICLIGHT3 = false;
+#endif // _DEBUG
+		m_nSTATICLIGHT3 = 0;
+#ifdef _DEBUG
+		m_bLIGHTING_PREVIEW = false;
+#endif // _DEBUG
+		m_nLIGHTING_PREVIEW = 0;
+#ifdef _DEBUG
+		m_bTREESWAY = false;
+#endif // _DEBUG
+		m_nTREESWAY = 0;
+#ifdef _DEBUG
+		m_bDOPIXELFOG = true;
+#endif // _DEBUG
+		m_nDOPIXELFOG = ( g_pHardwareConfig->SupportsPixelShaders_2_b() && !IS_FLAG_SET( MATERIAL_VAR_VERTEXFOG ) ) ? 1 : 0 ;
+#ifdef _DEBUG
+		m_bHARDWAREFOGBLEND = true;
+#endif // _DEBUG
+		m_nHARDWAREFOGBLEND = 0 ;
 	}
-
-	int GetIndex() const
+	int GetIndex()
 	{
-		Assert( m_bVERTEXCOLOR && m_bCUBEMAP && m_bHALFLAMBERT && m_bFLASHLIGHT && m_bSEAMLESS_BASE && m_bSEAMLESS_DETAIL && m_bSEPARATE_DETAIL_UVS && m_bDECAL && m_bDONT_GAMMA_CONVERT_VERTEX_COLOR );
-		return ( 128 * m_nVERTEXCOLOR ) + ( 256 * m_nCUBEMAP ) + ( 512 * m_nHALFLAMBERT ) + ( 1024 * m_nFLASHLIGHT ) + ( 2048 * m_nSEAMLESS_BASE ) + ( 4096 * m_nSEAMLESS_DETAIL ) + ( 8192 * m_nSEPARATE_DETAIL_UVS ) + ( 16384 * m_nDECAL ) + ( 32768 * m_nDONT_GAMMA_CONVERT_VERTEX_COLOR ) + 0;
+		// Asserts to make sure that we aren't using any skipped combinations.
+		// Asserts to make sure that we are setting all of the combination vars.
+#ifdef _DEBUG
+		bool bAllStaticVarsDefined = m_bVERTEXCOLOR && m_bCUBEMAP && m_bHALFLAMBERT && m_bFLASHLIGHT && m_bSEPARATE_DETAIL_UVS && m_bSEAMLESS_BASE && m_bSEAMLESS_DETAIL && m_bDECAL && m_bSTATICLIGHT3 && m_bLIGHTING_PREVIEW && m_bTREESWAY && m_bDOPIXELFOG && m_bHARDWAREFOGBLEND;
+		Assert( bAllStaticVarsDefined );
+#endif // _DEBUG
+		return ( 32 * m_nVERTEXCOLOR ) + ( 64 * m_nCUBEMAP ) + ( 128 * m_nHALFLAMBERT ) + ( 256 * m_nFLASHLIGHT ) + ( 512 * m_nSEPARATE_DETAIL_UVS ) + ( 512 * m_nSEAMLESS_BASE ) + ( 512 * m_nSEAMLESS_DETAIL ) + ( 512 * m_nDECAL ) + ( 1024 * m_nSTATICLIGHT3 ) + ( 1024 * m_nLIGHTING_PREVIEW ) + ( 4096 * m_nTREESWAY ) + ( 12288 * m_nDOPIXELFOG ) + ( 24576 * m_nHARDWAREFOGBLEND ) + 0;
 	}
 };
-
-#define shaderStaticTest_vertexlit_and_unlit_generic_vs30 vsh_forgot_to_set_static_VERTEXCOLOR + vsh_forgot_to_set_static_CUBEMAP + vsh_forgot_to_set_static_HALFLAMBERT + vsh_forgot_to_set_static_FLASHLIGHT + vsh_forgot_to_set_static_SEAMLESS_BASE + vsh_forgot_to_set_static_SEAMLESS_DETAIL + vsh_forgot_to_set_static_SEPARATE_DETAIL_UVS + vsh_forgot_to_set_static_DECAL + vsh_forgot_to_set_static_DONT_GAMMA_CONVERT_VERTEX_COLOR
-
-
+#define shaderStaticTest_vertexlit_and_unlit_generic_vs30 vsh_forgot_to_set_static_VERTEXCOLOR + vsh_forgot_to_set_static_CUBEMAP + vsh_forgot_to_set_static_HALFLAMBERT + vsh_forgot_to_set_static_FLASHLIGHT + vsh_forgot_to_set_static_SEPARATE_DETAIL_UVS + vsh_forgot_to_set_static_SEAMLESS_BASE + vsh_forgot_to_set_static_SEAMLESS_DETAIL + vsh_forgot_to_set_static_DECAL + vsh_forgot_to_set_static_STATICLIGHT3 + vsh_forgot_to_set_static_LIGHTING_PREVIEW + vsh_forgot_to_set_static_TREESWAY + 0
 class vertexlit_and_unlit_generic_vs30_Dynamic_Index
 {
-	unsigned int m_nCOMPRESSED_VERTS : 2;
-	unsigned int m_nDYNAMIC_LIGHT : 2;
-	unsigned int m_nSTATIC_LIGHT : 2;
-	unsigned int m_nDOWATERFOG : 2;
-	unsigned int m_nSKINNING : 2;
-	unsigned int m_nLIGHTING_PREVIEW : 2;
-	unsigned int m_nMORPHING : 2;
+private:
+	int m_nCOMPRESSED_VERTS;
 #ifdef _DEBUG
-	bool m_bCOMPRESSED_VERTS : 1;
-	bool m_bDYNAMIC_LIGHT : 1;
-	bool m_bSTATIC_LIGHT : 1;
-	bool m_bDOWATERFOG : 1;
-	bool m_bSKINNING : 1;
-	bool m_bLIGHTING_PREVIEW : 1;
-	bool m_bMORPHING : 1;
-#endif	// _DEBUG
+	bool m_bCOMPRESSED_VERTS;
+#endif
 public:
 	void SetCOMPRESSED_VERTS( int i )
 	{
@@ -173,91 +379,206 @@ public:
 		m_nCOMPRESSED_VERTS = i;
 #ifdef _DEBUG
 		m_bCOMPRESSED_VERTS = true;
-#endif	// _DEBUG
+#endif
 	}
-
+	void SetCOMPRESSED_VERTS( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nCOMPRESSED_VERTS = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bCOMPRESSED_VERTS = true;
+#endif
+	}
+private:
+	int m_nDYNAMIC_LIGHT;
+#ifdef _DEBUG
+	bool m_bDYNAMIC_LIGHT;
+#endif
+public:
 	void SetDYNAMIC_LIGHT( int i )
 	{
 		Assert( i >= 0 && i <= 1 );
 		m_nDYNAMIC_LIGHT = i;
 #ifdef _DEBUG
 		m_bDYNAMIC_LIGHT = true;
-#endif	// _DEBUG
+#endif
 	}
-
-	void SetSTATIC_LIGHT( int i )
+	void SetDYNAMIC_LIGHT( bool i )
 	{
-		Assert( i >= 0 && i <= 1 );
-		m_nSTATIC_LIGHT = i;
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nDYNAMIC_LIGHT = i ? 1 : 0;
 #ifdef _DEBUG
-		m_bSTATIC_LIGHT = true;
-#endif	// _DEBUG
+		m_bDYNAMIC_LIGHT = true;
+#endif
 	}
-
-	void SetDOWATERFOG( int i )
-	{
-		Assert( i >= 0 && i <= 1 );
-		m_nDOWATERFOG = i;
+private:
+	int m_nSKINNING;
 #ifdef _DEBUG
-		m_bDOWATERFOG = true;
-#endif	// _DEBUG
-	}
-
+	bool m_bSKINNING;
+#endif
+public:
 	void SetSKINNING( int i )
 	{
 		Assert( i >= 0 && i <= 1 );
 		m_nSKINNING = i;
 #ifdef _DEBUG
 		m_bSKINNING = true;
-#endif	// _DEBUG
+#endif
 	}
-
-	void SetLIGHTING_PREVIEW( int i )
+	void SetSKINNING( bool i )
 	{
-		Assert( i >= 0 && i <= 1 );
-		m_nLIGHTING_PREVIEW = i;
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nSKINNING = i ? 1 : 0;
 #ifdef _DEBUG
-		m_bLIGHTING_PREVIEW = true;
-#endif	// _DEBUG
+		m_bSKINNING = true;
+#endif
 	}
-
+private:
+	int m_nMORPHING;
+#ifdef _DEBUG
+	bool m_bMORPHING;
+#endif
+public:
 	void SetMORPHING( int i )
 	{
 		Assert( i >= 0 && i <= 1 );
 		m_nMORPHING = i;
 #ifdef _DEBUG
 		m_bMORPHING = true;
-#endif	// _DEBUG
+#endif
 	}
-
-	vertexlit_and_unlit_generic_vs30_Dynamic_Index()
+	void SetMORPHING( bool i )
 	{
-		m_nCOMPRESSED_VERTS = 0;
-		m_nDYNAMIC_LIGHT = 0;
-		m_nSTATIC_LIGHT = 0;
-		m_nDOWATERFOG = 0;
-		m_nSKINNING = 0;
-		m_nLIGHTING_PREVIEW = 0;
-		m_nMORPHING = 0;
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nMORPHING = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bMORPHING = true;
+#endif
+	}
+private:
+	int m_nTESSELLATION;
+#ifdef _DEBUG
+	bool m_bTESSELLATION;
+#endif
+public:
+	void SetTESSELLATION( int i )
+	{
+		Assert( i >= 0 && i <= 0 );
+		m_nTESSELLATION = i;
+#ifdef _DEBUG
+		m_bTESSELLATION = true;
+#endif
+	}
+	void SetTESSELLATION( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 0 );
+		m_nTESSELLATION = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bTESSELLATION = true;
+#endif
+	}
+private:
+	int m_nDOWATERFOG;
+#ifdef _DEBUG
+	bool m_bDOWATERFOG;
+#endif
+public:
+	void SetDOWATERFOG( int i )
+	{
+		Assert( i >= 0 && i <= 1 );
+		m_nDOWATERFOG = i;
+#ifdef _DEBUG
+		m_bDOWATERFOG = true;
+#endif
+	}
+	void SetDOWATERFOG( bool i )
+	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
+		m_nDOWATERFOG = i ? 1 : 0;
+#ifdef _DEBUG
+		m_bDOWATERFOG = true;
+#endif
+	}
+public:
+	// CONSTRUCTOR
+	vertexlit_and_unlit_generic_vs30_Dynamic_Index( IShaderDynamicAPI *pShaderAPI )
+	{
 #ifdef _DEBUG
 		m_bCOMPRESSED_VERTS = false;
+#endif // _DEBUG
+		m_nCOMPRESSED_VERTS = 0;
+#ifdef _DEBUG
 		m_bDYNAMIC_LIGHT = false;
-		m_bSTATIC_LIGHT = false;
-		m_bDOWATERFOG = false;
+#endif // _DEBUG
+		m_nDYNAMIC_LIGHT = 0;
+#ifdef _DEBUG
 		m_bSKINNING = false;
-		m_bLIGHTING_PREVIEW = false;
-		m_bMORPHING = false;
-#endif	// _DEBUG
+#endif // _DEBUG
+		m_nSKINNING = 0;
+#ifdef _DEBUG
+		m_bMORPHING = true;
+#endif // _DEBUG
+		m_nMORPHING = pShaderAPI->IsHWMorphingEnabled() ;
+#ifdef _DEBUG
+		m_bTESSELLATION = false;
+#endif // _DEBUG
+		m_nTESSELLATION = 0;
+#ifdef _DEBUG
+		m_bDOWATERFOG = true;
+#endif // _DEBUG
+		m_nDOWATERFOG = ( pShaderAPI->GetSceneFogMode() == MATERIAL_FOG_LINEAR_BELOW_FOG_Z ) ;
 	}
-
-	int GetIndex() const
+	int GetIndex()
 	{
-		Assert( m_bCOMPRESSED_VERTS && m_bDYNAMIC_LIGHT && m_bSTATIC_LIGHT && m_bDOWATERFOG && m_bSKINNING && m_bLIGHTING_PREVIEW && m_bMORPHING );
-		return ( 1 * m_nCOMPRESSED_VERTS ) + ( 2 * m_nDYNAMIC_LIGHT ) + ( 4 * m_nSTATIC_LIGHT ) + ( 8 * m_nDOWATERFOG ) + ( 16 * m_nSKINNING ) + ( 32 * m_nLIGHTING_PREVIEW ) + ( 64 * m_nMORPHING ) + 0;
+		// Asserts to make sure that we aren't using any skipped combinations.
+		// Asserts to make sure that we are setting all of the combination vars.
+#ifdef _DEBUG
+		bool bAllDynamicVarsDefined = m_bCOMPRESSED_VERTS && m_bDYNAMIC_LIGHT && m_bSKINNING && m_bMORPHING && m_bTESSELLATION && m_bDOWATERFOG;
+		Assert( bAllDynamicVarsDefined );
+#endif // _DEBUG
+		return ( 1 * m_nCOMPRESSED_VERTS ) + ( 2 * m_nDYNAMIC_LIGHT ) + ( 4 * m_nSKINNING ) + ( 8 * m_nMORPHING ) + ( 16 * m_nTESSELLATION ) + ( 16 * m_nDOWATERFOG ) + 0;
+	}
+};
+#define shaderDynamicTest_vertexlit_and_unlit_generic_vs30 vsh_forgot_to_set_dynamic_COMPRESSED_VERTS + vsh_forgot_to_set_dynamic_DYNAMIC_LIGHT + vsh_forgot_to_set_dynamic_SKINNING + vsh_forgot_to_set_dynamic_TESSELLATION + 0
+
+static const ShaderComboInformation_t s_DynamicComboArray_vertexlit_and_unlit_generic_vs30[6] = 
+{
+	{ "COMPRESSED_VERTS", 0, 1 },
+	{ "DYNAMIC_LIGHT", 0, 1 },
+	{ "SKINNING", 0, 1 },
+	{ "MORPHING", 0, 1 },
+	{ "TESSELLATION", 0, 0 },
+	{ "DOWATERFOG", 0, 1 },
+};
+
+static const ShaderComboInformation_t s_StaticComboArray_vertexlit_and_unlit_generic_vs30[13] = 
+{
+	{ "VERTEXCOLOR", 0, 1 },
+	{ "CUBEMAP", 0, 1 },
+	{ "HALFLAMBERT", 0, 1 },
+	{ "FLASHLIGHT", 0, 1 },
+	{ "SEPARATE_DETAIL_UVS", 0, 0 },
+	{ "SEAMLESS_BASE", 0, 0 },
+	{ "SEAMLESS_DETAIL", 0, 0 },
+	{ "DECAL", 0, 1 },
+	{ "STATICLIGHT3", 0, 0 },
+	{ "LIGHTING_PREVIEW", 0, 3 },
+	{ "TREESWAY", 0, 2 },
+	{ "DOPIXELFOG", 0, 1 },
+	{ "HARDWAREFOGBLEND", 0, 0 },
+};
+static const ShaderComboSemantics_t vertexlit_and_unlit_generic_vs30_combos =
+{
+	"vertexlit_and_unlit_generic_vs30", s_DynamicComboArray_vertexlit_and_unlit_generic_vs30, 6, s_StaticComboArray_vertexlit_and_unlit_generic_vs30, 13 
+};
+
+class ConstructMe_vertexlit_and_unlit_generic_vs30
+{
+public:
+	ConstructMe_vertexlit_and_unlit_generic_vs30()
+	{
+		GetShaderDLL()->AddShaderComboInformation( &vertexlit_and_unlit_generic_vs30_combos );
 	}
 };
 
-#define shaderDynamicTest_vertexlit_and_unlit_generic_vs30 vsh_forgot_to_set_dynamic_COMPRESSED_VERTS + vsh_forgot_to_set_dynamic_DYNAMIC_LIGHT + vsh_forgot_to_set_dynamic_STATIC_LIGHT + vsh_forgot_to_set_dynamic_DOWATERFOG + vsh_forgot_to_set_dynamic_SKINNING + vsh_forgot_to_set_dynamic_LIGHTING_PREVIEW + vsh_forgot_to_set_dynamic_MORPHING
-
-
-#endif	// VERTEXLIT_AND_UNLIT_GENERIC_VS30_H
+static ConstructMe_vertexlit_and_unlit_generic_vs30 s_ConstructMe_vertexlit_and_unlit_generic_vs30;

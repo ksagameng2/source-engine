@@ -7,6 +7,7 @@
 //=============================================================================//
 
 
+#include "UtlSortVector.h"
 #include "render_pch.h"
 #include "gl_lightmap.h"
 #include "view.h"
@@ -42,6 +43,7 @@ ALIGN128 Vector4D blocklights[NUM_BUMP_VECTS+1][ MAX_LIGHTMAP_DIM_INCLUDING_BORD
 ConVar r_avglightmap( "r_avglightmap", "0", FCVAR_CHEAT | FCVAR_MATERIAL_SYSTEM_THREAD );
 ConVar r_maxdlights( "r_maxdlights", "32" );
 extern ConVar r_unloadlightmaps;
+extern ConVar r_keepstyledlightmapsonly;
 extern bool g_bHunkAllocLightmaps;
 
 static int r_dlightvisible;
@@ -1296,6 +1298,7 @@ void CacheAndUnloadLightmapData()
 	Assert( !g_bHunkAllocLightmaps );
 	if ( g_bHunkAllocLightmaps )
 	{
+		// for safety, can't discard if lighting data is hunk allocated
 		return;
 	}
 
@@ -1322,15 +1325,152 @@ void CacheAndUnloadLightmapData()
 		// Copy just the 0-4 average color entries
 		Q_memcpy( pDest, pHdr, nHdrBytes );
 
-		// m_pSamples needs to point AFTER the average color data
+		// m_pSamples needs to stay pointing AFTER the average color data
+		// other code expects to back up and find it there
 		pDest += nHdrBytes;
 		pLighting->m_pSamples = (ColorRGBExp32*)pDest;
 	}
 
-	// Update the lightdata pointer
-	free( host_state.worldbrush->lightdata );
+	// discard previous and update the lightdata
+	DeallocateLightingData( host_state.worldbrush );
 	host_state.worldbrush->lightdata = (ColorRGBExp32*)pDestBase;
-	host_state.worldbrush->unloadedlightmaps = true;
+
+	// track this specific hack
+	host_state.worldbrush->m_bUnloadedAllLightmaps = true;
+}
+
+class SurfaceLessFunc
+{
+public:
+	// ascending sort the lighting pointers
+	bool Less( const int &src1, const int &src2, void *pCtx )
+	{
+		msurfacelighting_t *pLighting = (msurfacelighting_t *)pCtx;
+		return ( ( (uintp)pLighting[src1].m_pSamples ) < ( (uintp)pLighting[src2].m_pSamples ) );
+	}
+};
+
+//-----------------------------------------------------------------------------
+// All lightmaps should have been uploaded, can now compact portions of all
+// the lighting data, fixup those surfaces, and decommit the unused portion
+// of the lighting data.
+//-----------------------------------------------------------------------------
+void DiscardStaticLightmapData()
+{
+	Assert( !g_bHunkAllocLightmaps );
+	if ( g_bHunkAllocLightmaps )
+	{
+		// for safety, can't discard if lighting data is hunk allocated
+		return;
+	}
+
+	worldbrushdata_t *pBrushData = host_state.worldbrush;
+	msurfacelighting_t *pLighting = pBrushData->surfacelighting;
+	int numSurfaces = pBrushData->numsurfaces;
+
+	if ( !numSurfaces || !pBrushData->m_pLightingDataStack )
+		return;
+
+	// sort all the surfaces lighting pointers
+	// want the pointers to be numerically ascending
+	int *pSurfaceIndexes = (int *)stackalloc( numSurfaces * sizeof( int ) );
+	CUtlSortVector< int, SurfaceLessFunc > surfaceSort( pSurfaceIndexes, numSurfaces );
+	surfaceSort.SetLessContext( pLighting );
+	for ( int i = 0; i < numSurfaces; i++ )
+	{
+		surfaceSort.InsertNoSort( i );
+	}
+	surfaceSort.RedoSort();
+
+	// for saftey, validate the pointers are sorted as expected, otherwise memory corruption
+	ColorRGBExp32 *pLast = pLighting[surfaceSort[0]].m_pSamples;
+	for ( int i = 1; i < numSurfaces; i++ )
+	{
+		ColorRGBExp32 *pCurrent = pLighting[surfaceSort[i]].m_pSamples;
+		if ( pCurrent && pLast && (uintp)pCurrent == (uintp)pLast )
+		{
+			// the lighting data pointers cannot be pointing to the same valid location
+			// abandon compaction, memory corruption would occur
+			DevMsg( "DiscardStaticLightmapData: Surface Lighting data aliased.\n" );
+			Assert( 0 );
+			return;
+		}
+		else if ( (uintp)pCurrent < (uintp)pLast )
+		{
+			// the lighting data pointers must be in ascending order
+			// abandon compaction, memory corruption would occur
+			DevMsg( "DiscardStaticLightmapData: Surface Lighting data out of order.\n" );
+			Assert( 0 );
+			return;
+		}
+		pLast = pCurrent;
+	}
+
+	// iterate through sorted surfaces, compacting surface lighting by shifting over discarded regions
+	ColorRGBExp32 *pTarget = pBrushData->lightdata;
+	for ( int i = 0; i < numSurfaces; i++ )
+	{
+		int nSortedIndex = surfaceSort[i];
+
+		SurfaceHandle_t surfID = SurfaceHandleFromIndex( nSortedIndex );
+
+		if ( !SurfHasLightmap( surfID ) )
+		{
+			// not a candidate
+			continue;
+		}
+
+		int offset = ComputeLightmapSize( surfID );
+		if ( SurfHasBumpedLightmaps( surfID ) )
+		{
+			offset *= ( NUM_BUMP_VECTS + 1 );
+		}
+
+		// count this surface's number of lightmaps
+		int nNumMaps;
+		for ( nNumMaps = 0; nNumMaps < MAXLIGHTMAPS && pLighting[nSortedIndex].m_nStyles[nNumMaps] != 255; nNumMaps++ )
+		{
+		}
+
+		if ( !nNumMaps )
+		{
+			// odd, marked for lightmaps, but no styles
+			// ignore
+			continue;
+		}
+
+		// account for the avgcolors
+		int nSurfaceLightSize = nNumMaps;
+		if ( nNumMaps > 1 && ( MSurf_Flags( surfID ) & SURFDRAW_HASLIGHTSYTLES ) )
+		{
+			// account for the lightmaps
+			nSurfaceLightSize += nNumMaps * offset;
+		}
+
+		// position the source properly
+		// the avgcolors are stored behind the lightmaps
+		ColorRGBExp32 *pSource = pLighting[nSortedIndex].m_pSamples - nNumMaps;
+		if ( pSource != pTarget )
+		{
+			memmove( pTarget, pSource, nSurfaceLightSize * sizeof( ColorRGBExp32 ) );
+
+			// fixup the surface to the new location
+			// the surface points to the data AFTER the avgcolors
+			pLighting[nSortedIndex].m_pSamples = pTarget + nNumMaps;
+		}
+	
+		// advance past
+		pTarget += nSurfaceLightSize;
+	}
+	
+	uintp nDynamicSize = (uintp)pTarget - (uintp)pBrushData->lightdata;
+
+	// shrink the original allocation in place
+	pBrushData->m_pLightingDataStack->FreeToAllocPoint( nDynamicSize );
+
+	const char *mapName = modelloader->GetName( host_state.worldmodel );
+	Msg( "(%s) Original Full Lighting Data:           %.2f MB\n", mapName, (float)pBrushData->m_nLightingDataSize / ( 1024.0f * 1024.0f ) );
+	Msg( "(%s) Reduced To Only Dynamic Lighting Data: %.2f MB\n", mapName, (float)nDynamicSize / ( 1024.0f * 1024.0f ) );
 }
 
 //sorts the surfaces in place
@@ -1377,7 +1517,7 @@ void R_RedownloadAllLightmaps()
 {
 #ifdef _DEBUG
 	static bool initializedBlockLights = false;
-	if (!initializedBlockLights)
+	if ( !initializedBlockLights )
 	{
 		memset( &blocklights[0][0][0], 0, MAX_LIGHTMAP_DIM_INCLUDING_BORDER * MAX_LIGHTMAP_DIM_INCLUDING_BORDER * (NUM_BUMP_VECTS + 1) * sizeof( Vector ) );
 		initializedBlockLights = true;
@@ -1386,18 +1526,18 @@ void R_RedownloadAllLightmaps()
 
 	double st = Sys_FloatTime();
 
-	bool bOnlyUseLightStyles = false;
-
-	if( r_dynamic.GetInt() == 0 )
-	{
-		bOnlyUseLightStyles = true;
-	}
-
-	// Can't build lightmaps if the source data has been dumped
-	CMatRenderContextPtr pRenderContext( materials );
-	ICallQueue *pCallQueue = pRenderContext->GetCallQueue();
-	if ( !host_state.worldbrush->unloadedlightmaps )
+	if ( !host_state.worldbrush->m_bUnloadedAllLightmaps )
 	{		
+		bool bOnlyUseLightStyles = false;
+		if ( r_dynamic.GetInt() == 0 || r_keepstyledlightmapsonly.GetBool() )
+		{
+			bOnlyUseLightStyles = true;
+		}
+
+		// Can't build lightmaps if the source data has been dumped
+		CMatRenderContextPtr pRenderContext( materials );
+		ICallQueue *pCallQueue = pRenderContext->GetCallQueue();
+
 		int iSurfaceCount = host_state.worldbrush->numsurfaces;
 		
 		SurfaceHandle_t *pSortedSurfaces = (SurfaceHandle_t *)stackalloc( sizeof( SurfaceHandle_t ) * iSurfaceCount );
@@ -1429,16 +1569,30 @@ void R_RedownloadAllLightmaps()
 		else
 			materials->EndUpdateLightmaps();		
 
-		if ( !g_bHunkAllocLightmaps && r_unloadlightmaps.GetInt() == 1 )
+		if ( !g_bHunkAllocLightmaps )
 		{
-			// Delete the lightmap data from memory
-			if ( !pCallQueue )
+			if ( r_unloadlightmaps.GetInt() == 1 )
 			{
-				CacheAndUnloadLightmapData();
+				// Delete the lightmap data from memory
+				if ( !pCallQueue )
+				{
+					CacheAndUnloadLightmapData();
+				}
+				else
+				{
+					pCallQueue->QueueCall( CacheAndUnloadLightmapData );
+				}
 			}
-			else
+			else if ( r_keepstyledlightmapsonly.GetBool() )
 			{
-				pCallQueue->QueueCall( CacheAndUnloadLightmapData );
+				if ( !pCallQueue )
+				{
+					DiscardStaticLightmapData();
+				}
+				else
+				{
+					pCallQueue->QueueCall( DiscardStaticLightmapData );
+				}
 			}
 		}
 	}

@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -6,12 +6,12 @@
 //=============================================================================//
 #include "cbase.h"
 #include "vgui_bitmapimage.h"
-#include <vgui_controls/Controls.h>
-#include <vgui/ISurface.h>
-#include <vgui_controls/Panel.h>
+#include <vgui_controls/controls.h>
+#include <vgui/isurface.h>
+#include <vgui_controls/panel.h>
 #include "panelmetaclassmgr.h"
-#include <KeyValues.h>
-#include <vgui/IPanel.h>
+#include <keyvalues.h>
+#include <vgui/ipanel.h>
 #include <bitmap/bitmap.h>
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -309,7 +309,7 @@ void BitmapImage::SetBitmap( const Bitmap_t &bitmap )
 		m_bProcedural = true;
 	}
 
-	vgui::surface()->DrawSetTextureRGBA( m_nTextureId, bitmap.GetBits(), bitmap.Width(), bitmap.Height(), 1, true );
+	vgui::surface()->DrawSetTextureRGBA( m_nTextureId, bitmap.GetBits(), bitmap.Width(), bitmap.Height() );
 
 	// Initialize render size, if we don't already have one
 	if ( m_Size[0] == 0 )

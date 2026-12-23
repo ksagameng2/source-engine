@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -181,7 +181,6 @@ void C_AR2Explosion::OnDataChanged(DataUpdateType_t updateType)
 	}
 }
 
-static ConVar mat_reduceparticles( "mat_reduceparticles", "0" );
 
 void C_AR2Explosion::Start(CParticleMgr *pParticleMgr, IPrototypeArgAccess *pArgs)
 {
@@ -203,11 +202,6 @@ void C_AR2Explosion::Start(CParticleMgr *pParticleMgr, IPrototypeArgAccess *pArg
 
 	// Center of explosion.
 	Vector vCenter = GetAbsOrigin(); // HACKHACK.. when the engine bug is fixed, use origin.
-
-	if ( IsXbox() )
-	{
-		m_ParticleEffect.SetBBox( vCenter-Vector(300,300,300), vCenter+Vector(300,300,300) );
-	}
 
 	#ifdef PARTICLEPROTOTYPE_APP
 		float surfSize = 10000;
@@ -240,17 +234,7 @@ void C_AR2Explosion::Start(CParticleMgr *pParticleMgr, IPrototypeArgAccess *pArg
 
 	int iParticlesToSpawn = NUM_AR2_EXPLOSION_PARTICLES;
 
-	// In DX7, much fewer particles
-	if ( g_pMaterialSystemHardwareConfig->GetDXSupportLevel() < 80 )
-	{
-		iParticlesToSpawn *= 0.25;
-	}
-	else if ( mat_reduceparticles.GetBool() )
-	{
-		iParticlesToSpawn *= 0.025;
-	}
-
-	if( nSurfInfos > 0 )
+	if(nSurfInfos > 0)
 	{
 		// For nParticles*N, generate a ray and cast it out. If it hits anything, spawn a particle there.
 		int nTestsPerParticle=3;
@@ -281,7 +265,7 @@ void C_AR2Explosion::Start(CParticleMgr *pParticleMgr, IPrototypeArgAccess *pArg
 				
 				if(nIntersections)
 				{
-					int iIntersection = rand() % nIntersections;
+					int iIntersection = RandomInt( 0, nIntersections-1 );
 
 					Vector velocity;
 					//velocity.Init(-1.0f + ((float)rand()/VALVE_RAND_MAX) * 2.0f, -1.0f + ((float)rand()/VALVE_RAND_MAX) * 2.0f, -1.0f + ((float)rand()/VALVE_RAND_MAX) * 2.0f);
@@ -457,7 +441,7 @@ void C_AR2Explosion::RenderParticles( CParticleRenderIterator *pIterator )
 				alpha = AR2_DUST_ALPHA * ( 1.0f - lifetimePercent );
 			}
 
-			alpha *= GetAlphaDistanceFade( tPos, IsXbox() ? 100 : 50, IsXbox() ? 200 : 150 );
+			alpha *= GetAlphaDistanceFade( tPos, 50, 150 );
 
 			RenderParticle_ColorSizeAngle(
 				pIterator->GetParticleDraw(),

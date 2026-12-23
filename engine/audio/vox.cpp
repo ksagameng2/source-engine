@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright � 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Voice / Sentence streaming & parsing code
 //
@@ -53,7 +53,7 @@
 #include "utlsymbol.h"
 #include "utldict.h"
 #include "MapReslistGenerator.h"
-
+#include "cl_splitscreen.h"
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -508,7 +508,7 @@ typedef struct _vox_entname
 
 	int			type;
 
-	SoundSource	soundsource;				// the enity emitting the sentence
+	SoundSource_t	soundsource;				// the enity emitting the sentence
 	char		*pszname;					// a custom name for the entity (this is a word name) 
 	char		*psznum;					// a custom number for the entity (this is a word name)
 	char		*pszglobal[CVOXGLOBMAX];	// 1 global word, shared by this type of entity, picked randomly, expires after 5min
@@ -557,7 +557,7 @@ int VOX_GetNextEntnameIndex( void )
 // set to true by the caller if in IDIED routine. This 
 // ensures that if an ent is reused, it won't be marked as fdied.
 
-int VOX_LookupEntIndex( int type, SoundSource soundsource, bool fallocnew) 
+int VOX_LookupEntIndex( int type, SoundSource_t soundsource, bool fallocnew) 
 {
 	int i;
 
@@ -696,7 +696,7 @@ char * VOX_LookupNumber( char *pGroupName, int ipick )
 // if no saved string, create one.
 // UNDONE: init ent/type/string array, wrap when saving
 
-char * VOX_LookupMyVirtual( int iname, char *pGroupName, char chtype, SoundSource soundsource)
+char * VOX_LookupMyVirtual( int iname, char *pGroupName, char chtype, SoundSource_t soundsource)
 {
 	char *psz = NULL;
 	char **ppsz = NULL;
@@ -739,7 +739,7 @@ char * VOX_LookupMyVirtual( int iname, char *pGroupName, char chtype, SoundSourc
 // store count of words in pcnew
 // if fsimple is true, return numeric sequence based on ten digit max
 
-void VOX_LookupRangeHeadingOrGrid( int irhg, char *pGroupName, channel_t *pChannel, SoundSource soundsource, char **ppszNew, char **ppszNew1, char **ppszNew2, int *pcnew, bool fsimple )
+void VOX_LookupRangeHeadingOrGrid( int irhg, char *pGroupName, channel_t *pChannel, SoundSource_t soundsource, char **ppszNew, char **ppszNew1, char **ppszNew2, int *pcnew, bool fsimple )
 {
 	Vector SL;				// sound -> listener vector
 	char *phundreds = NULL;
@@ -750,7 +750,9 @@ void VOX_LookupRangeHeadingOrGrid( int irhg, char *pGroupName, channel_t *pChann
 	int dmeters = 0;
 	int hundreds, tens, ones;
 
-	VectorSubtract(listener_origin, pChannel->origin, SL);
+	int nSlot = GET_ACTIVE_SPLITSCREEN_SLOT();
+
+	VectorSubtract(listener_origin[ nSlot ], pChannel->origin, SL);
 
 	if (irhg == 0)
 	{
@@ -774,12 +776,12 @@ void VOX_LookupRangeHeadingOrGrid( int irhg, char *pGroupName, channel_t *pChann
 	} else if (irhg == 2)
 	{
 		// get gridx
-		dmeters = (int)(((16384 + listener_origin.x) * 2.54 / 100.0) / 10) % 20;
+		dmeters = (int)(((16384 + listener_origin[ nSlot ].x) * 2.54 / 100.0) / 10) % 20;
 	}
 	else if (irhg == 3)
 	{
 		// get gridy
-		dmeters = (int)(((16384 + listener_origin.y) * 2.54 / 100.0) / 10) % 20;
+		dmeters = (int)(((16384 + listener_origin[ nSlot ].y) * 2.54 / 100.0) / 10) % 20;
 	}
 
 	dmeters = clamp(dmeters, 0, 999);
@@ -983,7 +985,7 @@ char *VOX_LookupSectorVirtual( char *pGroupname )
 
 
 
-char *VOX_LookupGlobalVirtual( int type, SoundSource soundsource, char *pGroupName, int iglobal )
+char *VOX_LookupGlobalVirtual( int type, SoundSource_t soundsource, char *pGroupName, int iglobal )
 {
 	int i;
 	float curtime = g_pSoundServices->GetClientTime();
@@ -1025,7 +1027,7 @@ char *VOX_LookupGlobalVirtual( int type, SoundSource soundsource, char *pGroupNa
 // lookup global values in group in sequence - get next value
 // in sequence. sequence counter expires every 2.5 minutes.
 
-char *VOX_LookupGlobalSeqVirtual( int type, SoundSource soundsource, char *pGroupName, int iglobal )
+char *VOX_LookupGlobalSeqVirtual( int type, SoundSource_t soundsource, char *pGroupName, int iglobal )
 {
 
 	int i;
@@ -1188,7 +1190,7 @@ void VOX_ReplaceVirtualNames( channel_t *pchan )
 	int cnew = 0;
 	bool fbymap;
 	char *pszmaptoken;
-	SoundSource	soundsource = pchan ? pchan->soundsource : 0;
+	SoundSource_t	soundsource = pchan ? pchan->soundsource : 0;
 
 	const char *pszmap = host_map.GetString();
 
@@ -1227,16 +1229,11 @@ void VOX_ReplaceVirtualNames( channel_t *pchan )
 				// replace last 2 characters in _MAP__ substring
 				// with imap - this effectively makes all 
 				// '_map_' lookups relative to the mapname
-				if ( imap >= 10 )
-				{
-					pszmaptoken[4] = (imap/10) + '0';
-					pszmaptoken[5] = (imap%10) + '0';
-				}
+				pszmaptoken[4] = '0';
+				if (imap < 10)
+					Q_snprintf( &(pszmaptoken[5]), 1, "%1d", imap );	
 				else
-				{
-					pszmaptoken[4] = '0';
-					pszmaptoken[5] = imap + '0';
-				}
+					Q_snprintf( &(pszmaptoken[4]), 2, "%d", imap );
 			}
 			
 			if ( Q_strstr(szparseword, "V_MYNAME") )
@@ -2294,7 +2291,7 @@ int VOX_GroupAdd( const char *pSentenceName )
 	sentencegroup_t *pGroup;
 
 	CUtlSymbol symGroupName = sentencegroup_t::GetSymbol( groupName );
-	int groupCount = g_SentenceGroups.Size();
+	int groupCount = g_SentenceGroups.Count();
 	for ( i = 0; i < groupCount; i++ )
 	{
 		int groupIndex = (i + groupCount-1) % groupCount;
@@ -2361,14 +2358,14 @@ void VOX_GroupInitAllLRUs( void )
 	int i;
 
 	int totalCount = 0;
-	for ( i = 0; i < g_SentenceGroups.Size(); i++ )
+	for ( i = 0; i < g_SentenceGroups.Count(); i++ )
 	{
 		g_SentenceGroups[i].lru = totalCount;
 		totalCount += g_SentenceGroups[i].count;
 	}
 	g_GroupLRU.Purge();
 	g_GroupLRU.EnsureCount( totalCount );
-	for ( i = 0; i < g_SentenceGroups.Size(); i++ )
+	for ( i = 0; i < g_SentenceGroups.Count(); i++ )
 	{
 		VOX_LRUInit( &g_SentenceGroups[i] );
 	}
@@ -2435,7 +2432,7 @@ int VOX_GroupIndexFromName( const char *pGroupName )
 	{
 		// search rgsentenceg for match on szgroupname
 		CUtlSymbol symGroupName = sentencegroup_t::GetSymbol( pGroupName );
-		for ( i = 0; i < g_SentenceGroups.Size(); i++ )
+		for ( i = 0; i < g_SentenceGroups.Count(); i++ )
 		{
 			if ( symGroupName == g_SentenceGroups[i].GroupNameSymbol() )
 				return i;
@@ -2453,7 +2450,7 @@ int VOX_GroupIndexFromName( const char *pGroupName )
 //-----------------------------------------------------------------------------
 const char *VOX_GroupNameFromIndex( int groupIndex )
 {
-	if ( groupIndex >= 0 && groupIndex < g_SentenceGroups.Size() )
+	if ( groupIndex >= 0 && groupIndex < g_SentenceGroups.Count() )
 		return g_SentenceGroups[groupIndex].GroupName();
 
 	return NULL;
@@ -2470,7 +2467,7 @@ int VOX_GroupPickSequential( int isentenceg, char *szfound, int szfoundLen, int 
 	const char *szgroupname;
 	unsigned char count;
 	
-	if (isentenceg < 0 || isentenceg > g_SentenceGroups.Size())
+	if (isentenceg < 0 || isentenceg > g_SentenceGroups.Count())
 		return -1;
 
 	szgroupname = g_SentenceGroups[isentenceg].GroupName();
@@ -2515,7 +2512,7 @@ int VOX_GroupPick( int isentenceg, char *szfound, int strLen )
 	unsigned char ipick=0;
 	int ffound = FALSE;
 	
-	if (isentenceg < 0 || isentenceg > g_SentenceGroups.Size())
+	if (isentenceg < 0 || isentenceg > g_SentenceGroups.Count())
 		return -1;
 
 	szgroupname = g_SentenceGroups[isentenceg].GroupName();
@@ -2757,7 +2754,7 @@ void VOX_ReadSentenceFile( const char *psentenceFileName )
 		{
 			// Add a new group or increment count of the existing one
 			VOX_GroupAdd( pName );
-			int index = g_Sentences.Size()-1;
+			int index = g_Sentences.Count()-1;
 			// The current sentence has an index of count-1
 			VOX_ParseLineCommands( pSentenceData, index );
 
@@ -2782,13 +2779,13 @@ void VOX_ReadSentenceFile( const char *psentenceFileName )
 //-----------------------------------------------------------------------------
 int VOX_SentenceCount( void )
 {
-	return g_Sentences.Size();
+	return g_Sentences.Count();
 }
 
 
 float VOX_SentenceLength( int sentence_num )
 {
-	if ( sentence_num < 0 || sentence_num > g_Sentences.Size()-1 )
+	if ( sentence_num < 0 || sentence_num > g_Sentences.Count()-1 )
 		return 0.0f;
 	
 	return g_Sentences[ sentence_num ].length;
@@ -2816,7 +2813,7 @@ char *VOX_LookupString(const char *pSentenceName, int *psentencenum, bool *pbEmi
 	}
 
 	int i;
-	int c = g_Sentences.Size();
+	int c = g_Sentences.Count();
 	for (i = 0; i < c; i++)
 	{
 		char const *name = g_Sentences[i].pName;
@@ -2853,7 +2850,7 @@ char *VOX_LookupString(const char *pSentenceName, int *psentencenum, bool *pbEmi
 // Abstraction for sentence name array
 const char *VOX_SentenceNameFromIndex( int sentencenum )
 {
-	if ( sentencenum < g_Sentences.Size() )
+	if ( sentencenum < g_Sentences.Count() )
 		return g_Sentences[sentencenum].pName;
 	return NULL;
 }

@@ -28,6 +28,8 @@
 #include "collisionutils.h"
 #include "tier0/tslist.h"
 #include "tier0/vprof.h"
+#include "paint.h"
+#include "KeyValues.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -89,6 +91,7 @@ TraceInfo_t *BeginTrace()
 	}
 
 	PushTraceVisits( pTraceInfo );
+	pTraceInfo->m_pBSPData = GetCollisionBSPData();
 
 	return pTraceInfo;
 }
@@ -312,6 +315,26 @@ void CM_InitPortalOpenState( CCollisionBSPData *pBSPData )
 }
 
 
+void CM_RegisterPaintMap( CCollisionBSPData *pBSPData )
+{
+	char* paintStr = V_stristr( pBSPData->map_entitystring.Get(), "paintinmap" );
+	bool bMapHasPaint = false;
+	if ( paintStr )
+	{
+		KeyValues *kv = KeyValues::FromString( "", paintStr );
+		KeyValues * firstVal =  kv->GetFirstValue();
+
+		const char* val = firstVal->GetString();
+		
+		bMapHasPaint = val[1] == '1';
+		
+		kv->deleteThis();
+	}
+
+	g_PaintManager.m_bShouldRegister = bMapHasPaint;
+}
+
+
 /*
 ==================
 CM_LoadMap
@@ -353,6 +376,7 @@ cmodel_t *CM_LoadMap( const char *name, bool allowReusePrevious, unsigned *check
 
 	CM_InitPortalOpenState( pBSPData );
 	FloodAreaConnections(pBSPData);
+	CM_RegisterPaintMap( pBSPData );
 
 #ifdef COUNT_COLLISIONS
 	// initialize counters
@@ -595,7 +619,7 @@ int CM_BoxLeafnums( leafnums_t &context, const Vector &center, const Vector &ext
         }
 }
 
-int	CM_BoxLeafnums ( const Vector& mins, const Vector& maxs, int *list, int listsize, int *topnode)
+int	CM_BoxLeafnums ( const Vector& mins, const Vector& maxs, int *list, int listsize, int *topnode, int cmodelIndex )
 {
 	leafnums_t context;
 	context.pLeafList = list;
@@ -605,7 +629,12 @@ int	CM_BoxLeafnums ( const Vector& mins, const Vector& maxs, int *list, int list
 	context.pBSPData = GetCollisionBSPData();
 	Vector center = (mins+maxs)*0.5f;
 	Vector extents = maxs - center;
-	int leafCount = CM_BoxLeafnums(context, center, extents, context.pBSPData->map_cmodels[0].headnode );
+	AssertMsg( cmodelIndex >= 0 && cmodelIndex < context.pBSPData->numcmodels, "Could not find cmodelIndex in map_cmodels" );
+	int leafCount = 0;
+	if ( cmodelIndex >= 0 && cmodelIndex < context.pBSPData->numcmodels )
+	{
+		leafCount = CM_BoxLeafnums( context, center, extents, context.pBSPData->map_cmodels[cmodelIndex].headnode );
+	}
 
 	if (topnode)
 		*topnode = context.leafTopNode;
@@ -1391,7 +1420,7 @@ inline bool IsTraceBoxIntersectingBoxBrush( TraceInfo_t *pTraceInfo, cboxbrush_t
 CM_TestBoxInBrush
 ================
 */
-static void FASTCALL CM_TestBoxInBrush( TraceInfo_t *pTraceInfo, const cbrush_t *brush )
+void FASTCALL CM_TestBoxInBrush( TraceInfo_t *pTraceInfo, const cbrush_t *brush )
 {
 	if ( brush->IsBox())
 	{

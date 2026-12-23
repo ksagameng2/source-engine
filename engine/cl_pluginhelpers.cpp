@@ -4,6 +4,7 @@
 //
 //===========================================================================//
 
+#include "client.h"
 #include "client_pch.h"
 #include "limits.h"
 #include "cl_pluginhelpers.h"
@@ -108,8 +109,8 @@ void CPluginMenu::Show( KeyValues *kv )
 //-----------------------------------------------------------------------------
 void CPluginMenu::OnCommand( const char *command )
 {
-	Cbuf_AddText( command );
-	Cbuf_AddText( "\n" );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), command );
+	Cbuf_AddText( Cbuf_GetCurrentPlayer(), "\n" );
 
 	CallParentFunction( new KeyValues( "Command", "command", "close" ) );
 }
@@ -181,12 +182,6 @@ void CPluginGameUIDialog::OnCommand( const char *cmd )
 	{
 		if ( Q_strlen(m_szEntryCommand) > 0 )
 		{
-			// Check that we can add the two execution markers
-			if ( !Cbuf_HasRoomForExecutionMarkers( 2 ) )
-			{
-				AssertMsg( false, "CPluginGameUIDialog::OnCommand called but there is no room for the execution markers. Ignoring command." );
-				return;
-			}
 
 			char userCMD[ 512 ];
 			char entryText[ 255 ];
@@ -194,7 +189,9 @@ void CPluginGameUIDialog::OnCommand( const char *cmd )
 			Q_snprintf( userCMD, sizeof(userCMD), "%s %s\n", m_szEntryCommand, entryText );
 			
 			// Only let them run commands marked with FCVAR_CLIENTCMD_CAN_EXECUTE.
-			Cbuf_AddTextWithMarkers( eCmdExecutionMarker_Enable_FCVAR_CLIENTCMD_CAN_EXECUTE, userCMD, eCmdExecutionMarker_Disable_FCVAR_CLIENTCMD_CAN_EXECUTE );
+			Cbuf_AddExecutionMarker( Cbuf_GetCurrentPlayer(), eCmdExecutionMarker_Enable_FCVAR_CLIENTCMD_CAN_EXECUTE );
+			Cbuf_AddText( Cbuf_GetCurrentPlayer(), userCMD );
+			Cbuf_AddExecutionMarker( Cbuf_GetCurrentPlayer(), eCmdExecutionMarker_Disable_FCVAR_CLIENTCMD_CAN_EXECUTE );
 		}
 		Close();
 		g_PluginManager->OnPanelClosed();
@@ -533,7 +530,7 @@ void CPluginUIManager::Show( DIALOG_TYPE type, KeyValues *kv )
 	if ( type == DIALOG_ASKCONNECT )
 	{
 		// Don't allow this prompt on QuickPlay servers
-		if ( cl.IsClientConnectionViaMatchMaking() )
+		if ( GetBaseLocalClient().IsClientConnectionViaMatchMaking() )
 			return;
 		
 		// Do the askconnect dialog.

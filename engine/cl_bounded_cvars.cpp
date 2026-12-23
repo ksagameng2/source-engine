@@ -46,7 +46,7 @@ public:
 
 	virtual float GetFloat() const
 	{
-		if ( cl.m_nSignonState >= SIGNONSTATE_FULL )
+		if ( GetLocalClient().m_nSignonState >= SIGNONSTATE_FULL )
 		{
 			int nRate = (int)GetBaseFloatValue();
 			return (float)ClampClientRate( nRate );
@@ -82,7 +82,7 @@ public:
 	{
 		float flCmdRate = GetBaseFloatValue();
 
-		if ( sv_mincmdrate.GetInt() != 0 && cl.m_nSignonState >= SIGNONSTATE_FULL )
+		if ( sv_mincmdrate.GetInt() != 0 && GetLocalClient().m_nSignonState >= SIGNONSTATE_FULL )
 		{
 			// First, we make it stay within range of cl_updaterate.
 			float diff = flCmdRate - cl_updaterate->GetFloat();

@@ -33,7 +33,9 @@ void R_DrawScreenRect( float left, float top, float right, float bottom );
 
 void R_DrawPortals();
 float GetScreenAspect( );
+float GetScreenAspect( int viewportWidth, int viewportHeight );
 void R_CheckForLightingConfigChanges();
+void R_CheckForPaintmapChanges();
 
 // Methods related to view/projection matrices
 void ComputeViewMatrix( VMatrix *pViewMatrix, const Vector &origin, const QAngle &angles );

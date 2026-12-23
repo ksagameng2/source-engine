@@ -449,7 +449,7 @@ COpenGLEntryPoints::COpenGLEntryPoints()
 	{
 		m_bHave_GL_AMD_pinned_memory = false;
 	}
-#endif // !APPLE
+#endif // !OSX
 
 	// Getting reports of black screens, etc. with ARB_buffer_storage and AMD drivers. This type of thing:
 	//  http://forums.steampowered.com/forums/showthread.php?t=3266806

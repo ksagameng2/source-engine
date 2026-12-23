@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -14,7 +14,7 @@
 
 #include "materialsystem/imaterial.h"
 #include "mathlib/mathlib.h"
-#include "PortalRender.h"
+#include "portalrender.h"
 
 struct PortalMeshPoint_t
 {
@@ -27,6 +27,12 @@ void RenderPortalMeshConvexPolygon( PortalMeshPoint_t *pVerts, int iVertCount, c
 
 void Clip_And_Render_Convex_Polygon( PortalMeshPoint_t *pVerts, int iVertCount, const IMaterial *pMaterial, void *pBind );
 
+bool ClipPortalPolyToPlane( PortalMeshPoint_t *pInVerts, int nVertCount, 
+						   PortalMeshPoint_t *pFrontVerts, int *pFrontVertCount,
+						   const Vector& normal, float flDist );
+
+void ProjectPortalPolyToPlane( PortalMeshPoint_t *pInVerts, int nVertCount, 
+							  const Vector& normal, float flDist, const Vector &vCameraPos );
 
 #endif //#ifndef PORTAL_DYNAMICMESHRENDERINGUTILS_H
 

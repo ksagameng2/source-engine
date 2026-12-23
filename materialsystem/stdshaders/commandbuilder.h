@@ -296,27 +296,11 @@ public:
 		}
 	}
 
-	FORCEINLINE void StoreEyePosInPixelShaderConstant( int nConst )
+	FORCEINLINE void StoreEyePosInPixelShaderConstant( int nConst, float wValue = 1.0f )
 	{
+		NOTE_UNUSED( wValue );
 		m_Storage.PutInt( CBCMD_STORE_EYE_POS_IN_PSCONST );
 		m_Storage.PutInt( nConst );
-	}
-
-	FORCEINLINE void CommitPixelShaderLighting( int nConst )
-	{
-		m_Storage.PutInt( CBCMD_COMMITPIXELSHADERLIGHTING );
-		m_Storage.PutInt( nConst );
-	}
-
-	FORCEINLINE void SetPixelShaderStateAmbientLightCube( int nConst )
-	{
-		m_Storage.PutInt( CBCMD_SETPIXELSHADERSTATEAMBIENTLIGHTCUBE );
-		m_Storage.PutInt( nConst );
-	}
-
-	FORCEINLINE void SetAmbientCubeDynamicStateVertexShader( void )
-	{
-		m_Storage.PutInt( CBCMD_SETAMBIENTCUBEDYNAMICSTATEVERTEXSHADER );
 	}
 
 	FORCEINLINE void SetPixelShaderFogParams( int nReg )
@@ -332,6 +316,12 @@ public:
 		m_Storage.PutInt( nTextureId );
 	}
 
+	FORCEINLINE void BindStandardTexture( Sampler_t nSampler, TextureBindFlags_t nBindFlags, StandardTextureId_t nTextureId )
+	{
+		NOTE_UNUSED( nBindFlags );
+		BindStandardTexture( nSampler, nTextureId );
+	}
+
 
 	FORCEINLINE void BindTexture( Sampler_t nSampler, ShaderAPITextureHandle_t hTexture )
 	{
@@ -344,10 +334,53 @@ public:
 		}
 	}
 
+	FORCEINLINE void BindTexture( Sampler_t nSampler, TextureBindFlags_t nBindFlags, ShaderAPITextureHandle_t hTexture )
+	{
+		NOTE_UNUSED( nBindFlags );
+		BindTexture( nSampler, hTexture );
+	}
+
 	FORCEINLINE void BindTexture( CBaseVSShader *pShader, Sampler_t nSampler, int nTextureVar, int nFrameVar )
 	{
 		ShaderAPITextureHandle_t hTexture = pShader->GetShaderAPITextureBindHandle( nTextureVar, nFrameVar );
 		BindTexture( nSampler, hTexture );
+	}
+
+	FORCEINLINE void BindTexture( CBaseVSShader *pShader, Sampler_t nSampler, TextureBindFlags_t nBindFlags, int nTextureVar, int nFrameVar = -1 )
+	{
+		NOTE_UNUSED( nBindFlags );
+		BindTexture( pShader, nSampler, nTextureVar, nFrameVar );
+	}
+
+	FORCEINLINE void BindEnvCubemapTexture( CBaseVSShader *pShader, Sampler_t nSampler, TextureBindFlags_t nBindFlags, int nTextureVar, int nFrameVar = -1 )
+	{
+		NOTE_UNUSED( nBindFlags );
+		BindTexture( pShader, nSampler, nTextureVar, nFrameVar );
+	}
+
+	FORCEINLINE void SetVertexShaderFlashlightState( int iConstant )
+	{
+		m_Storage.PutInt( CBCMD_SET_VERTEX_SHADER_FLASHLIGHT_STATE );
+		m_Storage.PutInt( iConstant );
+	}
+
+	FORCEINLINE void SetPixelShaderFlashlightState( const struct CBCmdSetPixelShaderFlashlightState_t &state );
+
+	FORCEINLINE void SetPixelShaderUberLightState( int iEdge0Const, int iEdge1Const, int iEdgeOOWConst, int iShearRoundConst, int iAABBConst, int iWorldToLightConst )
+	{
+		m_Storage.PutInt( CBCMD_SET_PIXEL_SHADER_UBERLIGHT_STATE );
+		m_Storage.PutInt( iEdge0Const );
+		m_Storage.PutInt( iEdge1Const );
+		m_Storage.PutInt( iEdgeOOWConst );
+		m_Storage.PutInt( iShearRoundConst );
+		m_Storage.PutInt( iAABBConst );
+		m_Storage.PutInt( iWorldToLightConst );
+	}
+
+	FORCEINLINE void SetVertexShaderNearAndFarZ( int iRegNum )
+	{
+		m_Storage.PutInt( CBCMD_SET_VERTEX_SHADER_NEARZFARZ_STATE );
+		m_Storage.PutInt( iRegNum );
 	}
 
 	FORCEINLINE void BindMultiTexture( CBaseVSShader *pShader, Sampler_t nSampler1, Sampler_t nSampler2, int nTextureVar, int nFrameVar )
@@ -408,5 +441,154 @@ public:
 
 };
 
+
+
+struct CBCmdSetPixelShaderFlashlightState_t
+{
+	Sampler_t m_LightSampler;
+	Sampler_t m_DepthSampler;
+	Sampler_t m_ShadowNoiseSampler;
+	int m_nColorConstant;
+	int m_nAttenConstant;
+	int m_nOriginConstant;
+	int m_nDepthTweakConstant;
+	int m_nScreenScaleConstant;
+	int m_nWorldToTextureConstant;
+	bool m_bFlashlightNoLambert;
+	bool m_bSinglePassFlashlight;
+};
+
+template<class S>
+FORCEINLINE void CCommandBufferBuilder<S>::SetPixelShaderFlashlightState( const CBCmdSetPixelShaderFlashlightState_t &state )
+{
+	m_Storage.PutInt( CBCMD_SET_PIXEL_SHADER_FLASHLIGHT_STATE );
+	m_Storage.PutInt( state.m_LightSampler );
+	m_Storage.PutInt( state.m_DepthSampler );
+	m_Storage.PutInt( state.m_ShadowNoiseSampler );
+	m_Storage.PutInt( state.m_nColorConstant );
+	m_Storage.PutInt( state.m_nAttenConstant );
+	m_Storage.PutInt( state.m_nOriginConstant );
+	m_Storage.PutInt( state.m_nDepthTweakConstant );
+	m_Storage.PutInt( state.m_nScreenScaleConstant );
+	m_Storage.PutInt( state.m_nWorldToTextureConstant );
+	m_Storage.PutInt( state.m_bFlashlightNoLambert );
+	m_Storage.PutInt( state.m_bSinglePassFlashlight );
+}
+
+
+//-----------------------------------------------------------------------------
+// Builds a command buffer specifically for per-instance state setting
+//-----------------------------------------------------------------------------
+template<class S> class CInstanceCommandBufferBuilder : public CBaseCommandBufferBuilder< S >
+{
+	typedef CBaseCommandBufferBuilder< S > PARENT;
+
+public:
+	FORCEINLINE void End( void )
+	{
+		this->m_Storage.PutInt( CBICMD_END );
+	}
+
+	FORCEINLINE void SetPixelShaderLocalLighting( int nConst )
+	{
+		this->m_Storage.PutInt( CBICMD_SETPIXELSHADERLOCALLIGHTING );
+		this->m_Storage.PutInt( nConst );
+	}
+
+	FORCEINLINE void SetPixelShaderAmbientLightCube( int nConst )
+	{
+		this->m_Storage.PutInt( CBICMD_SETPIXELSHADERAMBIENTLIGHTCUBE );
+		this->m_Storage.PutInt( nConst );
+	}
+
+	FORCEINLINE void SetVertexShaderLocalLighting( )
+	{
+		this->m_Storage.PutInt( CBICMD_SETVERTEXSHADERLOCALLIGHTING );
+	}
+
+	FORCEINLINE void SetVertexShaderAmbientLightCube( void )
+	{
+		this->m_Storage.PutInt( CBICMD_SETVERTEXSHADERAMBIENTLIGHTCUBE );
+	}
+
+	FORCEINLINE void SetSkinningMatrices( void )
+	{
+		this->m_Storage.PutInt( CBICMD_SETSKINNINGMATRICES );
+	}
+
+	FORCEINLINE void SetPixelShaderAmbientLightCubeLuminance( int nConst )
+	{
+		this->m_Storage.PutInt( CBICMD_SETPIXELSHADERAMBIENTLIGHTCUBELUMINANCE );
+		this->m_Storage.PutInt( nConst );
+	}
+
+	FORCEINLINE void SetPixelShaderGlintDamping( int nConst )
+	{
+		this->m_Storage.PutInt( CBICMD_SETPIXELSHADERGLINTDAMPING );
+		this->m_Storage.PutInt( nConst );
+	}
+
+	FORCEINLINE void SetModulationPixelShaderDynamicState_LinearColorSpace_LinearScale( int nConst, const Vector &vecGammaSpaceColor2Factor, float scale )
+	{
+		this->m_Storage.PutInt( CBICMD_SETMODULATIONPIXELSHADERDYNAMICSTATE_LINEARCOLORSPACE_LINEARSCALE );
+		this->m_Storage.PutInt( nConst );
+		this->m_Storage.Put( vecGammaSpaceColor2Factor );
+		this->m_Storage.PutFloat( 1.0 );					// pad for vector4
+		this->m_Storage.PutFloat( scale );
+	}
+
+	FORCEINLINE void SetModulationPixelShaderDynamicState_LinearScale( int nConst, const Vector &vecGammaSpaceColor2Factor, float scale )
+	{
+		this->m_Storage.PutInt( CBICMD_SETMODULATIONPIXELSHADERDYNAMICSTATE_LINEARSCALE );
+		this->m_Storage.PutInt( nConst );
+		this->m_Storage.Put( vecGammaSpaceColor2Factor );
+		this->m_Storage.PutFloat( 1.0 );					// alpha modulation wants 1 1.0 here for simd
+		this->m_Storage.PutFloat( scale );
+	}
+
+	FORCEINLINE void SetModulationPixelShaderDynamicState_LinearScale_ScaleInW( int nConst, const Vector &vecGammaSpaceColor2Factor, float scale )
+	{
+		this->m_Storage.PutInt( CBICMD_SETMODULATIONPIXELSHADERDYNAMICSTATE_LINEARSCALE_SCALEINW );
+		this->m_Storage.PutInt( nConst );
+		this->m_Storage.Put( vecGammaSpaceColor2Factor );
+		this->m_Storage.PutFloat( scale );
+	}
+
+	FORCEINLINE void SetModulationPixelShaderDynamicState_LinearColorSpace( int nConst, const Vector &vecGammaSpaceColor2Factor )
+	{
+		this->m_Storage.PutInt( CBICMD_SETMODULATIONPIXELSHADERDYNAMICSTATE_LINEARCOLORSPACE );
+		this->m_Storage.PutInt( nConst );
+		this->m_Storage.Put( vecGammaSpaceColor2Factor );
+		this->m_Storage.PutFloat( 1.0 );						// pad with a 1 for vector4d simd access. Important that this be a 1 because alpha is multipled by it.
+	}
+
+	FORCEINLINE void SetModulationPixelShaderDynamicState( int nConst, const Vector &vecGammaSpaceColor2Factor )
+	{
+		this->m_Storage.PutInt( CBICMD_SETMODULATIONPIXELSHADERDYNAMICSTATE );
+		this->m_Storage.PutInt( nConst );
+		this->m_Storage.Put( vecGammaSpaceColor2Factor );
+	}
+
+	FORCEINLINE void SetModulationPixelShaderDynamicState_Identity( int nConst )
+	{
+		this->m_Storage.PutInt( CBICMD_SETMODULATIONPIXELSHADERDYNAMICSTATE_IDENTITY );
+		this->m_Storage.PutInt( nConst );
+	}
+
+	FORCEINLINE void SetModulationVertexShaderDynamicState( int nConst, const Vector &vecGammaSpaceColor2Factor )
+	{
+		this->m_Storage.PutInt( CBICMD_SETMODULATIONVERTEXSHADERDYNAMICSTATE );
+		this->m_Storage.PutInt( nConst );
+		this->m_Storage.Put( vecGammaSpaceColor2Factor );
+	}
+	
+	FORCEINLINE void SetModulationVertexShaderDynamicState_LinearScale( int nConst, const Vector &vecGammaSpaceColor2Factor, float flScale )
+	{
+		this->m_Storage.PutInt( CBICMD_SETMODULATIONVERTEXSHADERDYNAMICSTATE_LINEARSCALE );
+		this->m_Storage.PutInt( nConst );
+		this->m_Storage.Put( vecGammaSpaceColor2Factor );
+		this->m_Storage.PutFloat( flScale );
+	}
+};
 
 #endif // commandbuilder_h

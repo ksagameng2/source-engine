@@ -234,6 +234,38 @@ struct tm *Plat_localtime( const time_t *timep, struct tm *result )
 		return result;
 }
 
+void Plat_GetLocalTime( struct tm *pNow )
+{
+	time_t ltime;
+	time( &ltime );
+	Plat_ConvertToLocalTime( (uint64)ltime, pNow );
+}
+
+void Plat_ConvertToLocalTime( uint64 nTime, struct tm *pNow )
+{
+	time_t ltime = (time_t)nTime;
+	if ( EINVAL == localtime_s( pNow, &ltime ) )
+	{
+		memset( pNow, 0, sizeof( *pNow ) );
+	}
+}
+
+void Plat_GetTimeString( struct tm *pTime, char *pOut, int nMaxBytes )
+{
+	if ( nMaxBytes <= 0 )
+		return;
+	char buf[64];
+	if ( EINVAL != asctime_s( buf, sizeof( buf ), pTime ) )
+	{
+		strncpy( pOut, buf, nMaxBytes );
+		pOut[nMaxBytes - 1] = 0;
+	}
+	else
+	{
+		pOut[0] = 0;
+	}
+}
+
 
 bool vtune( bool resume )
 {

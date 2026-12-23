@@ -199,7 +199,6 @@ public:
 	virtual void		StartMovieRecording( KeyValues *pMovieParams ) = 0;
 	virtual void		EndMovieRecording() = 0;
 	virtual void		CancelMovieRecording() = 0;
-	virtual IVideoRecorder *GetActiveVideoRecorder() = 0;
 
 	virtual void		StartRecordingVoiceToFile( char const *filename, char const *pPathID = 0 ) = 0;
 	virtual void		StopRecordingVoiceToFile() = 0;

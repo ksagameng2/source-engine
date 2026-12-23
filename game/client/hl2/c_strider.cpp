@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -25,11 +25,8 @@
 #include "iclientvehicle.h"
 #include "engine/ivdebugoverlay.h"
 #include "particles_localspace.h"
-#include "dlight.h"
-#include "iefx.h"
 #include "c_te_effect_dispatch.h"
 #include "tier0/vprof.h"
-#include "clienteffectprecachesystem.h"
 #include <bitbuf.h>
 #include "fx_water.h"
 
@@ -81,7 +78,7 @@ public:
 		BaseClass::EffectShutdown();
 	}
 
-	virtual int	DrawModel( int flags );
+	virtual int	DrawModel( int flags, const RenderableInstance_t &instance );
 	virtual void LimitTime( float tmax ) 
 	{ 
 		float dt = tmax - m_t;
@@ -427,7 +424,7 @@ void Strider_DrawLine( const Vector &start, const Vector &end, float width, IMat
 	FX_DrawLineFade( start, end, width, pMaterial, color, 8.0f );
 }
 
-int	C_StriderFX::DrawModel( int )
+int	C_StriderFX::DrawModel( int, const RenderableInstance_t &instance )
 {
 	static color32 white = {255,255,255,255};
 	Vector params[STRIDERFX_PARAMETERS];
@@ -951,7 +948,7 @@ void StriderMuzzleFlashCallback( const CEffectData &data )
 	MuzzleFlash_Strider( data.m_hEntity, data.m_nAttachmentIndex );
 }
 
-DECLARE_CLIENT_EFFECT( "StriderMuzzleFlash", StriderMuzzleFlashCallback );
+DECLARE_CLIENT_EFFECT( StriderMuzzleFlash, StriderMuzzleFlashCallback );
 
 #define	BLOOD_MIN_SPEED	64.0f*2.0f
 #define BLOOD_MAX_SPEED 256.0f*8.0f
@@ -1044,5 +1041,5 @@ void StriderBloodCallback( const CEffectData &data )
 	StriderBlood( data.m_vOrigin, data.m_vNormal, data.m_flScale );
 }
 
-DECLARE_CLIENT_EFFECT( "StriderBlood", StriderBloodCallback );
+DECLARE_CLIENT_EFFECT( StriderBlood, StriderBloodCallback );
 

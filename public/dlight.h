@@ -40,8 +40,11 @@ enum
 // light sources.
 //#define HL2_BROKEN_MIN_LIGHTING_VALUE (20.0f/256.0f)
 
+class IClientRenderable;
+
 struct dlight_t
 {
+	const IClientRenderable* m_pExclusiveLightReceiver;
 	int		flags;
 	Vector	origin;
 	float	radius;

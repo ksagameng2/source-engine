@@ -5,6 +5,7 @@
 // $NoKeywords: $
 //=============================================================================//
 
+#include "client.h"
 #include "client_pch.h"
 #include "networkstringtabledefs.h"
 #include <checksum_md5.h>
@@ -47,7 +48,7 @@
 #include "matchmaking.h"
 #include "server.h"
 #include "eiface.h"
-
+#include "cl_splitscreen.h"
 #include "tier0/platform.h"
 #include "tier0/systeminformation.h"
 
@@ -214,6 +215,20 @@ void CClientState::SendClientInfo( void )
 	m_NetChannel->SendNetMsg( info );
 }
 
+void CClientState::SendLoadingProgress( int nProgress )
+{
+	if ( !m_NetChannel || nProgress <= m_nLastProgressPercent )
+	{
+		return;
+	}
+
+	CLC_LoadingProgress info;
+	info.m_nProgress = nProgress;
+	m_nLastProgressPercent = nProgress;
+
+	m_NetChannel->SendNetMsg( info );
+}
+
 void CClientState::SendServerCmdKeyValues( KeyValues *pKeyValues )
 {
 	if ( !pKeyValues )
@@ -296,6 +311,7 @@ bool CClientState::SetSignonState ( int state, int count )
 			break;
 
 		case SIGNONSTATE_PRESPAWN	:
+			EngineVGui()->UpdateProgressBar(PROGRESS_SENDSIGNONDATA);
 			m_nSoundSequence = 1;	// reset sound sequence number after receiving signon sounds
 			break;
 		
@@ -333,9 +349,11 @@ bool CClientState::SetSignonState ( int state, int count )
 
 				HostState_OnClientConnected();
 				
-				if ( m_nMaxClients > 1 )
+				FOR_EACH_VALID_SPLITSCREEN_PLAYER( hh )
 				{
-					g_pMatchmaking->AddLocalPlayersToTeams();
+					CBaseClientState &cl = GetLocalClient( hh );
+					if ( &cl == this )
+						continue;					cl.m_nSignonState = SIGNONSTATE_FULL;
 				}
 			}
 			break;
@@ -480,49 +498,28 @@ bool CClientState::InstallEngineStringTableCallback( char const *tableName )
 	if ( !table )
 		return false;
 
-#if 0
-	// This was added into staging at some point and is not enabled in main or rel.
-	char szDownloadableFileTablename[255] = DOWNLOADABLE_FILE_TABLENAME;
-	char szModelPrecacheTablename[255] = MODEL_PRECACHE_TABLENAME;
-	char szGenericPrecacheTablename[255] = GENERIC_PRECACHE_TABLENAME;
-	char szSoundPrecacheTablename[255] = SOUND_PRECACHE_TABLENAME;
-	char szDecalPrecacheTablename[255] = DECAL_PRECACHE_TABLENAME;
-
-	Q_snprintf( szDownloadableFileTablename, 255, ":%s", DOWNLOADABLE_FILE_TABLENAME );
-	Q_snprintf( szModelPrecacheTablename, 255, ":%s", MODEL_PRECACHE_TABLENAME );
-	Q_snprintf( szGenericPrecacheTablename, 255, ":%s", GENERIC_PRECACHE_TABLENAME );
-	Q_snprintf( szSoundPrecacheTablename, 255, ":%s", SOUND_PRECACHE_TABLENAME );
-	Q_snprintf( szDecalPrecacheTablename, 255, ":%s", DECAL_PRECACHE_TABLENAME );		
-#else
-	const char *szDownloadableFileTablename = DOWNLOADABLE_FILE_TABLENAME;
-	const char *szModelPrecacheTablename = MODEL_PRECACHE_TABLENAME;
-	const char *szGenericPrecacheTablename = GENERIC_PRECACHE_TABLENAME;
-	const char *szSoundPrecacheTablename = SOUND_PRECACHE_TABLENAME;
-	const char *szDecalPrecacheTablename = DECAL_PRECACHE_TABLENAME;
-#endif
-
 	// Hook Model Precache table
-	if ( !Q_strcasecmp( tableName, szModelPrecacheTablename ) )
+	if ( !Q_strcasecmp( tableName, MODEL_PRECACHE_TABLENAME ) )
 	{
 		table->SetStringChangedCallback( NULL, Callback_ModelChanged );
 		return true;
 	}
 
-	if ( !Q_strcasecmp( tableName, szGenericPrecacheTablename ) )
+	if ( !Q_strcasecmp( tableName, GENERIC_PRECACHE_TABLENAME ) )
 	{
 		// Install the callback
 		table->SetStringChangedCallback( NULL, Callback_GenericChanged );
 		return true;
 	}
 
-	if ( !Q_strcasecmp( tableName, szSoundPrecacheTablename ) )
+	if ( !Q_strcasecmp( tableName, SOUND_PRECACHE_TABLENAME ) )
 	{
 		// Install the callback
 		table->SetStringChangedCallback( NULL, Callback_SoundChanged );
 		return true;
 	}
 
-	if ( !Q_strcasecmp( tableName, szDecalPrecacheTablename ) )
+	if ( !Q_strcasecmp( tableName, DECAL_PRECACHE_TABLENAME ) )
 	{
 		// Install the callback
 		table->SetStringChangedCallback( NULL, Callback_DecalChanged );
@@ -553,15 +550,8 @@ bool CClientState::InstallEngineStringTableCallback( char const *tableName )
 		return true;
 	}
 
-	if ( !Q_strcasecmp( tableName, szDownloadableFileTablename ) )
+	if ( !Q_strcasecmp( tableName, DOWNLOADABLE_FILE_TABLENAME ) )
 	{
-		return true;
-	}
-
-	if ( !Q_strcasecmp( tableName, "DynamicModels" ) )
-	{
-		table->SetStringChangedCallback( NULL, Callback_DynamicModelsChanged );
-		m_pDynamicModelsTable = table;
 		return true;
 	}
 
@@ -598,6 +588,11 @@ float CClientState::GetTime() const
 		return flTickTime;
 	}
 
+	if ( GetBaseLocalClient().IsPaused() )
+	{
+		// Go just before next tick
+		return flTickTime + host_state.interval_per_tick - 0.00001f;
+	}
 	return flTickTime + m_tickRemainder;
 }
 
@@ -682,6 +677,7 @@ void CClientState::Clear( void )
 	oldtickcount = 0;
 	insimulation = false;
 
+	queuedmessage.RemoveAll();
 
 	addangle.RemoveAll();
 	addangletotal = 0.0f;
@@ -1319,6 +1315,7 @@ void CClientState::ReadDeletions( CEntityReadInfo &u )
 		
 		Assert( !u.m_pTo->transmit_entity.Get( idx ) );
 
+		RemoveQueuedMessageForEntity( idx );
 		CL_DeleteDLLEntity( idx, "ReadDeletions" );
 	}
 }
@@ -1337,6 +1334,34 @@ void CClientState::ReadEnterPVS( CEntityReadInfo &u )
 
 	if ( u.m_nNewEntity == u.m_nOldEntity ) // that was a recreate
 		u.NextOldEntity();
+
+	SendQueuedEntityMessage( u.m_nNewEntity );
+}
+
+void CClientState::SendQueuedEntityMessage( int iEntity )
+{
+	for ( int iMsg = 0; iMsg < queuedmessage.Count(); iMsg++ )
+	{
+		if ( queuedmessage[iMsg].m_iEntity == iEntity )
+		{
+			queuedmessage[iMsg].m_msg.m_DataIn.SetDebugName( "EntityMessage(read) Queued" );
+			queuedmessage[iMsg].m_msg.m_DataIn.StartReading( queuedmessage[iMsg].m_entityData, Bits2Bytes( queuedmessage[iMsg].m_msg.m_nLength ) );
+			ProcessEntityMessage( &queuedmessage[iMsg].m_msg );
+		}
+	}
+
+	RemoveQueuedMessageForEntity( iEntity );
+}
+
+void CClientState::RemoveQueuedMessageForEntity( int iEntity )
+{
+	for ( int iMsg = queuedmessage.Count()-1; iMsg >= 0; iMsg-- )
+	{
+		if ( queuedmessage[iMsg].m_iEntity == iEntity )
+		{
+			queuedmessage.Remove( iMsg );
+		}
+	}
 }
 
 void CClientState::ReadLeavePVS( CEntityReadInfo &u )
@@ -1352,6 +1377,8 @@ void CClientState::ReadLeavePVS( CEntityReadInfo &u )
 	}
 
 	Assert( !u.m_pTo->transmit_entity.Get( u.m_nOldEntity ) );
+
+	SendQueuedEntityMessage( u.m_nOldEntity );
 
 	if ( u.m_UpdateFlags & FHDR_DELETE )
 	{
@@ -1447,33 +1474,9 @@ void CClientState::CheckUpdatingSteamResources()
 		char szMutableLevelName[ sizeof( m_szLevelBaseName ) ] = { 0 };
 		V_strncpy( szMutableLevelName, m_szLevelBaseName, sizeof( szMutableLevelName ) );
 
-		// if the game .dll doesn't support this call assume everything is prepared
-		IServerGameDLL::ePrepareLevelResourcesResult eResult = IServerGameDLL::ePrepareLevelResources_Prepared;
-		if ( g_iServerGameDLLVersion >= 10 )
-		{
-			eResult = serverGameDLL->AsyncPrepareLevelResources( szMutableLevelName, sizeof( szMutableLevelName ),
-				m_szLevelFileName, sizeof( m_szLevelFileName ), &flPrepareProgress );
-		}
-
-		switch ( eResult )
-		{
-		case IServerGameDLL::ePrepareLevelResources_InProgress:
-			if (!m_bShownSteamResourceUpdateProgress)
-			{
-				// make sure the loading dialog is up
-				EngineVGui()->StartCustomProgress();
-				EngineVGui()->ActivateGameUI();
-				m_bShownSteamResourceUpdateProgress = true;
-			}
-			EngineVGui()->UpdateCustomProgressBar( flPrepareProgress, g_pVGuiLocalize->Find("#Valve_UpdatingSteamResources") );
-			break;
-		default:
-		case IServerGameDLL::ePrepareLevelResources_Prepared:
-			flPrepareProgress = 100.f;
-			m_bPrepareClientDLL = false;
-			m_bUpdateSteamResources = true;
-			break;
-		}
+		flPrepareProgress = 100.f;
+		m_bPrepareClientDLL = false;
+		m_bUpdateSteamResources = true;
 	}
 
 	if (m_bUpdateSteamResources)
@@ -1791,24 +1794,6 @@ void CClientState::FinishSignonState_New()
 		return;
 	}
 
-	// We're going to force-touch a lot of textures and resources below, we don't want the streaming system to try and
-	// pull these in as if they were being used for normal rendering.
-	materials->SuspendTextureStreaming();
-
-	// Only do this if our server is shut down and we're acting as a client. Otherwise the server handles this when it
-	// starts the load.
-	if ( sv.m_State < ss_loading )
-	{
-		// Reset the last used count on all models before beginning the new load -- The nServerCount value on models should
-		// always resolve as different from values from previous servers.
-		modelloader->ResetModelServerCounts();
-	}
-
-	if ( cl_always_flush_models.GetBool() )
-	{
-		modelloader->PurgeUnusedModels();
-	}
-
 	// Our load process is causing some very bad allocation & performance impact in drivers, due to the enormous amount
 	// of resources being used (and, in the case of EnableHDR(), released and re-uploaded) in a single frame.  Ensuring
 	// that we push a few frames through before and after the main model loading spree results in dramatically better
@@ -1821,7 +1806,7 @@ void CClientState::FinishSignonState_New()
 
 	// Before we do anything with the whitelist, make sure we have the proper map pack mounted
 	// this will load the .bsp by setting the world model the string list at the hardcoded index 1.
-	cl.SetModel( 1 );
+	GetBaseLocalClient().SetModel( 1 );
 
 	V_RenderSwapBuffers();
 
@@ -1849,9 +1834,6 @@ void CClientState::FinishSignonState_New()
 
 	// Tell rendering system we have a new set of models.
 	R_LevelInit();
-
-	// Balanced against SuspendTextureStreaming above
-	materials->ResumeTextureStreaming();
 
 	EngineVGui()->UpdateProgressBar(PROGRESS_SENDCLIENTINFO);
 	if ( !m_NetChannel )

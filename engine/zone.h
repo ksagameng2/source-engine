@@ -14,6 +14,8 @@
 void Memory_Init (void);
 void Memory_Shutdown( void );
 
+void Hunk_OnMapStart( int nEstimatedBytes );
+
 void *Hunk_Alloc(int size, bool bClear = true );
 void *Hunk_AllocName (int size, const char *name, bool bClear = true );
 

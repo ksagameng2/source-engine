@@ -1,0 +1,116 @@
+#! /usr/bin/env python
+# encoding: utf-8
+
+from waflib import Utils
+import os
+
+top = '.'
+PROJECT_NAME = 'vscript'
+
+def options(opt):
+	return
+
+def configure(conf):
+	return
+
+def build(bld):
+	source = [
+		'vscript.cpp',
+		'languages/lua/vlua/vlua.cpp',
+		'languages/lua/vlua/vec3.cpp',
+		'languages/lua/lua-5.1.4/src/lapi.c',
+		'languages/lua/lua-5.1.4/src/lauxlib.c',
+		'languages/lua/lua-5.1.4/src/lbaselib.c',
+		'languages/lua/lua-5.1.4/src/lcode.c',
+		'languages/lua/lua-5.1.4/src/ldblib.c',
+		'languages/lua/lua-5.1.4/src/ldebug.c',
+		'languages/lua/lua-5.1.4/src/ldo.c',
+		'languages/lua/lua-5.1.4/src/ldump.c',
+		'languages/lua/lua-5.1.4/src/lfunc.c',
+		'languages/lua/lua-5.1.4/src/lgc.c',
+		'languages/lua/lua-5.1.4/src/linit.c',
+		'languages/lua/lua-5.1.4/src/liolib.c',
+		'languages/lua/lua-5.1.4/src/llex.c',
+		'languages/lua/lua-5.1.4/src/lmathlib.c',
+		'languages/lua/lua-5.1.4/src/lmem.c',
+		'languages/lua/lua-5.1.4/src/loadlib.c',
+		'languages/lua/lua-5.1.4/src/lobject.c',
+		'languages/lua/lua-5.1.4/src/lopcodes.c',
+		'languages/lua/lua-5.1.4/src/loslib.c',
+		'languages/lua/lua-5.1.4/src/lparser.c',
+		'languages/lua/lua-5.1.4/src/lstate.c',
+		'languages/lua/lua-5.1.4/src/lstring.c',
+		'languages/lua/lua-5.1.4/src/lstrlib.c',
+		'languages/lua/lua-5.1.4/src/ltable.c',
+		'languages/lua/lua-5.1.4/src/ltablib.c',
+		'languages/lua/lua-5.1.4/src/ltm.c',
+		'languages/lua/lua-5.1.4/src/lundump.c',
+		'languages/lua/lua-5.1.4/src/lvm.c',
+		'languages/lua/lua-5.1.4/src/lzio.c',
+		'languages/lua/lua-5.1.4/src/print.c',
+		'languages/squirrel/vsquirrel/vsquirrel.cpp',
+		'languages/squirrel/squirrel/sqapi.cpp',
+		'languages/squirrel/squirrel/sqbaselib.cpp',
+		'languages/squirrel/squirrel/sqclass.cpp',
+		'languages/squirrel/squirrel/sqcompiler.cpp',
+		'languages/squirrel/squirrel/sqdebug.cpp',
+		'languages/squirrel/squirrel/sqfuncstate.cpp',
+		'languages/squirrel/squirrel/sqlexer.cpp',
+		'languages/squirrel/squirrel/sqmem.cpp',
+		'languages/squirrel/squirrel/sqobject.cpp',
+		'languages/squirrel/squirrel/sqstate.cpp',
+		'languages/squirrel/squirrel/sqtable.cpp',
+		'languages/squirrel/squirrel/sqvm.cpp',
+		'languages/squirrel/sqdbg/sqrdbg.cpp',
+		'languages/squirrel/sqdbg/sqdbgserver.cpp',
+		'languages/squirrel/sqstdlib/sqstdaux.cpp',
+		'languages/squirrel/sqstdlib/sqstdblob.cpp',
+		'languages/squirrel/sqstdlib/sqstdmath.cpp',
+		'languages/squirrel/sqstdlib/sqstdrex.cpp',
+		'languages/squirrel/sqstdlib/sqstdstream.cpp',
+		'languages/squirrel/sqstdlib/sqstdstring.cpp',
+		'languages/squirrel/sqplus/SqPlus.cpp',
+		'languages/squirrel/sqplus/SquirrelBindingsUtils.cpp',
+		'languages/squirrel/sqplus/SquirrelObject.cpp',
+		'languages/squirrel/sqplus/SquirrelVM.cpp',
+		'../public/tier0/memoverride.cpp'
+	]
+
+	if bld.env.DEST_OS == 'win32':
+		source += ['languages/squirrel/sqplus/SquirrelBindingsUtilsWin32.cpp']
+
+	includes = [
+		'.',
+		'../public',
+		'../public/tier0',
+		'../public/tier1',
+		'languages/squirrel/include',
+		'languages/squirrel/sqplus',
+		'languages/squirrel/vsquirrel',
+		'languages/lua/lua-5.1.4/src'
+	]
+
+	defines = [
+		'VSCRIPT_DLL_EXPORT',
+		'LUA_MOD_CASE_INSENSITIVE',
+		'PROTECTED_THINGS_DISABLE'
+	]
+
+	libs = ['tier0', 'tier1', 'mathlib', 'vstdlib']
+	if bld.env.DEST_OS == 'darwin' and not bld.env.IOS:
+		libs += ['ICONV']
+
+	install_path = bld.env.LIBDIR
+
+	bld.shlib(
+		source   = source,
+		target   = PROJECT_NAME,
+		name     = PROJECT_NAME,
+		features = 'c cxx',
+		includes = includes,
+		defines  = defines,
+		use      = libs,
+		install_path = install_path,
+		subsystem = bld.env.MSVC_SUBSYSTEM,
+		idx      = bld.get_taskgen_count()
+	)

@@ -102,17 +102,17 @@ void CDmePicker::Activate( const CUtlVector< DmePickerInfo_t >&vec )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-void CDmePicker::OnKeyCodePressed( KeyCode code )
+void CDmePicker::OnKeyCodeTyped( KeyCode code )
 {
 	if (( code == KEY_UP ) || ( code == KEY_DOWN ) || ( code == KEY_PAGEUP ) || ( code == KEY_PAGEDOWN ))
 	{
-		KeyValues *pMsg = new KeyValues("KeyCodePressed", "code", code);
+		KeyValues *pMsg = new KeyValues("KeyCodeTyped", "code", code);
 		vgui::ipanel()->SendMessage( m_pDmeBrowser->GetVPanel(), pMsg, GetVPanel());
 		pMsg->deleteThis();
 	}
 	else
 	{
-		BaseClass::OnKeyCodePressed( code );
+		BaseClass::OnKeyCodeTyped( code );
 	}
 }
 
@@ -161,7 +161,7 @@ void CDmePicker::OnTextChanged( )
 	m_Filter.SetLength( nLength );
 	if ( nLength > 0 )
 	{
-		m_pFilterList->GetText( m_Filter.GetForModify(), nLength+1 );
+		m_pFilterList->GetText( m_Filter.Get(), nLength+1 );
 	}
 	RefreshDmeList();
 }

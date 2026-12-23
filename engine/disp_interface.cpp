@@ -1175,48 +1175,47 @@ int DispInfo_AddShadowsToMeshBuilder( CMeshBuilder& meshBuilder, DispShadowHandl
 #endif
 
 	Vector2D texCoord;
-	unsigned char c;
 	DispShadowFragmentHandle_t f = pShadowDecal->m_FirstFragment;
+	CIndexBuilder &indexBuilder = meshBuilder;
+	int nVertices = 0;
+	int nIndices = 0;
+
 	while ( f != DISP_SHADOW_FRAGMENT_HANDLE_INVALID )
 	{
 		const CDispShadowFragment& fragment = s_DispShadowFragments[f];
 		const ShadowVertex_t *pShadowVert = fragment.m_ShadowVerts;
-		
+
 		// Add in the vertices + indices, use two loops to minimize tests...
 		int i;
-		for ( i = 0; i < fragment.m_nVerts - 2; ++i, ++pShadowVert )
+		int triangleCount = fragment.m_nVerts-2;
+		indexBuilder.FastPolygon( nIndices, baseIndex, triangleCount );
+		nIndices += 3 * triangleCount;
+
+		for ( i = 0; i < triangleCount; ++i, ++pShadowVert )
 		{
 			// Transform + offset the texture coords
 			Vector2DMultiply( pShadowVert->m_ShadowSpaceTexCoord.AsVector2D(), info.m_vTexSize, texCoord );
 			texCoord += info.m_vTexOrigin;
-			c = g_pShadowMgr->ComputeDarkness( pShadowVert->m_ShadowSpaceTexCoord.z, info );
-
-			meshBuilder.Position3fv( pShadowVert->m_Position.Base() );
-			meshBuilder.Color4ub( c, c, c, c );
-			meshBuilder.TexCoord2fv( 0, texCoord.Base() );
-			meshBuilder.AdvanceVertex();
-
-			meshBuilder.FastIndex( baseIndex );
-			meshBuilder.FastIndex( i + baseIndex + 1 );
-			meshBuilder.FastIndex( i + baseIndex + 2 );
+			meshBuilder.Position3fv( nVertices, pShadowVert->m_Position.Base() );
+			meshBuilder.TexCoord3f( nVertices, 0, texCoord.x, texCoord.y, pShadowVert->m_ShadowSpaceTexCoord.z );
+			meshBuilder.TexCoord3fv( nVertices, 1, info.m_vShadowFalloffParams.Base() );
+			++nVertices;
 		}
 
 		Vector2DMultiply( pShadowVert->m_ShadowSpaceTexCoord.AsVector2D(), info.m_vTexSize, texCoord );
 		texCoord += info.m_vTexOrigin;
-		c = g_pShadowMgr->ComputeDarkness( pShadowVert->m_ShadowSpaceTexCoord.z, info );
-		meshBuilder.Position3fv( pShadowVert->m_Position.Base() );
-		meshBuilder.Color4ub( c, c, c, c );
-		meshBuilder.TexCoord2fv( 0, texCoord.Base() );
-		meshBuilder.AdvanceVertex();
+		meshBuilder.Position3fv( nVertices, pShadowVert->m_Position.Base() );
+		meshBuilder.TexCoord3f( nVertices, 0, texCoord.x, texCoord.y, pShadowVert->m_ShadowSpaceTexCoord.z );
+		meshBuilder.TexCoord3fv( nVertices, 1, info.m_vShadowFalloffParams.Base() );
 		++pShadowVert;
+		++nVertices;
 
 		Vector2DMultiply( pShadowVert->m_ShadowSpaceTexCoord.AsVector2D(), info.m_vTexSize, texCoord );
 		texCoord += info.m_vTexOrigin;
-		c = g_pShadowMgr->ComputeDarkness( pShadowVert->m_ShadowSpaceTexCoord.z, info );
-		meshBuilder.Position3fv( pShadowVert->m_Position.Base() );
-		meshBuilder.Color4ub( c, c, c, c );
-		meshBuilder.TexCoord2fv( 0, texCoord.Base() );
-		meshBuilder.AdvanceVertex();
+		meshBuilder.Position3fv( nVertices, pShadowVert->m_Position.Base() );
+		meshBuilder.TexCoord3f( nVertices, 0, texCoord.x, texCoord.y, pShadowVert->m_ShadowSpaceTexCoord.z );
+		meshBuilder.TexCoord3fv( nVertices, 1, info.m_vShadowFalloffParams.Base() );
+		++nVertices;
 
 		baseIndex += fragment.m_nVerts;
 		f = s_DispShadowFragments.Next(f);
@@ -1226,6 +1225,9 @@ int DispInfo_AddShadowsToMeshBuilder( CMeshBuilder& meshBuilder, DispShadowHandl
 		vertCount += fragment.m_nVerts;
 #endif
 	}
+
+	meshBuilder.AdvanceVertices( nVertices );
+	meshBuilder.AdvanceIndices( nIndices );
 
 #ifdef _DEBUG
 	Assert( triCount == pShadowDecal->m_nTris );
@@ -1442,7 +1444,7 @@ void DispInfo_RenderList( int nSortGroup, SurfaceHandle_t *pList, int listCount,
 	bool bFlashlightMask = !( (flags & DRAWWORLDLISTS_DRAW_REFRACTION ) || (flags & DRAWWORLDLISTS_DRAW_REFLECTION ));
 
 	// Draw flashlight lighting for displacements
-	g_pShadowMgr->RenderFlashlights( bFlashlightMask );
+	g_pShadowMgr->RenderFlashlights( bFlashlightMask, false );
 
 	// Draw overlays
 	OverlayMgr()->RenderOverlays( nSortGroup );
@@ -1459,7 +1461,8 @@ void DispInfo_RenderList( int nSortGroup, SurfaceHandle_t *pList, int listCount,
 	g_pShadowMgr->DrawFlashlightDecalsOnDisplacements( nSortGroup, visibleDisps, nVisibleDisps, bFlashlightMask );
 
 	// draw shadows
-	g_pShadowMgr->RenderShadows();
+	CMatRenderContextPtr pRenderContext( materials );
+	g_pShadowMgr->RenderShadows( pRenderContext );
 	g_pShadowMgr->ClearShadowRenderList();
 
 	// Debugging rendering..

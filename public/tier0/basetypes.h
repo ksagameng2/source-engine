@@ -24,6 +24,16 @@
 #define DLLExtTokenPaste2(x) DLLExtTokenPaste(x)
 #define DLL_EXT_STRING DLLExtTokenPaste2( _DLL_EXT )
 
+#ifndef schema
+#define schema namespace ValveSchemaMarker {}
+#endif
+
+#ifdef COMPILING_SCHEMA
+#define UNSCHEMATIZED_METHOD( x )
+#else
+#define UNSCHEMATIZED_METHOD( x ) x
+#endif
+
 
 #include "protected_things.h"
 
@@ -142,7 +152,14 @@ T Max( T const &val1, T const &val2 )
 #endif
 
 
-#ifndef DONT_DEFINE_BOOL // Needed for Cocoa stuff to compile.
+#if defined( TOMT ) && defined( APPLE ) && !defined( __OBJC__ )
+// Preserve the D3D9 BOOL ABI in engine C++. The Objective-C runtime uses its own BOOL.
+#define BOOL ObjCRuntimeBool
+#include <objc/runtime.h>
+#include <objc/message.h>
+#undef BOOL
+typedef int BOOL;
+#elif !defined( DONT_DEFINE_BOOL )
 typedef int BOOL;
 #endif
 
@@ -292,6 +309,26 @@ struct Rect_t
 	int width, height;
 };
 
+struct Rect3D_t
+{
+	int x, y, z;
+	int width, height, depth;
+
+	Rect3D_t( int nX, int nY, int nZ, int nWidth, int nHeight, int nDepth )
+	{
+		x = nX;
+		y = nY;
+		z = nZ;
+		width = nWidth;
+		height = nHeight;
+		depth = nDepth;
+	}
+
+	Rect3D_t( void )
+	{
+	}
+};
+
 
 //-----------------------------------------------------------------------------
 // Interval, used by soundemittersystem + the game
@@ -373,6 +410,7 @@ protected:
 #define DECLARE_HANDLE_32BIT(name)	typedef CIntHandle32< struct name##__handle * > name;
 
 #define DECLARE_POINTER_HANDLE(name) struct name##__ { int unused; }; typedef struct name##__ *name
+#define DECLARE_DERIVED_POINTER_HANDLE( _name, _basehandle ) struct _name##__ : public _basehandle##__ {}; typedef struct _name##__ *_name
 #define FORWARD_DECLARE_HANDLE(name) typedef struct name##__ *name
 
 // @TODO: Find a better home for this
@@ -412,6 +450,23 @@ protected:
 	inline Type  operator++( Type &a, int ) { Type t = a; ++a; return t; } \
 	inline Type  operator--( Type &a, int ) { Type t = a; --a; return t; }
 
+	
+// Max 2 player splitscreen in portal (don't merge this back), saves a bunch of memory [8/31/2010 tom]
+#define MAX_SPLITSCREEN_CLIENT_BITS 1
+// this should == MAX_JOYSTICKS in InputEnums.h
+#define MAX_SPLITSCREEN_CLIENTS	( 1 << MAX_SPLITSCREEN_CLIENT_BITS ) // 2
+
 #include "tier0/valve_on.h"
+
+#ifndef imax
+inline int imax( int x, int y ) { return (x > y) ? x : y; }
+#endif
+#ifndef isel
+inline int isel( int c, int a, int b ) { return (c >= 0) ? a : b; }
+#endif
+#ifndef ieqsel
+inline int ieqsel( int x, int y, int a, int b ) { return (x == y) ? a : b; }
+inline unsigned ieqsel( unsigned x, unsigned y, unsigned a, unsigned b ) { return (x == y) ? a : b; }
+#endif
 
 #endif // BASETYPES_H

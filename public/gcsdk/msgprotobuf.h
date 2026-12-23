@@ -22,7 +22,10 @@
 #pragma warning(push)
 #pragma warning( disable:4512 )
 #include <tier0/valve_minmax_off.h>
+#pragma push_macro("null")
+#undef null
 #include "steammessages.pb.h"
+#pragma pop_macro("null")
 #include <tier0/valve_minmax_on.h>
 #pragma warning(pop)
 

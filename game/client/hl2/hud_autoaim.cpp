@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -45,7 +45,7 @@ class CHUDAutoAim : public CHudElement, public vgui::Panel
 	DECLARE_CLASS_SIMPLE( CHUDAutoAim, vgui::Panel );
 public:
 	CHUDAutoAim( const char *pElementName );
-	virtual ~CHUDAutoAim( void );
+	virtual ~CHUDAutoAim();
 
 	void ApplySchemeSettings( IScheme *scheme );
 	void Init( void );
@@ -80,32 +80,30 @@ DECLARE_HUDELEMENT( CHUDAutoAim );
 CHUDAutoAim::CHUDAutoAim( const char *pElementName ) :
 	CHudElement( pElementName ), BaseClass( NULL, "HUDAutoAim" )
 {
-	vgui::Panel *pParent = g_pClientMode->GetViewport();
+	vgui::Panel *pParent = GetClientMode()->GetViewport();
 	SetParent( pParent );
 	SetHiddenBits( HIDEHUD_CROSSHAIR );
 
 	m_textureID_ActiveReticle = -1;
 	m_textureID_FixedReticle = -1;
 }
-
-CHUDAutoAim::~CHUDAutoAim( void )
+CHUDAutoAim::~CHUDAutoAim()
 {
-	if ( vgui::surface() )
+	// Try not to leave crap lying around
+	if ( surface() )
 	{
 		if ( m_textureID_ActiveReticle != -1 )
 		{
-			vgui::surface()->DestroyTextureID( m_textureID_ActiveReticle );
+			surface()->DestroyTextureID( m_textureID_ActiveReticle );
 			m_textureID_ActiveReticle = -1;
 		}
-
 		if ( m_textureID_FixedReticle != -1 )
 		{
-			vgui::surface()->DestroyTextureID( m_textureID_FixedReticle );
+			surface()->DestroyTextureID( m_textureID_FixedReticle );
 			m_textureID_FixedReticle = -1;
 		}
 	}
 }
-
 
 void CHUDAutoAim::ApplySchemeSettings( IScheme *scheme )
 {
@@ -126,17 +124,18 @@ void CHUDAutoAim::VidInit( void )
 	SetAlpha( 255 );
 	Init();
 
+#if !defined( PORTAL2 )
 	if ( m_textureID_ActiveReticle == -1 )
 	{
 		m_textureID_ActiveReticle = vgui::surface()->CreateNewTextureID();
 		vgui::surface()->DrawSetTextureFile( m_textureID_ActiveReticle, "vgui/hud/autoaim", true, false );
 	}
-
 	if ( m_textureID_FixedReticle == -1 )
 	{
 		m_textureID_FixedReticle = vgui::surface()->CreateNewTextureID();
 		vgui::surface()->DrawSetTextureFile( m_textureID_FixedReticle, "vgui/hud/xbox_reticle", true, false );
 	}
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -146,16 +145,14 @@ void CHUDAutoAim::VidInit( void )
 //-----------------------------------------------------------------------------
 bool CHUDAutoAim::ShouldDraw( void )
 {	
-#ifndef HL1_CLIENT_DLL
-	C_BaseHLPlayer *pLocalPlayer = (C_BaseHLPlayer *)C_BasePlayer::GetLocalPlayer();
+	C_BaseHLPlayer *pLocalPlayer = dynamic_cast< C_BaseHLPlayer* >( C_BasePlayer::GetLocalPlayer() );
 	if ( pLocalPlayer )
 	{
-		if( !pLocalPlayer->m_HL2Local.m_bDisplayReticle )
+		if ( !pLocalPlayer->m_HL2Local.m_bDisplayReticle )
 		{
 			return false;
 		}
 	}
-#endif
 
 	return ( (hud_draw_fixed_reticle.GetBool() || hud_draw_active_reticle.GetBool()) && CHudElement::ShouldDraw() && !engine->IsDrawingLoadingImage() );
 }
@@ -177,7 +174,7 @@ void CHUDAutoAim::OnThink()
 	BaseClass::OnThink();
 
 	// Get the HL2 player
-	C_BaseHLPlayer *pLocalPlayer = (C_BaseHLPlayer *)C_BasePlayer::GetLocalPlayer();
+	C_BaseHLPlayer *pLocalPlayer = dynamic_cast< C_BaseHLPlayer* >( C_BasePlayer::GetLocalPlayer() );
 	if ( pLocalPlayer == NULL )
 	{
 		// Just turn the autoaim crosshair off.
@@ -318,7 +315,7 @@ void CHUDAutoAim::OnThink()
 			Vector vecGoal( goalx, goaly, 0 );
 			Vector vecDir = vecGoal - m_vecPos;
 			float flDistRemaining = VectorNormalize( vecDir );
-			m_vecPos += vecDir * min(flDistRemaining, (speed * gpGlobals->frametime) );
+			m_vecPos += vecDir * MIN(flDistRemaining, (speed * gpGlobals->frametime) );
 
 			// Lerp and Clamp scale
 			float scaleDelta = fabs( goalscale - m_scale );
@@ -452,12 +449,12 @@ void CHUDAutoAim::Paint()
 		vert[3].Init( Vector2D( xCenter + xMod, yCenter - yMod ), uv22 );
 
 		Color	clr;
-		clr = gHUD.m_clrNormal;
+		clr = GetHud().m_clrNormal;
 		int r,g,b,a;
 		clr.GetColor( r,g,b,a );
 
-		C_BaseHLPlayer *pLocalPlayer = (C_BaseHLPlayer *)C_BasePlayer::GetLocalPlayer();
-		if( pLocalPlayer && pLocalPlayer->m_HL2Local.m_hAutoAimTarget.Get() )
+		C_BaseHLPlayer *pLocalPlayer = dynamic_cast< C_BaseHLPlayer* >( C_BasePlayer::GetLocalPlayer() );
+		if ( pLocalPlayer && pLocalPlayer->m_HL2Local.m_hAutoAimTarget.Get() )
 		{
 			r = 250; 
 			g = 138;

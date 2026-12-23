@@ -1,3 +1,5 @@
+// ALL SKIP STATEMENTS THAT AFFECT THIS SHADER!!!
+// defined $LIGHTING_PREVIEW && defined $FASTPATH && $LIGHTING_PREVIEW && $FASTPATH
 #include "shaderlib/cshader.h"
 class cloak_blended_pass_vs20_Static_Index
 {
@@ -17,13 +19,15 @@ public:
 	}
 	void SetBUMPMAP( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nBUMPMAP = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bBUMPMAP = true;
 #endif
 	}
 public:
-	cloak_blended_pass_vs20_Static_Index( )
+	// CONSTRUCTOR
+	cloak_blended_pass_vs20_Static_Index( IShaderShadow *pShaderShadow, IMaterialVar **params )
 	{
 #ifdef _DEBUG
 		m_bBUMPMAP = false;
@@ -60,6 +64,7 @@ public:
 	}
 	void SetCOMPRESSED_VERTS( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nCOMPRESSED_VERTS = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bCOMPRESSED_VERTS = true;
@@ -81,13 +86,15 @@ public:
 	}
 	void SetSKINNING( bool i )
 	{
+		Assert( ( i ? 1 : 0 ) >= 0 && ( i ? 1 : 0 ) <= 1 );
 		m_nSKINNING = i ? 1 : 0;
 #ifdef _DEBUG
 		m_bSKINNING = true;
 #endif
 	}
 public:
-	cloak_blended_pass_vs20_Dynamic_Index()
+	// CONSTRUCTOR
+	cloak_blended_pass_vs20_Dynamic_Index( IShaderDynamicAPI *pShaderAPI )
 	{
 #ifdef _DEBUG
 		m_bCOMPRESSED_VERTS = false;
@@ -110,3 +117,29 @@ public:
 	}
 };
 #define shaderDynamicTest_cloak_blended_pass_vs20 vsh_forgot_to_set_dynamic_COMPRESSED_VERTS + vsh_forgot_to_set_dynamic_SKINNING + 0
+
+static const ShaderComboInformation_t s_DynamicComboArray_cloak_blended_pass_vs20[2] = 
+{
+	{ "COMPRESSED_VERTS", 0, 1 },
+	{ "SKINNING", 0, 1 },
+};
+
+static const ShaderComboInformation_t s_StaticComboArray_cloak_blended_pass_vs20[1] = 
+{
+	{ "BUMPMAP", 0, 1 },
+};
+static const ShaderComboSemantics_t cloak_blended_pass_vs20_combos =
+{
+	"cloak_blended_pass_vs20", s_DynamicComboArray_cloak_blended_pass_vs20, 2, s_StaticComboArray_cloak_blended_pass_vs20, 1 
+};
+
+class ConstructMe_cloak_blended_pass_vs20
+{
+public:
+	ConstructMe_cloak_blended_pass_vs20()
+	{
+		GetShaderDLL()->AddShaderComboInformation( &cloak_blended_pass_vs20_combos );
+	}
+};
+
+static ConstructMe_cloak_blended_pass_vs20 s_ConstructMe_cloak_blended_pass_vs20;

@@ -1,0 +1,6 @@
+CFG( version, INT, uint32 )
+CFG( joy_pitchsensitivity, FLOAT, float )
+CFG( joy_yawsensitivity, FLOAT, float )
+CFG( joy_cfg_preset, INT, uint8 )
+CFG( joy_cfg_custom_bindingsA, INT, uint32 )
+CFG( joy_cfg_custom_bindingsB, INT, uint32 )

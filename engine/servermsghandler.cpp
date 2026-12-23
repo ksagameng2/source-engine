@@ -41,6 +41,7 @@
 #include "GameUI/IGameUI.h"
 #include "cl_demo.h"
 #include "cdll_engine_int.h"
+#include "paint.h"
 
 #if defined( REPLAY_ENABLED )
 #include "replay/ienginereplay.h"
@@ -144,11 +145,6 @@ void CClientState::FileReceived( const char * fileName, unsigned int transferID 
 #ifndef _XBOX
 	// check if the client donwload manager requested this file
 	CL_FileReceived( fileName, transferID );
-	// notify client dll
-	if ( g_ClientDLL )
-	{
-		g_ClientDLL->FileReceived( fileName, transferID );
-	}
 #endif
 }
 
@@ -266,7 +262,7 @@ void CClientState::Disconnect( const char *pszReason, bool bShowMainMenu )
 	// notify game ui dll of out-of-in-game status
 	EngineVGui()->NotifyOfServerDisconnect();
 
-	if (bShowMainMenu && !engineClient->IsDrawingLoadingImage() && (cl.demonum == -1))
+	if (bShowMainMenu && !engineClient->IsDrawingLoadingImage() && (GetBaseLocalClient().demonum == -1))
 	{
 		// we're not in the middle of loading something, so show the UI
 		if ( EngineVGui() )
@@ -278,7 +274,7 @@ void CClientState::Disconnect( const char *pszReason, bool bShowMainMenu )
 	HostState_OnClientDisconnected();
 
 	// if we played a demo from the startdemos list, play next one
-	if (cl.demonum != -1)
+	if (GetBaseLocalClient().demonum != -1)
 	{
 		CL_NextDemo();
 	}
@@ -471,7 +467,7 @@ bool CClientState::ProcessVoiceInit( SVC_VoiceInit *msg )
 	}
 	else
 	{
-		Voice_Init( msg->m_szVoiceCodec, msg->m_nSampleRate );
+		Voice_Init( msg->m_szVoiceCodec );
 	}
 #endif
 	return true;
@@ -482,26 +478,38 @@ ConVar voice_debugfeedback( "voice_debugfeedback", "0" );
 bool CClientState::ProcessVoiceData( SVC_VoiceData *msg )
 {
 	char chReceived[4096];
-	int bitsRead = msg->m_DataIn.ReadBitsClamped( chReceived, msg->m_nLength );
+	int nBytes = Bits2Bytes( msg->m_nLength );
+	nBytes = MIN( nBytes, sizeof( chReceived ) );
+	msg->m_DataIn.ReadBits( chReceived, msg->m_nLength );
 
-#if defined ( _X360 )
+#if defined ( _GAMECONSOLE )
 	DWORD dwLength = msg->m_nLength;
 	XUID xuid = msg->m_xuid;
-	Audio_GetXVoice()->PlayIncomingVoiceData( xuid, (byte*)chReceived, dwLength );
+	
+	FOR_EACH_VALID_SPLITSCREEN_PLAYER( i )
+	{
+		if ( msg->m_nFromClient == GetLocalClient( i ).m_nPlayerSlot )
+			return true;
+	}
+	
+	Audio_GetXVoice()->PlayIncomingVoiceData( xuid, (byte*)chReceived, dwLength, msg->m_bAudible );
+	if ( voice_debugfeedback.GetBool() )
+	{
+		Msg( "%f Received voice from: %d [%d bytes]\n", realtime, msg->m_nFromClient + 1, dwLength );
+	}
+	return true;
+#endif
 
+#if !defined( NO_VOICE )
 	if ( voice_debugfeedback.GetBool() )
 	{
 		Msg( "Received voice from: %d\n", msg->m_nFromClient + 1 );
 	}
 
-	return true;
-#endif
-
-#if !defined( NO_VOICE )//#ifndef _XBOX
 	int iEntity = msg->m_nFromClient + 1;
 	if ( iEntity == (m_nPlayerSlot + 1) )
 	{ 
-		Voice_LocalPlayerTalkingAck();
+		Voice_LocalPlayerTalkingAck( m_nSplitScreenSlot );
 	}
 
 	player_info_t playerinfo;
@@ -510,23 +518,8 @@ bool CClientState::ProcessVoiceData( SVC_VoiceData *msg )
 	if ( Q_strlen( cl_voice_filter.GetString() ) > 0 && Q_strstr( playerinfo.name, cl_voice_filter.GetString() ) == NULL )
 		return true;
 
-#if defined( REPLAY_ENABLED )
-	extern IEngineClientReplay *g_pEngineClientReplay;
-	bool bInReplay = engineClient->IsPlayingDemo() && g_pEngineClientReplay && g_pEngineClientReplay->IsPlayingReplayDemo();
-
-	if ( replay_voice_during_playback == NULL )
-	{
-		replay_voice_during_playback = g_pCVar->FindVar( "replay_voice_during_playback" );
-		Assert( replay_voice_during_playback != NULL );
-	}
-
-	// Don't play back voice data during replay unless the client specified it to.
-	if ( bInReplay && replay_voice_during_playback && !replay_voice_during_playback->GetBool() )
-		return true;
-#endif
-
 	// Data length can be zero when the server is just acking a client's voice data.
-	if ( bitsRead == 0 )
+	if ( nBytes == 0 )
 		return true;
 
 	if ( !Voice_Enabled() )
@@ -551,14 +544,14 @@ bool CClientState::ProcessVoiceData( SVC_VoiceData *msg )
 	}
 
 	// Give the voice engine the data (it in turn gives it to the mixer for the sound engine).
-	Voice_AddIncomingData( nChannel, chReceived, Bits2Bytes( bitsRead ), m_nCurrentSequence );
+	Voice_AddIncomingData( nChannel, chReceived, nBytes, m_nCurrentSequence );
 #endif
 	return true;
 };
 
 bool CClientState::ProcessPrefetch( SVC_Prefetch *msg )
 {
-	char const *soundname = cl.GetSoundName( msg->m_nSoundIndex );
+	char const *soundname = GetBaseLocalClient().GetSoundName( msg->m_nSoundIndex );
 	if ( soundname && soundname [ 0 ] )
 	{
 		EngineSoundClient()->PrefetchSound( soundname );
@@ -810,7 +803,12 @@ bool CClientState::ProcessEntityMessage(SVC_EntityMessage *msg)
 
 	if ( !entity )
 	{
-		// message was send to use, even we don't have this entity TODO change that on server side
+		int idx = queuedmessage.AddToTail();
+		CQueuedEntityMessage *pMessage = &queuedmessage[idx];
+		pMessage->m_iEntity = msg->m_nEntityIndex;
+		pMessage->m_msg = *msg;
+		Q_memset( pMessage->m_entityData, 0, sizeof( pMessage->m_entityData ) );
+		msg->m_DataIn.ReadBitsClamped( pMessage->m_entityData, msg->m_nLength );
 		return true;
 	}
 
@@ -831,6 +829,8 @@ bool CClientState::ProcessEntityMessage(SVC_EntityMessage *msg)
 
 bool CClientState::ProcessPacketEntities( SVC_PacketEntities *msg )
 {
+	CL_PreprocessEntities(); // setup client prediction
+
 	if ( !msg->m_bIsDelta )
 	{
 		// Delta too old or is initial message
@@ -852,9 +852,6 @@ bool CClientState::ProcessPacketEntities( SVC_PacketEntities *msg )
 			return true;
 		}
 
-		// Preprocessing primarily does client prediction. So if we're processing deltas--do it
-		// otherwise, we're about to be told exactly what the state of everything is--so skip it.
-		CL_PreprocessEntities(); // setup client prediction
 	}
 	
 	TRACE_PACKET(( "CL Receive (%d <-%d)\n", m_nCurrentSequence, msg->m_nDeltaFrom ));
@@ -884,11 +881,11 @@ bool CClientState::ProcessTempEntities( SVC_TempEntities *msg )
 {
 	bool bReliable = false;
 
-	float fire_time = cl.GetTime();
+	float fire_time = GetBaseLocalClient().GetTime();
 
 #ifndef _XBOX
 	// delay firing temp ents by cl_interp in multiplayer or demoplayback
-	if ( cl.m_nMaxClients > 1 || demoplayer->IsPlayingBack() )
+	if ( GetBaseLocalClient().m_nMaxClients > 1 || demoplayer->IsPlayingBack() )
 	{
 		float flInterpAmount = GetClientInterpAmount();
 		fire_time += flInterpAmount;
@@ -970,7 +967,7 @@ bool CClientState::ProcessTempEntities( SVC_TempEntities *msg )
 		}
 
 		// Add a slot
-		ei = &cl.events[ cl.events.AddToTail() ];
+		ei = &GetBaseLocalClient().events[ GetBaseLocalClient().events.AddToTail() ];
 
 		Assert( ei );
 
@@ -985,6 +982,27 @@ bool CClientState::ProcessTempEntities( SVC_TempEntities *msg )
 		// deltaBitsReader.ReadNextPropIndex reads uint32s, so make sure we alloc in 4-byte chunks.
 		ei->pData			= new byte[ ALIGN_VALUE( size, 4 ) ]; // copy raw data
 		Q_memcpy( ei->pData, data, size );
+	}
+
+	return true;
+}
+
+bool CClientState::ProcessPaintmapData( SVC_PaintmapData *msg )
+{
+	int nDword = ( Bits2Bytes( msg->m_nLength ) + 3 ) / 4;
+	CUtlVector< uint32 > data;
+	data.SetCount( nDword );
+
+	msg->m_DataIn.ReadBits( data.Base(), msg->m_nLength );
+
+	//handle endian issue between platforms
+	CByteswap swap;
+	swap.ActivateByteSwapping( !CByteswap::IsMachineBigEndian() );
+	swap.SwapBufferToTargetEndian( data.Base(), data.Base(), nDword );
+
+	if ( data.Count() > 0 )
+	{
+		g_PaintManager.LoadPaintmapDataRLE( data );
 	}
 
 	return true;

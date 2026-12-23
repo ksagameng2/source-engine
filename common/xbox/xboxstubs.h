@@ -43,6 +43,10 @@
 #define XBOX_MINBORDERSAFE			0
 #define XBOX_MAXBORDERSAFE			0
 
+#ifndef GPU_RESOLVE_ALIGNMENT
+#define GPU_RESOLVE_ALIGNMENT 8
+#endif
+
 typedef enum
 {
 	XK_NULL,
@@ -225,11 +229,25 @@ FORCEINLINE	int				XBX_GetPrimaryUserId() { return 0; }
 FORCEINLINE	void			XBX_SetPrimaryUserId( DWORD idx ) {}
 FORCEINLINE	int				XBX_GetStorageDeviceId() { return 0; }
 FORCEINLINE	void			XBX_SetStorageDeviceId( DWORD idx ) {}
+FORCEINLINE int XBX_GetNumGameUsers() { return 1; }
+FORCEINLINE int XBX_GetUserId( DWORD slot ) { return (int)slot; }
+FORCEINLINE bool XBX_GetPrimaryUserIsGuest() { return false; }
+FORCEINLINE DWORD XBX_GetStorageDeviceId( DWORD user ) { return 0; }
+FORCEINLINE void XBX_SetStorageDeviceId( DWORD user, DWORD device ) {}
+FORCEINLINE int XBX_DescribeStorageDevice( DWORD device ) { return 0; }
 FORCEINLINE const char		*XBX_GetLanguageString() { return ""; }
 FORCEINLINE bool			XBX_IsLocalized() { return false; }
+FORCEINLINE bool			XBX_IsAudioLocalized() { return false; }
+FORCEINLINE int				XBX_GetUserId( int nSlot ) { return nSlot; }
+FORCEINLINE int				XBX_GetSlotByUserId( int idx ) { return idx; }
+FORCEINLINE void			XBX_SetUserId( int nSlot, int idx ) {}
 
 #define XCONTENT_MAX_DISPLAYNAME_LENGTH	128
 #define XCONTENT_MAX_FILENAME_LENGTH	42
+#define MAX_RICHPRESENCE_SIZE 64
+#ifndef DLC_LICENSE_ID
+#define DLC_LICENSE_ID(mask) 0
+#endif
 
 #define XBX_INVALID_STORAGE_ID ((DWORD) -1)
 #define XBX_STORAGE_DECLINED ((DWORD) -2)

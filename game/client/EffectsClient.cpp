@@ -1,11 +1,11 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Utility code.
 //
 // $NoKeywords: $
 //=============================================================================//
 #include "cbase.h"
-#include "IEffects.h"
+#include "ieffects.h"
 #include "fx.h"
 #include "c_te_legacytempents.h"
 

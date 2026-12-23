@@ -12,70 +12,114 @@ token_list = [
 
 match_statement = re.compile(r'\[.*\]')
 
-def compute_statement( defines, statement ):
-	vars = {}
-	for define in defines:
-		d=define.split('=')[0]
-		vars.update({d:True})
+def compute_statement(defines, statement):
+    vars = {define.split('=')[0]: True for define in defines}
 
-	def t( op ):
-		if op == '1': return True
-		elif op == '0': return False
-		elif op not in vars: return False
+    original = statement
+    statement = re.sub(r'[\[\]\s$]', '', statement)
 
-		return vars[op]
+    # Tokenize the statement.
+    pattern = re.compile(r'&&|\|\||!|\(|\)|[A-Za-z0-9_]+')
 
-	pos = 0
+    tokens = []
+    pos = 0
 
-	statement = re.sub(r'\[|\]| |\$', '', statement)
+    while pos < len(statement):
+        match = pattern.match(statement, pos)
 
-	l = []
+        if not match:
+            raise ValueError(
+                f"Invalid VPC token at position {pos}: "
+                f"{statement[pos:]!r} in {original!r}"
+            )
 
-	final = True
-	final_init = False
+        tokens.append(match.group(0))
+        pos = match.end()
 
-	while pos < len(statement):
-		for token in token_list:
-			r = token.search(statement, pos)
-			if r and r.start() == pos:
-				l += [r.group(0)]
-				pos = r.end()
+    pos = 0
 
-	k = 0
-	for i in range(len(l)):
-		j = i-k
-		if l[j] == '!' and j+1 < len(l):
-			df = l[j+1]
-			if df in vars:
-				vars[df] = not vars[df]
-			else: vars.update({df:True})
-			del l[j]
-			k += 1
+    def peek():
+        return tokens[pos] if pos < len(tokens) else None
 
-	k = 0
-	for i in range(len(l)):
-		j = i-k
-		if l[j] == '&&' and j+1 < len(l) and j-1 >= 0:
-			val = 0
-			if t(l[j-1]) and t(l[j+1]):
-				val = 1
-			del l[j+1], l[j], l[j-1]
-			l.insert(j, str(val))
-			k += 2
+    def consume():
+        nonlocal pos
 
-	k = 0
-	for i in range(len(l)):
-		j = i-k
-		if l[j] == '||' and j+1 < len(l) and j-1 >= 0:
-			val = 0
-			if t(l[j-1]) or t(l[j+1]):
-				val = 1
-			del l[j+1], l[j], l[j-1]
-			l.insert(j, str(val))
-			k += 2
+        if pos >= len(tokens):
+            raise ValueError(
+                f"Unexpected end of VPC statement: {original!r}"
+            )
 
-	return t(l[0])
+        token = tokens[pos]
+        pos += 1
+        return token
 
+    # Identifiers, constants and parenthesized expressions.
+    def parse_primary():
+        token = consume()
+
+        if token == '(':
+            value = parse_or()
+
+            if consume() != ')':
+                raise ValueError(
+                    f"Expected ')' in {original!r}"
+                )
+
+            return value
+
+        if token == '1':
+            return True
+
+        if token == '0':
+            return False
+
+        if re.fullmatch(r'[A-Za-z0-9_]+', token):
+            return vars.get(token, False)
+
+        raise ValueError(
+            f"Unexpected token {token!r} in {original!r}"
+        )
+
+    # Logical NOT.
+    def parse_not():
+        if peek() == '!':
+            consume()
+            return not parse_not()
+
+        return parse_primary()
+
+    # Logical AND.
+    def parse_and():
+        value = parse_not()
+
+        while peek() == '&&':
+            consume()
+            rhs = parse_not()
+            value = value and rhs
+
+        return value
+
+    # Logical OR.
+    def parse_or():
+        value = parse_and()
+
+        while peek() == '||':
+            consume()
+            rhs = parse_and()
+            value = value or rhs
+
+        return value
+
+    result = parse_or()
+
+    if pos != len(tokens):
+        raise ValueError(
+            f"Unexpected remaining tokens: "
+            f"{tokens[pos:]} in {original!r}"
+        )
+
+    return result
+	
 def project_key(l):
 	for k in l.keys():
 		if '$Project' in k:

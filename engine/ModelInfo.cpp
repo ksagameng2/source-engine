@@ -114,13 +114,7 @@ public:
 	virtual int GetModelIndex( const char *name ) const;
 	virtual int GetModelClientSideIndex( const char *name ) const;
 
-	virtual bool RegisterModelLoadCallback( int modelindex, IModelLoadCallback* pCallback, bool bCallImmediatelyIfLoaded );
-	virtual void UnregisterModelLoadCallback( int modelindex, IModelLoadCallback* pCallback );
 	virtual bool IsDynamicModelLoading( int modelIndex );
-	virtual void AddRefDynamicModel( int modelIndex );
-	virtual void ReleaseDynamicModel( int modelIndex );
-
-	virtual void OnLevelChange();
 
 	virtual const char *GetModelName( const model_t *model ) const;
 	virtual void GetModelBounds( const model_t *model, Vector& mins, Vector& maxs ) const;
@@ -132,7 +126,6 @@ public:
 	virtual bool IsTranslucent( const model_t *model ) const;
 	virtual bool IsModelVertexLit( const model_t *model ) const;
 	virtual bool IsTranslucentTwoPass( const model_t *model ) const;
-	virtual void RecomputeTranslucency( const model_t *model, int nSkin, int nBody, void /*IClientRenderable*/ *pClientRenderable, float fInstanceAlphaModulate);
 	virtual int	GetModelMaterialCount( const model_t *model ) const;
 	virtual void GetModelMaterials( const model_t *model, int count, IMaterial** ppMaterials );
 	virtual void GetIlluminationPoint( const model_t *model, IClientRenderable *pRenderable, const Vector& origin, 
@@ -150,7 +143,10 @@ public:
 	virtual const studiohdr_t *FindModel( const studiohdr_t *pStudioHdr, void **cache, char const *modelname ) const;
 	virtual const studiohdr_t *FindModel( void *cache ) const;
 	virtual virtualmodel_t *GetVirtualModel( const studiohdr_t *pStudioHdr ) const;
-	virtual byte *GetAnimBlock( const studiohdr_t *pStudioHdr, int iBlock ) const;
+	virtual byte *GetAnimBlock( const studiohdr_t *pStudioHdr, int iBlock, bool preloadIfMissing ) const;
+	virtual bool HasAnimBlockBeenPreloaded( const studiohdr_t *pStudioHdr, int nBlock ) const;
+	virtual bool UsesStaticLighting( const model_t *model ) const;
+	virtual KeyValues *GetModelKeyValues( const model_t *pModel );
 
 	byte *LoadAnimBlock( model_t *model, const studiohdr_t *pStudioHdr, int iBlock, cache_user_t *cache ) const;
 
@@ -183,8 +179,6 @@ protected:
 	static int NETDYNAMIC_TO_MODEL( int i ) { return i >= 0 ? (-2 - (i*2)) : -1; }
 	static int MODEL_TO_CLIENTSIDE( int i ) { return ( i <= -2 && (i & 1) ) ? (-2 - i) >> 1 : -1; }
 	static int MODEL_TO_NETDYNAMIC( int i ) { return ( i <= -2 && !(i & 1) ) ? (-2 - i) >> 1 : -1; }
-
-	model_t *LookupDynamicModel( int i );
 
 	virtual INetworkStringTable *GetDynamicModelStringTable() const = 0;
 	virtual int LookupPrecachedModelIndex( const char *name ) const = 0;
@@ -277,121 +271,12 @@ int CModelInfo::GetModelClientSideIndex( const char *name ) const
 	return -1;
 }
 
-model_t *CModelInfo::LookupDynamicModel( int i )
-{
-	Assert( IsDynamicModelIndex( i ) );
-	if ( IsClientOnlyModelIndex( i ) )
-	{
-		UtlHashHandle_t h = (UtlHashHandle_t) MODEL_TO_CLIENTSIDE( i );
-		return m_ClientDynamicModels.IsValidHandle( h ) ? m_ClientDynamicModels[ h ] : NULL;
-	}
-	else
-	{
-		int netidx = MODEL_TO_NETDYNAMIC( i );
-		if ( m_NetworkedDynamicModels.IsValidIndex( netidx ) && m_NetworkedDynamicModels[ netidx ] )
-			return m_NetworkedDynamicModels[ netidx ];
-
-		INetworkStringTable *pTable = GetDynamicModelStringTable();
-		if ( pTable && (uint) netidx < (uint) pTable->GetNumStrings() )
-		{
-			GrowNetworkedDynamicModels( netidx );
-			const char *name = pTable->GetString( netidx );
-
-#if defined( DEMO_BACKWARDCOMPATABILITY ) && !defined( SWDS )
-			// dynamic model tables in old system did not have a full path with "models/" prefix
-			char fixupBuf[MAX_PATH];
-			if ( V_strnicmp( name, "models/", 7 ) != 0 && demoplayer && demoplayer->IsPlayingBack() && demoplayer->GetProtocolVersion() < PROTOCOL_VERSION_20 )
-			{
-				V_snprintf( fixupBuf, MAX_PATH, "models/%s", name );
-				name = fixupBuf;
-			}
-#endif
-
-			model_t *pModel = modelloader->GetDynamicModel( name, false );
-			m_NetworkedDynamicModels[ netidx ] = pModel;
-			return pModel;
-		}
-
-		return NULL;
-	}
-}
-
-
-bool CModelInfo::RegisterModelLoadCallback( int modelIndex, IModelLoadCallback* pCallback, bool bCallImmediatelyIfLoaded )
-{
-	const model_t *pModel = GetModel( modelIndex );
-	Assert( pModel );
-	if ( pModel && IsDynamicModelIndex( modelIndex ) )
-	{
-		return modelloader->RegisterModelLoadCallback( const_cast< model_t *>( pModel ), IsClientOnlyModelIndex( modelIndex ), pCallback, bCallImmediatelyIfLoaded );
-	}
-	else if ( pModel && bCallImmediatelyIfLoaded )
-	{
-		pCallback->OnModelLoadComplete( pModel );
-		return true;
-	}
-	return false;
-}
-
-void CModelInfo::UnregisterModelLoadCallback( int modelIndex, IModelLoadCallback* pCallback )
-{
-	if ( modelIndex == -1 )
-	{
-		modelloader->UnregisterModelLoadCallback( NULL, false, pCallback );
-		modelloader->UnregisterModelLoadCallback( NULL, true, pCallback );
-	}
-	else if ( IsDynamicModelIndex( modelIndex ) )
-	{
-		const model_t *pModel = LookupDynamicModel( modelIndex );
-		Assert( pModel );
-		if ( pModel )
-		{
-			modelloader->UnregisterModelLoadCallback( const_cast< model_t *>( pModel ), IsClientOnlyModelIndex( modelIndex ), pCallback );
-		}
-	}
-}
-
-
 bool CModelInfo::IsDynamicModelLoading( int modelIndex )
 {
-	model_t *pModel = LookupDynamicModel( modelIndex );
-	return pModel && modelloader->IsDynamicModelLoading( pModel, IsClientOnlyModelIndex( modelIndex ) );
-}
-
-
-void CModelInfo::AddRefDynamicModel( int modelIndex )
-{
-	if ( IsDynamicModelIndex( modelIndex ) )
-	{
-		model_t *pModel = LookupDynamicModel( modelIndex );
-		Assert( pModel );
-		if ( pModel )
-		{
-			modelloader->AddRefDynamicModel( pModel, IsClientOnlyModelIndex( modelIndex ) );
-		}
-	}
-}
-
-void CModelInfo::ReleaseDynamicModel( int modelIndex )
-{
-	if ( IsDynamicModelIndex( modelIndex ) )
-	{
-		model_t *pModel = LookupDynamicModel( modelIndex );
-		Assert( pModel );
-		if ( pModel )
-		{
-			modelloader->ReleaseDynamicModel( pModel, IsClientOnlyModelIndex( modelIndex ) );
-		}
-	}
-}
-
-void CModelInfo::OnLevelChange()
-{
-	// Network string table has reset
-	m_NetworkedDynamicModels.Purge();
-
-	// Force-unload any server-side models
-	modelloader->ForceUnloadNonClientDynamicModels();
+	//disabled in portal 2 
+	return false;
+//	model_t *pModel = LookupDynamicModel( modelIndex );
+//	return pModel && modelloader->IsDynamicModelLoading( pModel, IsClientOnlyModelIndex( modelIndex ) );
 }
 
 const char *CModelInfo::GetModelName( const model_t *pModel ) const
@@ -541,22 +426,22 @@ const studiohdr_t *CModelInfo::FindModel( void *cache ) const
 //-----------------------------------------------------------------------------
 virtualmodel_t *CModelInfo::GetVirtualModel( const studiohdr_t *pStudioHdr ) const
 {
-	MDLHandle_t handle = VoidPtrToMDLHandle( pStudioHdr->VirtualModel() );
+	MDLHandle_t handle = VoidPtrToMDLHandle( pStudioHdr->virtualModel );
 	return g_pMDLCache->GetVirtualModelFast( pStudioHdr, handle );
 }
 
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-byte *CModelInfo::GetAnimBlock( const studiohdr_t *pStudioHdr, int nBlock ) const
+byte *CModelInfo::GetAnimBlock( const studiohdr_t *pStudioHdr, int nBlock, bool preloadIfMissing ) const
 {
-	MDLHandle_t handle = VoidPtrToMDLHandle( pStudioHdr->VirtualModel() );
-	return g_pMDLCache->GetAnimBlock( handle, nBlock );
+	MDLHandle_t handle = VoidPtrToMDLHandle( pStudioHdr->virtualModel );
+	return g_pMDLCache->GetAnimBlock( handle, nBlock, preloadIfMissing );
 }
 
 int CModelInfo::GetAutoplayList( const studiohdr_t *pStudioHdr, unsigned short **pAutoplayList ) const
 {
-	MDLHandle_t handle = VoidPtrToMDLHandle( pStudioHdr->VirtualModel() );
+	MDLHandle_t handle = VoidPtrToMDLHandle( pStudioHdr->virtualModel );
 	return g_pMDLCache->GetAutoplayList( handle, pAutoplayList );
 }
 
@@ -576,17 +461,22 @@ virtualmodel_t *studiohdr_t::GetVirtualModel( void ) const
 {
 	if ( numincludemodels == 0 )
 		return NULL;
-	return g_pMDLCache->GetVirtualModelFast( this, VoidPtrToMDLHandle( VirtualModel() ) );
+	return g_pMDLCache->GetVirtualModelFast( this, VoidPtrToMDLHandle( virtualModel ) );
+}	
+
+byte *studiohdr_t::GetAnimBlock( int i, bool preloadIfMissing ) const
+{
+	return g_pMDLCache->GetAnimBlock( VoidPtrToMDLHandle( virtualModel ), i, preloadIfMissing );
 }
 
-byte *studiohdr_t::GetAnimBlock( int i ) const
+bool studiohdr_t::hasAnimBlockBeenPreloaded( int i ) const
 {
-	return g_pMDLCache->GetAnimBlock( VoidPtrToMDLHandle( VirtualModel() ), i );
+	return g_pMDLCache->HasAnimBlockBeenPreloaded( VoidPtrToMDLHandle( virtualModel ), i );
 }
 
 int	studiohdr_t::GetAutoplayList( unsigned short **pOut ) const
 {
-	return g_pMDLCache->GetAutoplayList( VoidPtrToMDLHandle( VirtualModel() ), pOut );
+	return g_pMDLCache->GetAutoplayList( VoidPtrToMDLHandle( virtualModel ), pOut );
 }
 
 const studiohdr_t *virtualgroup_t::GetStudioHdr( void ) const
@@ -672,13 +562,6 @@ bool CModelInfo::IsUsingFBTexture( const model_t *model, int nSkin, int nBody, v
 	return false;
 }
 
-void CModelInfo::RecomputeTranslucency( const model_t *model, int nSkin, int nBody, void /*IClientRenderable*/ *pClientRenderable, float fInstanceAlphaModulate )
-{
-	if ( model != NULL )
-	{
-		Mod_RecomputeTranslucency( (model_t *)model, nSkin, nBody, pClientRenderable, fInstanceAlphaModulate );
-	}
-}
 
 int	CModelInfo::GetModelMaterialCount( const model_t *model ) const
 {
@@ -900,7 +783,6 @@ public:
 	virtual int RegisterDynamicModel( const char *name, bool bClientSideOnly );
 	virtual const model_t *GetModel( int modelindex );
 	virtual const model_t *FindOrLoadModel( const char *name );
-	virtual void OnDynamicModelsStringTableChange( int nStringIndex, const char *pString, const void *pData );
 
 	virtual void GetModelMaterialColorAndLighting( const model_t *model, const Vector& origin,
 		const QAngle& angles, trace_t* pTrace, Vector& lighting, Vector& matColor );
@@ -924,7 +806,6 @@ int CModelInfoServer::RegisterDynamicModel( const char *name, bool bClientSide )
 {
 	// Server should not know about client-side dynamic models!
 	Assert( !bClientSide );
-	if ( bClientSide )
 		return -1;
 
 	char buf[256];
@@ -953,7 +834,6 @@ int CModelInfoServer::RegisterDynamicModel( const char *name, bool bClientSide )
 
 	// And also cache the model_t* pointer at this time
 	GrowNetworkedDynamicModels( netidx );
-	m_NetworkedDynamicModels[ netidx ] = modelloader->GetDynamicModel( name, bClientSide );
 
 	Assert( MODEL_TO_NETDYNAMIC( ( short ) NETDYNAMIC_TO_MODEL( netidx ) ) == netidx );
 	return NETDYNAMIC_TO_MODEL( netidx );
@@ -961,15 +841,7 @@ int CModelInfoServer::RegisterDynamicModel( const char *name, bool bClientSide )
 
 const model_t *CModelInfoServer::GetModel( int modelindex )
 {
-	if ( IsDynamicModelIndex( modelindex ) )
-		return LookupDynamicModel( modelindex );
-
 	return sv.GetModel( modelindex );
-}
-
-void CModelInfoServer::OnDynamicModelsStringTableChange( int nStringIndex, const char *pString, const void *pData )
-{
-	AssertMsg( false, "CModelInfoServer::OnDynamicModelsStringTableChange should never be called" );
 }
 
 void CModelInfoServer::GetModelMaterialColorAndLighting( const model_t *model, const Vector& origin,
@@ -1003,7 +875,6 @@ public:
 	virtual int RegisterDynamicModel( const char *name, bool bClientSideOnly );
 	virtual const model_t *GetModel( int modelindex );
 	virtual const model_t *FindOrLoadModel( const char *name );
-	virtual void OnDynamicModelsStringTableChange( int nStringIndex, const char *pString, const void *pData );
 
 	// Sets/gets a map-specified fade range
 	virtual void	SetLevelScreenFadeRange( float flMinSize, float flMaxSize );
@@ -1041,19 +912,17 @@ private:
 
 INetworkStringTable *CModelInfoClient::GetDynamicModelStringTable() const
 {
-	return cl.m_pDynamicModelsTable;
+	return GetBaseLocalClient().m_pDynamicModelsTable;
 }
 
 int CModelInfoClient::LookupPrecachedModelIndex( const char *name ) const
 {
-	return cl.LookupModelIndex( name );
+	return GetBaseLocalClient().LookupModelIndex( name );
 }
 
 int CModelInfoClient::RegisterDynamicModel( const char *name, bool bClientSide )
 {
 	// Clients cannot register non-client-side dynamic models!
-	Assert( bClientSide );
-	if ( !bClientSide )
 		return -1;
 
 	char buf[256];
@@ -1069,30 +938,11 @@ int CModelInfoClient::RegisterDynamicModel( const char *name, bool bClientSide )
 		return index;
 
 	// Lookup (or create) model_t* and register it to get a stable iterator index
-	model_t* pModel = modelloader->GetDynamicModel( name, true );
-	Assert( pModel );
-	UtlHashHandle_t localidx = m_ClientDynamicModels.Insert( pModel );
-	Assert( m_ClientDynamicModels.Count() < ((32767 >> 1) - 2) );
-	Assert( MODEL_TO_CLIENTSIDE( (short) CLIENTSIDE_TO_MODEL( localidx ) ) == (int) localidx );
-	return CLIENTSIDE_TO_MODEL( localidx );
 }
 
 const model_t *CModelInfoClient::GetModel( int modelindex )
 {
-	if ( IsDynamicModelIndex( modelindex ) )
-		return LookupDynamicModel( modelindex );
-
-	return cl.GetModel( modelindex );
-}
-
-void CModelInfoClient::OnDynamicModelsStringTableChange( int nStringIndex, const char *pString, const void *pData )
-{
-	// Do a lookup to force an immediate insertion into our local lookup tables
-	model_t* pModel = LookupDynamicModel( NETDYNAMIC_TO_MODEL( nStringIndex ) );
-
-	// Notify model loader that the server-side state may have changed
-	bool bServerLoaded = pData ? ( *(char*)pData != 0 ) : ( g_ClientGlobalVariables.network_protocol <= PROTOCOL_VERSION_20 );
-	modelloader->Client_OnServerModelStateChanged( pModel, bServerLoaded );
+	return GetBaseLocalClient().GetModel( modelindex );
 }
 
 const model_t *CModelInfoClient::FindOrLoadModel( const char *name )
@@ -1279,7 +1129,7 @@ void CModelInfoClient::GetModelMaterialColorAndLighting( const model_t *model, c
 			// Get the lighting at the point
 			LightingState_t lightingState;
 			LightcacheGetDynamic_Stats stats;
-			LightcacheGetDynamic( pTrace->endpos, lightingState, stats, LIGHTCACHEFLAGS_STATIC|LIGHTCACHEFLAGS_DYNAMIC|LIGHTCACHEFLAGS_LIGHTSTYLE|LIGHTCACHEFLAGS_ALLOWFAST );
+			LightcacheGetDynamic( pTrace->endpos, lightingState, stats, NULL, LIGHTCACHEFLAGS_STATIC|LIGHTCACHEFLAGS_DYNAMIC|LIGHTCACHEFLAGS_LIGHTSTYLE|LIGHTCACHEFLAGS_ALLOWFAST );
 			// Convert the light parameters into something studiorender can digest
 			LightDesc_t desc[MAXLOCALLIGHTS];
 			int count = 0;
@@ -1306,3 +1156,47 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CModelInfoClient, IVModelInfoClient, VMODELIN
 IVModelInfoClient *modelinfoclient = &g_ModelInfoClient;
 
 #endif
+
+RenderableTranslucencyType_t IVModelInfo::ComputeTranslucencyType( const model_t *model, int skin, int body )
+{
+	if ( model != NULL )
+		return Mod_ComputeTranslucencyType( (model_t *)model, skin, body );
+	return RENDERABLE_IS_OPAQUE;
+}
+
+bool CModelInfo::HasAnimBlockBeenPreloaded( const studiohdr_t *pStudioHdr, int nBlock ) const
+{
+	MDLHandle_t handle = VoidPtrToMDLHandle( pStudioHdr->virtualModel );
+	return g_pMDLCache->HasAnimBlockBeenPreloaded( handle, nBlock );
+}
+
+static CThreadFastMutex g_ModelKeyValueMutex;
+KeyValues *CModelInfo::GetModelKeyValues( const model_t *pModel )
+{
+	// in case we enter this from multiple threads
+	AUTO_LOCK_FM( g_ModelKeyValueMutex );
+	if ( !pModel->m_pKeyValues )
+	{
+		const char *pKeyValueText = GetModelKeyValueText( pModel );
+		KeyValues *pKV = new KeyValues("");
+		if ( pKV->LoadFromBuffer( GetModelName( pModel ), pKeyValueText ) )
+		{
+			const_cast<model_t *>(pModel)->m_pKeyValues = pKV;
+		}
+		else
+		{
+			pKV->deleteThis();
+		}
+	}
+	return pModel->m_pKeyValues;
+}
+
+bool CModelInfo::UsesStaticLighting( const model_t *model ) const
+{
+	if ( !model || model->type != mod_studio )
+		return false;
+
+	const studiohdr_t *pHdr = g_pMDLCache->GetStudioHdr( model->studio );
+	return pHdr && ( pHdr->flags & STUDIOHDR_FLAGS_STATIC_PROP ) &&
+		!( model->flags & MODELFLAG_STUDIOHDR_USES_BUMPMAPPING );
+}

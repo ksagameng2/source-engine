@@ -84,7 +84,7 @@ CON_COMMAND( overview_zoom, "Sets overview map zoom: <zoom> [<time>] [rel]" )
 			return;// In the death cam spiral counts as alive
 	}
 
-	g_pClientMode->GetViewportAnimationController()->RunAnimationCommand( g_pMapOverview->GetAsPanel(), "zoom", zoom, 0.0, time, vgui::AnimationController::INTERPOLATOR_LINEAR );
+	GetClientMode()->GetViewportAnimationController()->RunAnimationCommand( g_pMapOverview->GetAsPanel(), "zoom", zoom, 0.0, time, vgui::AnimationController::INTERPOLATOR_LINEAR );
 }
 
 CON_COMMAND( overview_mode, "Sets overview map mode off,small,large: <0|1|2>" )
@@ -132,7 +132,7 @@ using namespace vgui;
 
 CMapOverview::CMapOverview( const char *pElementName ) : BaseClass( NULL, pElementName ), CHudElement( pElementName )
 {
-	SetParent( g_pClientMode->GetViewport()->GetVPanel() );
+	SetParent( GetClientMode()->GetViewport()->GetVPanel() );
 
 	SetBounds( 0,0, 256, 256 );
 	SetBgColor( Color( 0,0,0,100 ) );
@@ -320,7 +320,7 @@ void CMapOverview::UpdateFollowEntity()
 
 		if ( ent )
 		{
-			Vector position = MainViewOrigin();	// Use MainViewOrigin so SourceTV works in 3rd person
+			Vector position = MainViewOrigin( 0 );	// Use MainViewOrigin so SourceTV works in 3rd person
 			QAngle angle = ent->EyeAngles();
 
 			if ( m_nFollowEntity <= MAX_PLAYERS )
@@ -1019,7 +1019,7 @@ void CMapOverview::SetMode(int mode)
 	{
 		ShowPanel( false );
 
-		g_pClientMode->GetViewportAnimationController()->StartAnimationSequence( "MapOff" );
+		GetClientMode()->GetViewportAnimationController()->StartAnimationSequence( "MapOff" );
 	}
 	else if ( mode == MAP_MODE_INSET )
 	{
@@ -1041,7 +1041,7 @@ void CMapOverview::SetMode(int mode)
 
 		if ( mode != m_nMode && RunHudAnimations() )
 		{
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence( "MapZoomToSmall" );
+			GetClientMode()->GetViewportAnimationController()->StartAnimationSequence( "MapZoomToSmall" );
 		}
 	}
 	else if ( mode == MAP_MODE_FULL )
@@ -1061,7 +1061,7 @@ void CMapOverview::SetMode(int mode)
 
 		if ( mode != m_nMode && RunHudAnimations() )
 		{
-			g_pClientMode->GetViewportAnimationController()->StartAnimationSequence( "MapZoomToLarge" );
+			GetClientMode()->GetViewportAnimationController()->StartAnimationSequence( "MapZoomToLarge" );
 		}
 	}
 

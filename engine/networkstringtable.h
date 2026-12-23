@@ -154,7 +154,7 @@ public:
 public:
 
 	// Implement INetworkStringTableContainer
-	INetworkStringTable	*CreateStringTable( const char *tableName, int maxentries, int userdatafixedsize = 0, int userdatanetworkbits = 0 )	{ return CreateStringTableEx( tableName, maxentries, userdatafixedsize, userdatanetworkbits, false ); }
+	INetworkStringTable	*CreateStringTable( const char *tableName, int maxentries, int userdatafixedsize = 0, int userdatanetworkbits = 0, int flags = NSF_NONE )	{ return CreateStringTableEx( tableName, maxentries, userdatafixedsize, userdatanetworkbits, (flags & NSF_DICTIONARY_ENABLED) != 0 ); }
 	INetworkStringTable	*CreateStringTableEx( const char *tableName, int maxentries, int userdatafixedsize = 0, int userdatanetworkbits = 0, bool bIsFilenames = false );
 	void				RemoveAllTables( void );
 	

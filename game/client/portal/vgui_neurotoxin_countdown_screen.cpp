@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -7,13 +7,13 @@
 //=============================================================================//
 #include "cbase.h"
 #include "c_vguiscreen.h"
-#include "vgui_controls/Label.h"
+#include "vgui_controls/label.h"
 #include "vgui_bitmappanel.h"
-#include <vgui/IVGui.h>
+#include <vgui/ivgui.h>
 #include "c_neurotoxin_countdown.h"
 #include "ienginevgui.h"
 #include "fmtstr.h"
-#include "vgui_controls/ImagePanel.h"
+#include "vgui_controls/imagepanel.h"
 
 using namespace vgui;
 
@@ -56,7 +56,7 @@ DECLARE_VGUI_SCREEN_FACTORY( CNeurotoxinCountdownScreen, "neurotoxin_countdown_s
 // Constructor: 
 //-----------------------------------------------------------------------------
 CNeurotoxinCountdownScreen::CNeurotoxinCountdownScreen( vgui::Panel *parent, const char *panelName )
-	: BaseClass( parent, "CNeurotoxinCountdownScreen", vgui::scheme()->LoadSchemeFromFileEx( enginevgui->GetPanel( PANEL_CLIENTDLL ), "resource/NeurotoxinCountdownScreen.res", "NeuroToxinScreen" ) ) 
+	: BaseClass( parent, "CNeurotoxinCountdownScreen", vgui::scheme()->LoadSchemeFromFileEx( enginevgui->GetPanel( PANEL_CLIENTDLL ), "resource/basemodui_scheme.res", "NeuroToxinScreen" ) ) 
 {
 	m_pDisplayTextLabel = new vgui::Label( this, "NumberDisplay", "x" );
 	iLastSlideIndex = 0;
@@ -82,6 +82,8 @@ bool CNeurotoxinCountdownScreen::Init( KeyValues* pKeyValues, VGuiScreenInitData
 
 	if (!BaseClass::Init(pKeyValues, pInitData))
 		return false;
+
+
 
 	//for ( int iDigit = 0; iDigit < 6; ++iDigit )
 	//{
@@ -133,6 +135,7 @@ void CNeurotoxinCountdownScreen::OnTick()
 	if ( !bIsAlreadyVisible )
 	{
 		SetVisible( true );
+		STEAMWORKS_TESTSECRETALWAYS();
 		bIsAlreadyVisible = true;
 	}
 
@@ -147,11 +150,12 @@ void CNeurotoxinCountdownScreen::Update( C_NeurotoxinCountdown *pNeurotoxinCount
 	char szSecondsBuff[ 4 ];
 	char szMillisecondsBuff[ 4 ];
 
-	int iMinutes = pNeurotoxinCountdown->GetMinutes();
-	int iSeconds = pNeurotoxinCountdown->GetSeconds();
-	int iMilliseconds;
+	float flTime = pNeurotoxinCountdown->GetCountdownTime();
+	int iSeconds = static_cast<int>(flTime) % 60;
+	int iMinutes = static_cast<int>(flTime) / 60;
+	int iMilliseconds = (flTime - iSeconds - iMinutes * 60) * 100;
 	
-	if ( iMinutes <= 0 && iSeconds <= 0 )
+	if ( iMinutes <= 0 && iSeconds <= 0 && iMilliseconds <= 0 )
 	{
 		iMinutes = 0;
 		iSeconds = 0;
@@ -162,25 +166,26 @@ void CNeurotoxinCountdownScreen::Update( C_NeurotoxinCountdown *pNeurotoxinCount
 	}
 	else
 	{
-		iMilliseconds = pNeurotoxinCountdown->GetMilliseconds();
 		m_pDisplayTextLabel->SetVisible( true );
 	}
 
 	if ( iMinutes < 10 )
-		sprintf( szMinutesBuff, "0%i", iMinutes );
+		Q_snprintf( szMinutesBuff, ARRAYSIZE( szMinutesBuff ), "0%i", iMinutes );
 	else
-		sprintf( szMinutesBuff, "%i", iMinutes );
+		Q_snprintf( szMinutesBuff, ARRAYSIZE( szMinutesBuff ), "%i", iMinutes );
 
 	if ( iSeconds < 10 )
-		sprintf( szSecondsBuff, "0%i", iSeconds );
+		Q_snprintf( szSecondsBuff, ARRAYSIZE( szSecondsBuff ), "0%i", iSeconds );
 	else
-		sprintf( szSecondsBuff, "%i", iSeconds );
+		Q_snprintf( szSecondsBuff, ARRAYSIZE( szSecondsBuff ), "%i", iSeconds );
 
 	if ( iMilliseconds < 10 )
-		sprintf( szMillisecondsBuff, "0%i", iMilliseconds );
+		Q_snprintf( szMillisecondsBuff, ARRAYSIZE( szMillisecondsBuff ), "0%i", iMilliseconds );
 	else
-		sprintf( szMillisecondsBuff, "%i", iMilliseconds );
+		Q_snprintf( szMillisecondsBuff, ARRAYSIZE( szMillisecondsBuff ), "%i", iMilliseconds );
 
-	sprintf( szBuff, "%s:%s:%s", szMinutesBuff, szSecondsBuff, szMillisecondsBuff );
+	Q_snprintf( szBuff, ARRAYSIZE( szBuff ), "%s:%s:%s", szMinutesBuff, szSecondsBuff, szMillisecondsBuff );
 	m_pDisplayTextLabel->SetText( szBuff );
+
+	RANDOM_CEG_TEST_SECRET();
 }

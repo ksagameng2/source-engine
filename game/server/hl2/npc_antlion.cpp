@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose:		Antlion - nasty bug
 //
@@ -266,11 +266,6 @@ void CNPC_Antlion::Spawn( void )
 {
 	Precache();
 
-#ifdef _XBOX
-	// Always fade the corpse
-	AddSpawnFlags( SF_NPC_FADE_CORPSE );
-#endif // _XBOX
-
 #ifdef HL2_EPISODIC
 	if ( IsWorker() )
 	{
@@ -482,6 +477,13 @@ void CNPC_Antlion::Precache( void )
 	PrecacheScriptSound( "NPC_Antlion.ZappedFlip" );
 	PrecacheScriptSound( "NPC_Antlion.PoisonShoot" );
 	PrecacheScriptSound( "NPC_Antlion.PoisonBall" );
+#endif
+
+	PrecacheEffect( "watersplash" );
+	PrecacheEffect( "TeslaHitboxes" );
+
+#if HL2_EPISODIC
+	PrecacheEffect( "WaterSurfaceExplosion" );
 #endif
 
 	BaseClass::Precache();
@@ -745,7 +747,7 @@ bool CNPC_Antlion::GetGroundPosition( const Vector &testPos, Vector &result )
 {
 	// Trace up to clear the ground
 	trace_t	tr;
-	AI_TraceHull( testPos, testPos + Vector( 0, 0, 64 ), NAI_Hull::Mins( GetHullType() ), NAI_Hull::Maxs( GetHullType() ), MASK_NPCSOLID, this, COLLISION_GROUP_NONE, &tr );
+	AI_TraceHull( testPos, testPos + Vector( 0, 0, 64 ), NAI_Hull::Mins( GetHullType() ), NAI_Hull::Maxs( GetHullType() ), GetAITraceMask(), this, COLLISION_GROUP_NONE, &tr );
 
 	// If we're stuck in solid, this can't be valid
 	if ( tr.allsolid )
@@ -764,7 +766,7 @@ bool CNPC_Antlion::GetGroundPosition( const Vector &testPos, Vector &result )
 	}
 
 	// Trace down to find the ground
-	AI_TraceHull( tr.endpos, tr.endpos - Vector( 0, 0, 128 ), NAI_Hull::Mins( GetHullType() ), NAI_Hull::Maxs( GetHullType() ), MASK_NPCSOLID, this, COLLISION_GROUP_NONE, &tr );
+	AI_TraceHull( tr.endpos, tr.endpos - Vector( 0, 0, 128 ), NAI_Hull::Mins( GetHullType() ), NAI_Hull::Maxs( GetHullType() ), GetAITraceMask(), this, COLLISION_GROUP_NONE, &tr );
 
 	if ( g_debug_antlion.GetInt() == 3 )
 	{
@@ -927,7 +929,7 @@ Vector VecCheckThrowTolerance( CBaseEntity *pEdict, const Vector &vecSpot1, Vect
 {
 	flSpeed = MAX( 1.0f, flSpeed );
 
-	float flGravity = GetCurrentGravity();
+	float flGravity = sv_gravity.GetFloat();
 
 	Vector vecGrenadeVel = (vecSpot2 - vecSpot1);
 
@@ -1053,9 +1055,11 @@ void CNPC_Antlion::DelaySquadAttack( float flDuration )
 //-----------------------------------------------------------------------------
 void CNPC_Antlion::HandleAnimEvent( animevent_t *pEvent )
 {
+	int nEvent = pEvent->Event();
+
 #ifdef HL2_EPISODIC
 		// Handle the spit event
-		if ( pEvent->event == AE_ANTLION_WORKER_SPIT )
+		if ( nEvent == AE_ANTLION_WORKER_SPIT )
 		{
 			if ( GetEnemy() )
 			{
@@ -1144,7 +1148,7 @@ void CNPC_Antlion::HandleAnimEvent( animevent_t *pEvent )
 			return;
 		}
 
-		if ( pEvent->event == AE_ANTLION_WORKER_DONT_EXPLODE )
+		if ( nEvent == AE_ANTLION_WORKER_DONT_EXPLODE )
 		{
 			m_bDontExplode = true;
 			return;
@@ -1152,50 +1156,50 @@ void CNPC_Antlion::HandleAnimEvent( animevent_t *pEvent )
 
 #endif // HL2_EPISODIC
 
-	if ( pEvent->event == AE_ANTLION_WALK_FOOTSTEP )
+	if ( nEvent == AE_ANTLION_WALK_FOOTSTEP )
 	{
 		MakeAIFootstepSound( 240.0f );
 		EmitSound( "NPC_Antlion.Footstep", m_hFootstep, pEvent->eventtime );
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_MELEE_HIT1 )
+	if ( nEvent == AE_ANTLION_MELEE_HIT1 )
 	{
 		QAngle qa( 20.0f, 0.0f, -12.0f );
 		Vector vec( -250.0f, 1.0f, 1.0f );
-		MeleeAttack( ANTLION_MELEE1_RANGE, sk_antlion_swipe_damage.GetFloat(), qa, vec );
+		MeleeAttack( ANTLION_MELEE1_RANGE, sk_antlion_swipe_damage.GetFloat(), QAngle( 20.0f, 0.0f, -12.0f ), Vector( -250.0f, 1.0f, 1.0f ) );
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_MELEE_HIT2 )
+	if ( nEvent == AE_ANTLION_MELEE_HIT2 )
 	{
 		QAngle qa( 20.0f, 0.0f, 0.0f );
 		Vector vec( -350.0f, 1.0f, 1.0f );
-		MeleeAttack( ANTLION_MELEE1_RANGE, sk_antlion_swipe_damage.GetFloat(), qa, vec );
+		MeleeAttack( ANTLION_MELEE1_RANGE, sk_antlion_swipe_damage.GetFloat(), QAngle( 20.0f, 0.0f, 0.0f ), Vector( -350.0f, 1.0f, 1.0f ) );
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_MELEE_POUNCE )
+	if ( nEvent == AE_ANTLION_MELEE_POUNCE )
 	{
 		QAngle qa( 4.0f, 0.0f, 0.0f );
 		Vector vec( -250.0f, 1.0f, 1.0f );
-		MeleeAttack( ANTLION_MELEE2_RANGE, sk_antlion_swipe_damage.GetFloat(), qa, vec );
+		MeleeAttack( ANTLION_MELEE2_RANGE, sk_antlion_swipe_damage.GetFloat(), QAngle( 4.0f, 0.0f, 0.0f ), Vector( -250.0f, 1.0f, 1.0f ) );
 		return;
 	}
 		
-	if ( pEvent->event == AE_ANTLION_OPEN_WINGS )
+	if ( nEvent == AE_ANTLION_OPEN_WINGS )
 	{
 		SetWings( true );
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_CLOSE_WINGS )
+	if ( nEvent == AE_ANTLION_CLOSE_WINGS )
 	{
 		SetWings( false );
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_VANISH )
+	if ( nEvent == AE_ANTLION_VANISH )
 	{
 		AddSolidFlags( FSOLID_NOT_SOLID );
 		m_takedamage	= DAMAGE_NO;
@@ -1205,7 +1209,7 @@ void CNPC_Antlion::HandleAnimEvent( animevent_t *pEvent )
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_BURROW_IN )
+	if ( nEvent == AE_ANTLION_BURROW_IN )
 	{
 		//Burrowing sound
 		EmitSound( "NPC_Antlion.BurrowIn" );
@@ -1224,7 +1228,7 @@ void CNPC_Antlion::HandleAnimEvent( animevent_t *pEvent )
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_BURROW_OUT )
+	if ( nEvent == AE_ANTLION_BURROW_OUT )
 	{
 		EmitSound( "NPC_Antlion.BurrowOut" );
 
@@ -1240,32 +1244,32 @@ void CNPC_Antlion::HandleAnimEvent( animevent_t *pEvent )
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_FOOTSTEP_SOFT )
+	if ( nEvent == AE_ANTLION_FOOTSTEP_SOFT )
 	{
 		EmitSound( "NPC_Antlion.FootstepSoft", pEvent->eventtime );
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_FOOTSTEP_HEAVY )
+	if ( nEvent == AE_ANTLION_FOOTSTEP_HEAVY )
 	{
 		EmitSound( "NPC_Antlion.FootstepHeavy", pEvent->eventtime );
 		return;
 	}
 	
 	
-	if ( pEvent->event == AE_ANTLION_MELEE1_SOUND )
+	if ( nEvent == AE_ANTLION_MELEE1_SOUND )
 	{
 		EmitSound( "NPC_Antlion.MeleeAttackSingle" );
 		return;
 	}
 	
-	if ( pEvent->event == AE_ANTLION_MELEE2_SOUND )
+	if ( nEvent == AE_ANTLION_MELEE2_SOUND )
 	{
 		EmitSound( "NPC_Antlion.MeleeAttackDouble" );
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_START_JUMP )
+	if ( nEvent == AE_ANTLION_START_JUMP )
 	{
 		StartJump();
 		return;
@@ -1273,7 +1277,7 @@ void CNPC_Antlion::HandleAnimEvent( animevent_t *pEvent )
 
 	// antlion worker events
 #if HL2_EPISODIC
-	if ( pEvent->event == AE_ANTLION_WORKER_EXPLODE_SCREAM )
+	if ( nEvent == AE_ANTLION_WORKER_EXPLODE_SCREAM )
 	{
 		if ( GetWaterLevel() < 2 )
 		{
@@ -1286,13 +1290,13 @@ void CNPC_Antlion::HandleAnimEvent( animevent_t *pEvent )
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_WORKER_EXPLODE_WARN )
+	if ( nEvent == AE_ANTLION_WORKER_EXPLODE_WARN )
 	{
 		CSoundEnt::InsertSound( SOUND_PHYSICS_DANGER, GetAbsOrigin(), sk_antlion_worker_burst_radius.GetFloat(), 0.5f, this );
 		return;
 	}
 
-	if ( pEvent->event == AE_ANTLION_WORKER_EXPLODE )
+	if ( nEvent == AE_ANTLION_WORKER_EXPLODE )
 	{
 		CTakeDamageInfo info( this, this, sk_antlion_worker_burst_damage.GetFloat(), DMG_BLAST_SURFACE | ( ANTLION_WORKER_BURST_IS_POISONOUS() ? DMG_POISON : DMG_ACID ) );
 		Event_Gibbed( info );
@@ -1946,7 +1950,7 @@ bool CNPC_Antlion::IsJumpLegal( const Vector &startPos, const Vector &apex, cons
 	if ( HasSpawnFlags( SF_ANTLION_USE_GROUNDCHECKS ) && g_test_new_antlion_jump.GetBool() == true )
 	{
 		trace_t	tr;
-		AI_TraceHull( endPos, endPos, GetHullMins(), GetHullMaxs(), MASK_NPCSOLID, this, COLLISION_GROUP_NONE, &tr );
+		AI_TraceHull( endPos, endPos, GetHullMins(), GetHullMaxs(), GetAITraceMask(), this, COLLISION_GROUP_NONE, &tr );
 		
 		if ( tr.m_pEnt )
 		{
@@ -1986,28 +1990,28 @@ bool CNPC_Antlion::IsFirmlyOnGround( void )
 	
 	Vector vOrigin = GetAbsOrigin() + Vector( GetHullMins().x, GetHullMins().y, 0 );
 //	NDebugOverlay::Line( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), 255, 0, 0, true, 5 );
-	UTIL_TraceLine( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), MASK_NPCSOLID, this, GetCollisionGroup(), &tr );
+	UTIL_TraceLine( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), GetAITraceMask(), this, GetCollisionGroup(), &tr );
 
 	if ( tr.fraction != 1.0f )
 		 return true;
 	
 	vOrigin = GetAbsOrigin() - Vector( GetHullMins().x, GetHullMins().y, 0 );
 //	NDebugOverlay::Line( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), 255, 0, 0, true, 5 );
-	UTIL_TraceLine( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), MASK_NPCSOLID, this, GetCollisionGroup(), &tr );
+	UTIL_TraceLine( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), GetAITraceMask(), this, GetCollisionGroup(), &tr );
 
 	if ( tr.fraction != 1.0f )
 		 return true;
 
 	vOrigin = GetAbsOrigin() + Vector( GetHullMins().x, -GetHullMins().y, 0 );
 //	NDebugOverlay::Line( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), 255, 0, 0, true, 5 );
-	UTIL_TraceLine( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), MASK_NPCSOLID, this, GetCollisionGroup(), &tr );
+	UTIL_TraceLine( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), GetAITraceMask(), this, GetCollisionGroup(), &tr );
 
 	if ( tr.fraction != 1.0f )
 		 return true;
 
 	vOrigin = GetAbsOrigin() + Vector( -GetHullMins().x, GetHullMins().y, 0 );
 //	NDebugOverlay::Line( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), 255, 0, 0, true, 5 );
-	UTIL_TraceLine( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), MASK_NPCSOLID, this, GetCollisionGroup(), &tr );
+	UTIL_TraceLine( vOrigin, vOrigin - Vector( 0, 0, flHeight * 0.5  ), GetAITraceMask(), this, GetCollisionGroup(), &tr );
 
 	if ( tr.fraction != 1.0f )
 		 return true;
@@ -2117,7 +2121,7 @@ bool CNPC_Antlion::ShouldJump( void )
 
 	// Try the jump
 	AIMoveTrace_t moveTrace;
-	GetMoveProbe()->MoveLimit( NAV_JUMP, GetAbsOrigin(), targetPos, MASK_NPCSOLID, GetNavTargetEntity(), &moveTrace );
+	GetMoveProbe()->MoveLimit( NAV_JUMP, GetAbsOrigin(), targetPos, GetAITraceMask(), GetNavTargetEntity(), &moveTrace );
 
 	//See if it succeeded
 	if ( IsMoveBlocked( moveTrace.fStatus ) )
@@ -2656,7 +2660,7 @@ inline bool CNPC_Antlion::IsFlipped( void )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-void CNPC_Antlion::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr, CDmgAccumulator *pAccumulator )
+void CNPC_Antlion::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDir, trace_t *ptr )
 {
 	CTakeDamageInfo newInfo = info;
 
@@ -2720,7 +2724,7 @@ void CNPC_Antlion::TraceAttack( const CTakeDamageInfo &info, const Vector &vecDi
 		}
 	}
 
-	BaseClass::TraceAttack( newInfo, vecDir, ptr, pAccumulator );
+	BaseClass::TraceAttack( newInfo, vecDir, ptr );
 }
 
 void CNPC_Antlion::StopLoopingSounds( void )
@@ -2884,7 +2888,7 @@ int CNPC_Antlion::MeleeAttack1Conditions( float flDot, float flDist )
 		return COND_NOT_FACING_ATTACK;
 
 	trace_t	tr;
-	AI_TraceHull( WorldSpaceCenter(), GetEnemy()->WorldSpaceCenter(), -Vector(8,8,8), Vector(8,8,8), MASK_NPCSOLID, this, COLLISION_GROUP_NONE, &tr );
+	AI_TraceHull( WorldSpaceCenter(), GetEnemy()->WorldSpaceCenter(), -Vector(8,8,8), Vector(8,8,8), GetAITraceMask(), this, COLLISION_GROUP_NONE, &tr );
 
 	// If the hit entity isn't our target and we don't hate it, don't hit it
 	if ( tr.m_pEnt != GetEnemy() && tr.fraction < 1.0f && IRelationType( tr.m_pEnt ) != D_HT )
@@ -3177,7 +3181,7 @@ bool CNPC_Antlion::ValidBurrowPoint( const Vector &point )
 
 	CTraceFilterSimpleNPCExclude filter( this, COLLISION_GROUP_NONE );
 	AI_TraceHull( point, point+Vector(0,0,1), GetHullMins(), GetHullMaxs(), 
-		MASK_NPCSOLID, &filter, &tr );
+		GetAITraceMask(), &filter, &tr );
 
 	//See if we were able to get there
 	if ( ( tr.startsolid ) || ( tr.allsolid ) || ( tr.fraction < 1.0f ) )
@@ -3322,7 +3326,7 @@ bool CNPC_Antlion::CheckLanding( void )
 
 	//Roughly looks one second into the future
 	testPos = GetAbsOrigin() + ( GetAbsVelocity() * timeStep );
-	testPos[2] -= ( 0.5 * GetCurrentGravity() * GetGravity() * timeStep * timeStep);
+	testPos[2] -= ( 0.5 * sv_gravity.GetFloat() * GetGravity() * timeStep * timeStep);
 
 	if ( g_debug_antlion.GetInt() == 2 )
 	{
@@ -3331,7 +3335,7 @@ bool CNPC_Antlion::CheckLanding( void )
 	} 
 	
 	// Look below
-	AI_TraceHull( GetAbsOrigin(), testPos, NAI_Hull::Mins( GetHullType() ), NAI_Hull::Maxs( GetHullType() ), MASK_NPCSOLID, this, COLLISION_GROUP_NONE, &tr );
+	AI_TraceHull( GetAbsOrigin(), testPos, NAI_Hull::Mins( GetHullType() ), NAI_Hull::Maxs( GetHullType() ), GetAITraceMask(), this, COLLISION_GROUP_NONE, &tr );
 
 	//See if we're about to contact, or have already contacted the ground
 	if ( ( tr.fraction != 1.0f ) || ( GetFlags() & FL_ONGROUND ) )
@@ -3355,7 +3359,7 @@ bool CNPC_Antlion::CheckLanding( void )
 				{
 					QAngle qa( 4.0f, 0.0f, 0.0f );
 					Vector vec( -250.0f, 1.0f, 1.0f );
-					MeleeAttack( ANTLION_MELEE1_RANGE, sk_antlion_swipe_damage.GetFloat(), qa, vec );
+					 MeleeAttack( ANTLION_MELEE1_RANGE, sk_antlion_swipe_damage.GetFloat(), QAngle( 4.0f, 0.0f, 0.0f ), Vector( -250.0f, 1.0f, 1.0f ) );
 				}
 			}
 
@@ -4015,8 +4019,8 @@ bool CNPC_Antlion::CorpseGib( const CTakeDamageInfo &info )
 	}
 
 	Vector velocity = vec3_origin;
-	AngularImpulse angVelocity = RandomAngularImpulse( -150, 150 );
-	static breakablepropparams_t params( EyePosition(), GetAbsAngles(), velocity, angVelocity );
+	AngularImpulse	angVelocity = RandomAngularImpulse( -150, 150 );
+	breakablepropparams_t params( EyePosition(), GetAbsAngles(), velocity, angVelocity );
 	params.impactEnergyScale = 1.0f;
 	params.defBurstScale = 150.0f;
 	params.defCollisionGroup = COLLISION_GROUP_DEBRIS;
@@ -4312,7 +4316,7 @@ Vector CNPC_Antlion::BodyTarget( const Vector &posSrc, bool bNoisy /*= true*/ )
 //-----------------------------------------------------------------------------
 // Purpose: Flip the antlion over
 //-----------------------------------------------------------------------------
-void CNPC_Antlion::Flip( bool bZapped /*= false*/ )
+void CNPC_Antlion::Flip( bool bZapped /*= false*/, Vector vForce /*vec3_origin*/ )
 {
 	// We can't flip an already flipped antlion
 	if ( IsFlipped() )
@@ -4333,6 +4337,11 @@ void CNPC_Antlion::Flip( bool bZapped /*= false*/ )
 		m_flZapDuration = gpGlobals->curtime + SequenceDuration( SelectWeightedSequence( (Activity) ACT_ANTLION_ZAP_FLIP) ) + 0.1f;
 
 		EmitSound( "NPC_Antlion.ZappedFlip"  );
+	}
+
+	if ( vForce != vec3_origin )
+	{
+		CascadePush( vForce );
 	}
 }
 
@@ -4362,7 +4371,7 @@ void CNPC_Antlion::InputJumpAtTarget( inputdata_t &inputdata )
 
 	// initial jump, sets baseline for minJumpHeight
 	Vector vecApex;
-	Vector rawJumpVel = GetMoveProbe()->CalcJumpLaunchVelocity(GetAbsOrigin(), targetPos, GetCurrentGravity() * GetJumpGravity(), &minJumpHeight, maxHorzVel, &vecApex );
+	Vector rawJumpVel = GetMoveProbe()->CalcJumpLaunchVelocity(GetAbsOrigin(), targetPos, sv_gravity.GetFloat() * GetJumpGravity(), &minJumpHeight, maxHorzVel, &vecApex );
 
 	if ( g_debug_antlion.GetInt() == 2 )
 	{

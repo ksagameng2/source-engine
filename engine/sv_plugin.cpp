@@ -716,7 +716,7 @@ CON_COMMAND( plugin_load, "plugin_load <filename> : loads a plugin" )
 	{
 		ConMsg( "plugin_load : cannot load a plugin while running a map\n" );
 	}
-	else if ( !sv.IsDedicated() && cl.IsConnected() )
+	else if ( !sv.IsDedicated() && GetBaseLocalClient().IsConnected() )
 	{
 		ConMsg( "plugin_load : cannot load a plugin while connected to a server\n" );
 	}

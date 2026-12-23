@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Item pickup history displayed onscreen when items are picked up.
 //
@@ -12,7 +12,7 @@
 #include "hudelement.h"
 #include "ehandle.h"
 
-#include <vgui_controls/Panel.h>
+#include <vgui_controls/panel.h>
 
 enum 
 {

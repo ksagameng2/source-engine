@@ -117,6 +117,7 @@ public:
 	virtual int Unlock( DataCacheHandle_t handle );
 	virtual void *Get( DataCacheHandle_t handle, bool bFrameLock = false );
 	virtual void *GetNoTouch( DataCacheHandle_t handle, bool bFrameLock = false );
+	virtual void GetAndLockMultiple( void **ppData, int nCount, DataCacheHandle_t *pHandles );
 	virtual void LockMutex();
 	virtual void UnlockMutex();
 
@@ -153,6 +154,8 @@ public:
 	virtual void OutputReport( DataCacheReportType_t reportType = DC_SUMMARY_REPORT );
 
 	virtual void UpdateSize( DataCacheHandle_t handle, unsigned int nNewSize );
+
+	virtual unsigned int GetOptions();
 
 private:
 	friend void DataCacheItem_t::DestroyResource();
@@ -279,6 +282,8 @@ public:
 	inline unsigned GetNumBytesUnlocked()	{ return m_status.nBytes - m_status.nBytesLocked; }
 	inline unsigned GetNumItemsUnlocked()	{ return m_status.nItems - m_status.nItemsLocked; }
 
+	virtual int GetSectionCount( void );
+	virtual const char *GetSectionName( int iIndex );
 private:
 	//-----------------------------------------------------
 

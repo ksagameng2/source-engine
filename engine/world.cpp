@@ -142,7 +142,8 @@ public:
 
 		// Hmmm.. everything in this list should be a trigger....
 		ICollideable *pTriggerCollideable = pTriggerEntity->GetCollideable();
-		if ( !m_pCollide->ShouldTouchTrigger(pTriggerCollideable->GetSolidFlags()) )
+		const int nReqFlags = m_pCollide->GetRequiredTriggerFlags();
+		if ( !nReqFlags || ( nReqFlags & pTriggerCollideable->GetSolidFlags() ) != nReqFlags )
 			return ITERATION_CONTINUE;
 
 		Assert(pTriggerCollideable->GetSolidFlags() & FSOLID_TRIGGER );
@@ -225,7 +226,8 @@ public:
 		if ( pTouchCollide == m_pTrigger )
 			return ITERATION_CONTINUE;
 
-		if ( !pTouchCollide->ShouldTouchTrigger(m_triggerSolidFlags) )
+		const int nReqFlags = pTouchCollide->GetRequiredTriggerFlags();
+		if ( !nReqFlags || ( nReqFlags & m_triggerSolidFlags ) != nReqFlags )
 			return ITERATION_CONTINUE;
 
 		IServerEntity *serverEntity = pTouch->GetIServerEntity();

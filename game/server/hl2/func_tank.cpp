@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ====
 //
 // Purpose: 
 //
@@ -37,8 +37,6 @@
 #include "props.h"
 #include "rumble_shared.h"
 #include "particle_parse.h"
-// NVNT turret recoil
-#include "haptics/haptic_utils.h"
 
 #ifdef HL2_DLL
 #include "hl2_player.h"
@@ -494,7 +492,7 @@ void CFuncTank::NPC_FindController( void )
 			}
 
 			trace_t tr;
-			UTIL_TraceEntity( pNPC, vecMountPos, vecMountPos, MASK_NPCSOLID, this, pNPC->GetCollisionGroup(), &tr );
+			UTIL_TraceEntity( pNPC, vecMountPos, vecMountPos, pNPC->GetAITraceMask(), this, pNPC->GetCollisionGroup(), &tr );
 			if( tr.startsolid || tr.fraction < 1.0 )
 			{
 				// Don't mount the tank if someone/something is located on the control point.
@@ -868,65 +866,7 @@ void CFuncTank::Spawn( void )
 void CFuncTank::Activate( void )
 {
 	BaseClass::Activate();
-	
-	CBaseEntity *pParent = gEntList.FindEntityByName( NULL, m_iParent );
 
-	if ((pParent != NULL) && (pParent->edict() != NULL))
-	{
-		SetParent( pParent );
-	}
-
-	if ( GetParent() && GetParent()->GetBaseAnimating() )
-	{
-		CBaseAnimating *pAnim = GetParent()->GetBaseAnimating();
-		if ( m_iszBaseAttachment != NULL_STRING )
-		{
-			int nAttachment = pAnim->LookupAttachment( STRING( m_iszBaseAttachment ) );
-			if ( nAttachment != 0 )
-			{
-				SetParent( pAnim, nAttachment );
-				SetLocalOrigin( vec3_origin );
-				SetLocalAngles( vec3_angle );
-			}
-		}
-
-		m_bUsePoseParameters = (m_iszYawPoseParam != NULL_STRING) && (m_iszPitchPoseParam != NULL_STRING);
-
-		if ( m_iszBarrelAttachment != NULL_STRING )
-		{
-			if ( m_bUsePoseParameters )
-			{
-				pAnim->SetPoseParameter( STRING( m_iszYawPoseParam ), 0 );
-				pAnim->SetPoseParameter( STRING( m_iszPitchPoseParam ), 0 );
-				pAnim->InvalidateBoneCache();
-			}
-
-			m_nBarrelAttachment = pAnim->LookupAttachment( STRING(m_iszBarrelAttachment) );
-
-			Vector vecWorldBarrelPos;
-			QAngle worldBarrelAngle;
-			pAnim->GetAttachment( m_nBarrelAttachment, vecWorldBarrelPos, worldBarrelAngle );
-			VectorITransform( vecWorldBarrelPos, EntityToWorldTransform( ), m_barrelPos );
-		}
-
-		if ( m_bUsePoseParameters )
-		{
-			// In this case, we're relying on the parent to have the gun model
-			AddEffects( EF_NODRAW );
-			QAngle localAngles( m_flPitchPoseCenter, m_flYawPoseCenter, 0 );
-			SetLocalAngles( localAngles );
-			SetSolid( SOLID_NONE );
-			SetMoveType( MOVETYPE_NOCLIP );
-
-			// If our parent is a prop_dynamic, make it use hitboxes for renderbox
-			CDynamicProp *pProp = dynamic_cast<CDynamicProp*>(GetParent());
-			if ( pProp )
-			{
-				pProp->m_bUseHitboxesForRenderBox = true;
-			}
-		}
-	}
-	
 	// Necessary for save/load
 	if ( (m_iszBarrelAttachment != NULL_STRING) && (m_nBarrelAttachment == 0) )
 	{
@@ -965,6 +905,11 @@ void CFuncTank::Precache( void )
 	if ( m_iEffectHandling == EH_COMBINE_CANNON )
 	{
 		PrecacheScriptSound( "NPC_Combine_Cannon.FireBullet" );
+		PrecacheEffect( "ChopperMuzzleFlash" );
+	}
+	else
+	{
+		PrecacheEffect( "MuzzleFlash" );
 	}
 }
 
@@ -1186,10 +1131,6 @@ void CFuncTank::StopControl()
 // Purpose:
 // Called each frame by the player's ItemPostFrame
 //-----------------------------------------------------------------------------
-
-// NVNT turret recoil
-ConVar hap_turret_mag("hap_turret_mag", "5", 0);
-
 void CFuncTank::ControllerPostFrame( void )
 {
 	// Make sure we have a contoller.
@@ -1229,11 +1170,7 @@ void CFuncTank::ControllerPostFrame( void )
 	}
 	
 	Fire( bulletCount, WorldBarrelPosition(), forward, pPlayer, false );
- 
-#if defined( WIN32 ) && !defined( _X360 ) 
-	// NVNT apply a punch on the player each time fired
-	HapticPunch(pPlayer,0,0,hap_turret_mag.GetFloat());
-#endif	
+	
 	// HACKHACK -- make some noise (that the AI can hear)
 	CSoundEnt::InsertSound( SOUND_COMBAT, WorldSpaceCenter(), FUNCTANK_FIREVOLUME, 0.2 );
 	
@@ -1754,7 +1691,7 @@ void CFuncTank::CalcPlayerCrosshairTarget( Vector *pVecTarget )
 	
 	vecStart = pPlayer->EyePosition();
 
-	if ( !IsX360() )
+	if ( !IsGameConsole() )
 	{
 		vecDir = pPlayer->EyeDirection3D();
 	}
@@ -1855,12 +1792,14 @@ bool CFuncTank::RotateTankToAngles( const QAngle &angles, float *pDistX, float *
 	QAngle vecAngVel = GetLocalAngularVelocity();
 
 	// Move toward target at rate or less
-	float distY = UTIL_AngleDistance( flActualYaw, GetLocalAngles().y );
+	float flLocalY = AngleNormalize( GetLocalAngles().y );
+	float distY = UTIL_AngleDistance( flActualYaw, flLocalY );
 	vecAngVel.y = distY * 10;
 	vecAngVel.y = clamp( vecAngVel.y, -m_yawRate, m_yawRate );
 
 	// Move toward target at rate or less
-	float distX = UTIL_AngleDistance( flActualPitch, GetLocalAngles().x );
+	float flLocalX = AngleNormalize( GetLocalAngles().x );
+	float distX = UTIL_AngleDistance( flActualPitch, flLocalX );
 	vecAngVel.x = distX  * 10;
 	vecAngVel.x = clamp( vecAngVel.x, -m_pitchRate, m_pitchRate );
 
@@ -2086,7 +2025,7 @@ void CFuncTank::AimFuncTankAtTarget( void )
 
 	SetMoveDoneTime( 0.1 );
 
-	if ( CanFire() && ( ( (fabs(distX) <= m_pitchTolerance) && (fabs(distY) <= m_yawTolerance) ) || (m_spawnflags & SF_TANK_LINEOFSIGHT) ) )
+	if ( CanFire() && ( (fabs(distX) <= m_pitchTolerance) && (fabs(distY) <= m_yawTolerance) || (m_spawnflags & SF_TANK_LINEOFSIGHT) ) )
 	{
 		bool fire = false;
 		Vector forward;
@@ -2299,7 +2238,7 @@ void CFuncTank::Fire( int bulletCount, const Vector &barrelEnd, const Vector &fo
 
 	if( pAttacker && pAttacker->IsPlayer() )
 	{
-		if ( IsX360() )
+		if ( IsGameConsole() )
 		{
 			UTIL_PlayerByIndex(1)->RumbleEffect( RUMBLE_AR2, 0, RUMBLE_FLAG_RESTART | RUMBLE_FLAG_RANDOM_AMPLITUDE );
 		}
@@ -2513,7 +2452,7 @@ void CFuncTankGun::Fire( int bulletCount, const Vector &barrelEnd, const Vector 
 	info.m_flDistance = MAX_TRACE_LENGTH;
 	info.m_iTracerFreq = 1;
 	info.m_flDamage = m_iBulletDamage;
-	info.m_iPlayerDamage = m_iBulletDamageVsPlayer;
+	info.m_flPlayerDamage = m_iBulletDamageVsPlayer;
 	info.m_pAttacker = pAttacker;
 	info.m_pAdditionalIgnoreEnt = GetParent();
 
@@ -2753,6 +2692,8 @@ void CFuncTankLaser::Fire( int bulletCount, const Vector &barrelEnd, const Vecto
 	}
 }
 
+#ifdef HL2_DLL
+
 class CFuncTankRocket : public CFuncTank
 {
 public:
@@ -2801,6 +2742,9 @@ void CFuncTankRocket::Fire( int bulletCount, const Vector &barrelEnd, const Vect
 	CFuncTank::Fire( bulletCount, barrelEnd, forward, this, bIgnoreSpread );
 }
 
+#endif // HL2_DLL
+
+#ifdef HL2_DLL
 
 //-----------------------------------------------------------------------------
 // Airboat gun
@@ -2865,6 +2809,10 @@ void CFuncTankAirboatGun::Precache( void )
 	BaseClass::Precache();
 	PrecacheScriptSound( "Airboat.FireGunLoop" );
 	PrecacheScriptSound( "Airboat.FireGunRevDown");
+	if ( m_iszAirboatGunModel != NULL_STRING )
+	{
+		PrecacheEffect( "AirboatMuzzleFlash" );
+	}
 	CreateSounds();
 }
 
@@ -3080,6 +3028,9 @@ void CFuncTankAirboatGun::Fire( int bulletCount, const Vector &barrelEnd, const 
 	}
 }
 
+#endif // HL2_DLL
+
+#ifdef HL2_DLL
 
 //-----------------------------------------------------------------------------
 // APC Rocket 
@@ -3133,7 +3084,7 @@ void CFuncTankAPCRocket::Precache( void )
 	UTIL_PrecacheOther( "apc_missile" );
 
 	PrecacheScriptSound( "PropAPC.FireCannon" );
-
+	PrecacheEffect( "AirboatGunImpact" );
 	CFuncTank::Precache();
 }
 
@@ -3265,6 +3216,7 @@ void CFuncTankAPCRocket::InputDeathVolley( inputdata_t &inputdata )
 	}
 }
 
+#endif // HL2_DLL
 
 //-----------------------------------------------------------------------------
 // Mortar shell
@@ -3303,7 +3255,7 @@ private:
 
 	CNetworkVar( float, m_flLifespan );
 	CNetworkVar( float, m_flRadius );
-	CNetworkVar( Vector, m_vecSurfaceNormal );
+	CNetworkVector( m_vecSurfaceNormal );
 
 	DECLARE_DATADESC();
 	DECLARE_SERVERCLASS();
@@ -3481,6 +3433,7 @@ void CMortarShell::Precache()
 
 	PrecacheScriptSound( "Weapon_Mortar.Impact" );
 	PrecacheMaterial( "effects/ar2ground2" );
+	PrecacheEffect( "AR2Explosion" );
 
 	if ( NULL_STRING != m_warnSound )
 	{

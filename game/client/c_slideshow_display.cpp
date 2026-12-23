@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -9,12 +9,12 @@
 #include "c_slideshow_display.h"
 #include "c_te_legacytempents.h"
 #include "tempent.h"
-#include "engine/IEngineSound.h"
+#include "engine/ienginesound.h"
 #include "dlight.h"
 #include "iefx.h"
-#include "SoundEmitterSystem/isoundemittersystembase.h"
+#include "soundemittersystem/isoundemittersystembase.h"
 #include "filesystem.h"
-#include "KeyValues.h"
+#include "keyvalues.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -202,7 +202,7 @@ void C_SlideshowDisplay::BuildSlideShowImagesList( void )
 	char szFileBuffer[ SLIDESHOW_LIST_BUFFER_MAX ];
 	char *pchCurrentLine = NULL;
 
-	if ( IsX360() )
+	if ( IsGameConsole() )
 	{
 		Q_snprintf( szDirectory, sizeof( szDirectory ), "materials/vgui/%s/slides.txt", m_szSlideshowDirectory );
 
@@ -269,7 +269,6 @@ void C_SlideshowDisplay::BuildSlideShowImagesList( void )
 
 		KeyValues *pMaterialKeys = new KeyValues( "material" );
 		bool bLoaded = pMaterialKeys->LoadFromFile( g_pFullFileSystem, szFullFileName, NULL );
-
 		if ( bLoaded )
 		{
 			char szKeywords[ 256 ];
@@ -316,6 +315,8 @@ void C_SlideshowDisplay::BuildSlideShowImagesList( void )
 				pchKeyword = pNextKeyword;
 			}
 		}
+		pMaterialKeys->deleteThis();
+		pMaterialKeys = NULL;
 
 		// Find the generic list
 		int iList;
@@ -336,7 +337,7 @@ void C_SlideshowDisplay::BuildSlideShowImagesList( void )
 		m_SlideMaterialLists[ iList ]->iSlideMaterials.AddToTail( iMatIndex );
 		m_SlideMaterialLists[ iList ]->iSlideIndex.AddToTail( iSlideIndex );
 		
-		if ( IsX360() )
+		if ( IsGameConsole() )
 		{
 			// Seek to end of first line
 			char *pchNextLine = pchCurrentLine;
@@ -370,7 +371,7 @@ void C_SlideshowDisplay::BuildSlideShowImagesList( void )
 		++iSlideIndex;
 	}
 
-	if ( !IsX360() )
+	if ( !IsGameConsole() )
 	{
 		g_pFullFileSystem->FindClose( matHandle );
 	}

@@ -30,7 +30,7 @@ Defines the engine's interface to the voice code.
 
 
 //! Initialize the voice code.
-bool Voice_Init( const char *pCodec, int nSampleRate );
+bool Voice_Init(const char *pCodec);
 
 //! Inits voice with defaults if it is not initialized normally, e.g. for local mixer use.
 void Voice_ForceInit();
@@ -70,11 +70,11 @@ bool Voice_GetLoopback();
 
 //! This is called periodically by the engine when the server acks the local player talking.
 //! This tells the client DLL that the local player is talking and fades after about 200ms.
-void Voice_LocalPlayerTalkingAck();
+void Voice_LocalPlayerTalkingAck( int iSsSlot );
 
 
 //! Call every frame to update the voice stuff.
-void Voice_Idle(float frametime);
+bool Voice_Idle(float frametime);
 
 
 //! Returns true if mic input is currently being recorded.
@@ -116,12 +116,18 @@ int Voice_AddIncomingData(
 	//! Number of bytes in pchData.
 	int nCount,
 	//! Sequence number. If a packet is missed, it adds padding so the time isn't squashed.
-	int iSequenceNumber
+	int iSequenceNumber,
+	//! Was this data compressed?
+	bool isCompressed = true
 	);
+
+#define VOICE_TIME_PADDING	0.2f	// Time between receiving the first voice packet and actually starting
+									// to play the sound. This accounts for frametime differences on the clients
+									// and the server.
 
 //! Call this to reserve a voice channel for the specified entity to talk into.
 //! \return A channel index for use with Voice_AddIncomingData or VOICE_CHANNEL_ERROR on error.
-int Voice_AssignChannel(int nEntity, bool bProximity );
+int Voice_AssignChannel(int nEntity, bool bProximity, float timePadding = VOICE_TIME_PADDING );
 
 //! Call this to get the channel index that the specified entity is talking into.
 //! \return A channel index for use with Voice_AddIncomingData or VOICE_CHANNEL_ERROR if the entity isn't talking.

@@ -86,13 +86,18 @@ void Label::Init()
 	_associate = NULL;
 	_associateName = NULL;
 	_fontOverrideName = NULL;
+	m_bNoShortcutSyntax = false;
 	m_bWrap = false;
 	m_bCenterWrap = false;
 	m_bAutoWideToContents = false;
 	m_bUseProportionalInsets = false;
 	m_bAutoWideDirty = false;
-
+	m_bAutoTallToContents = false;
+	m_bAutoTallDirty = false;
 //	SetPaintBackgroundEnabled(false);
+
+	REGISTER_COLOR_AS_OVERRIDABLE( _disabledFgColor1, "disabledFgColor1_override" );
+	REGISTER_COLOR_AS_OVERRIDABLE( _disabledFgColor2, "disabledFgColor2_override" );
 }
 
 //-----------------------------------------------------------------------------
@@ -105,6 +110,11 @@ void Label::SetTextColorState(EColorState state)
 		_textColorState = state;
 		InvalidateLayout();
 	}
+}
+
+void Label::GetSizerMinimumSize(int &wide, int &tall)
+{
+	GetContentSize(wide,tall);
 }
 
 //-----------------------------------------------------------------------------
@@ -304,6 +314,9 @@ void Label::SetText(const char *text)
 	}
 
 	m_bAutoWideDirty = m_bAutoWideToContents;
+	m_bAutoTallDirty = m_bAutoTallToContents;
+
+	HandleAutoSizing();
 
 	InvalidateLayout();
 	Repaint();
@@ -315,6 +328,7 @@ void Label::SetText(const char *text)
 void Label::SetText(const wchar_t *unicodeString, bool bClearUnlocalizedSymbol)
 {
 	m_bAutoWideDirty = m_bAutoWideToContents;
+	m_bAutoTallDirty = m_bAutoTallToContents;
 
 	if ( unicodeString && _textImage->GetUText() && !Q_wcscmp(unicodeString,_textImage->GetUText()) )
 		return;
@@ -581,8 +595,15 @@ void Label::Paint()
 		// if it's the basic text image then draw specially
 		if (image == _textImage)
 		{
+			int savex = x;
+			int saveYPos = imageYPos;
+
+			// Allow override of x position of text
+			RepositionTextImage( x, imageYPos, _textImage );
+
 			if (IsEnabled())
 			{
+				_textImage->SetPos( x, imageYPos );
 				if (_associate.Get() && ipanel()->HasParent(input()->GetFocus(), _associate->GetVPanel()))
 				{
 					_textImage->SetColor(_associateColor);
@@ -609,6 +630,8 @@ void Label::Paint()
 				_textImage->SetColor(_disabledFgColor2);
 				_textImage->Paint();
 			}
+			x = savex;
+			imageYPos = saveYPos;
 		}
 		else
 		{
@@ -833,6 +856,13 @@ int Label::AddImage(IImage *image, int offset)
 	return newImage;
 }
 
+// Clears all images and sets the only remaining image to the passed in image
+void Label::SetImage(IImage *image, int preOffset )
+{
+	ClearImages();
+	AddImage( image, preOffset );
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: removes all images from the list
 //			user is responsible for the memory
@@ -1015,11 +1045,11 @@ void Label::ApplySchemeSettings(IScheme *pScheme)
 		_textImage->SetSize(wide, tall);
 	}
 
-	if ( m_bAutoWideToContents )
-	{
-		m_bAutoWideDirty = true;
-		HandleAutoSizing();
-	}
+
+	m_bAutoWideDirty = m_bAutoWideToContents;
+	m_bAutoTallDirty = m_bAutoTallToContents;
+
+	HandleAutoSizing();
 
 	// clear out any the images, since they will have been invalidated
 	for (int i = 0; i < _imageDar.Count(); i++)
@@ -1106,9 +1136,9 @@ void Label::GetSettings( KeyValues *outResourceData )
 		outResourceData->SetString("font", _fontOverrideName);
 	}
 	
-	outResourceData->SetInt("wrap", ( m_bWrap ? 1 : 0 ));
-	outResourceData->SetInt("centerwrap", ( m_bCenterWrap ? 1 : 0 ));
-
+	outResourceData->SetBool("wrap", m_bWrap );
+	outResourceData->SetBool("centerwrap", m_bCenterWrap );
+	
 	if ( m_bUseProportionalInsets )
 	{
 		outResourceData->SetInt("textinsetx", scheme()->GetProportionalNormalizedValueEx( GetScheme(), _textInset[0] ) );
@@ -1119,8 +1149,11 @@ void Label::GetSettings( KeyValues *outResourceData )
 		outResourceData->SetInt("textinsetx", _textInset[0]);
 		outResourceData->SetInt("textinsety", _textInset[1]);
 	}
-	outResourceData->SetInt("auto_wide_tocontents", ( m_bAutoWideToContents ? 1 : 0 ));
-	outResourceData->SetInt("use_proportional_insets", ( m_bUseProportionalInsets ? 1 : 0 ));
+
+	outResourceData->SetBool("noshortcutsyntax", m_bNoShortcutSyntax );
+	outResourceData->SetBool("auto_tall_tocontents", m_bAutoTallToContents );
+	outResourceData->SetBool("auto_wide_tocontents", m_bAutoWideToContents );
+	outResourceData->SetBool("use_proportional_insets", m_bUseProportionalInsets );
 }
 
 //-----------------------------------------------------------------------------
@@ -1243,9 +1276,13 @@ void Label::ApplySettings( KeyValues *inResourceData )
 	SetCenterWrap( bWrapText );
 
 	m_bAutoWideToContents = inResourceData->GetInt("auto_wide_tocontents", 0) > 0;
+	m_bAutoTallToContents = inResourceData->GetInt("auto_tall_tocontents", 0) > 0;
 
 	bWrapText = inResourceData->GetInt("wrap", 0) > 0;
 	SetWrap( bWrapText );
+	
+	bool bNoShortcutSyntax = inResourceData->GetInt("noshortcutsyntax", 0) > 0;
+	SetNoShortcutSyntax( bNoShortcutSyntax );
 
 	int inset_x = inResourceData->GetInt("textinsetx", _textInset[0]);
 	int inset_y = inResourceData->GetInt("textinsety", _textInset[1]);
@@ -1307,9 +1344,6 @@ void Label::PerformLayout()
 		}
 
 		HandleAutoSizing();
-
-		HandleAutoSizing();
-
 		return;
 	}
 
@@ -1367,6 +1401,14 @@ void Label::SetCenterWrap( bool bWrap )
 	InvalidateLayout();
 }
 
+void Label::SetNoShortcutSyntax( bool bNoShortcutSyntax )
+{
+	m_bNoShortcutSyntax = bNoShortcutSyntax;
+	_textImage->SetNoShortcutSyntax( bNoShortcutSyntax );
+
+	InvalidateLayout();
+}
+
 void Label::SetAllCaps( bool bAllCaps )
 {
 	m_bAllCaps = bAllCaps;
@@ -1386,7 +1428,15 @@ void Label::HandleAutoSizing( void )
 		GetContentSize(wide, tall);
 		SetSize(wide, GetTall());
 	}
+
+	if ( m_bAutoTallDirty )
+	{
+		m_bAutoTallDirty = false;
+
+		// Only change our width to match our content
+		int wide, tall;
+		GetContentSize( wide, tall );
+		SetSize( GetWide(), tall );
+	}
 }
-
-
 

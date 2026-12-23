@@ -123,6 +123,9 @@ public:
 	// Should the game be allowed to render the world?
 	virtual bool	ShouldGameRenderView();
 
+	// Should sounds from the game be played
+	virtual bool	ShouldGamePlaySounds();
+
 	virtual IMaterialProxy *LookupProxy( const char *proxyName );
 
 private:
@@ -546,6 +549,20 @@ bool CToolFrameworkInternal::ShouldGameRenderView()
 		IToolSystem *tool = m_ToolSystems[ m_nActiveToolIndex ];
 		Assert( tool );
 		return tool->ShouldGameRenderView( );
+	}
+	return true;
+}
+
+//-----------------------------------------------------------------------------
+// Should sounds from the game be played
+//-----------------------------------------------------------------------------
+bool CToolFrameworkInternal::ShouldGamePlaySounds()
+{
+	if ( m_nActiveToolIndex >= 0 )
+	{
+		IToolSystem *tool = m_ToolSystems[ m_nActiveToolIndex ];
+		Assert( tool );
+		return tool->ShouldGamePlaySounds();
 	}
 	return true;
 }

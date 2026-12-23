@@ -65,7 +65,7 @@ void CMoviePlayerPanel::PerformLayout()
 		GetBounds( m_aOldBounds[0], m_aOldBounds[1], m_aOldBounds[2], m_aOldBounds[3] );
 
 		// Adjust parent for fullscreen mode
-		SetParent( g_pClientMode->GetViewport() );
+		SetParent( GetClientMode()->GetViewport() );
 		
 		// Adjust bounds for fullscreen
 		SetBounds( 0, 0, ScreenWidth(), ScreenHeight() );

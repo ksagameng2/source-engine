@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
 //
 // Purpose: 
 //
@@ -9,7 +9,8 @@
 #define LIGHTMAPPEDGENERIC_DX9_HELPER_H
 
 #include <string.h>
-#include "BaseVSShader.h"
+#include "basevsshader.h"
+#include "shaderlib/commandbuilder.h"
 
 
 //-----------------------------------------------------------------------------
@@ -31,10 +32,7 @@ struct LightmappedGeneric_DX9_Vars_t
 	int m_nBaseTexture;
 	int m_nBaseTextureFrame;
 	int m_nBaseTextureTransform;
-	int m_nAlbedo;
 	int m_nSelfIllumTint;
-
-	int m_nAlpha2; // Hack for DoD srgb blend issues on overlays
 
 	int m_nDetail;
 	int m_nDetailFrame;
@@ -62,31 +60,53 @@ struct LightmappedGeneric_DX9_Vars_t
 	int m_nBumpMask;
 	int m_nBaseTexture2;
 	int m_nBaseTexture2Frame;
-	int m_nBaseTextureNoEnvmap;
-	int m_nBaseTexture2NoEnvmap;
-	int m_nDetailAlphaMaskBaseTexture;
 	int m_nFlashlightTexture;
 	int m_nFlashlightTextureFrame;
-	int m_nLightWarpTexture;
 	int m_nBlendModulateTexture;
-	int m_nMaskedBlending;
-	int m_nBlendMaskTransform;
 	int m_nSelfShadowedBumpFlag;
+	int m_nForceBumpEnable;
 	int m_nSeamlessMappingScale;
 	int m_nAlphaTestReference;
 
-	int m_nSoftEdges;
-	int m_nEdgeSoftnessStart;
-	int m_nEdgeSoftnessEnd;
+	int m_nShaderSrgbRead360;
 
-	int m_nOutline;
-	int m_nOutlineColor;
-	int m_nOutlineAlpha;
-	int m_nOutlineStart0;
-	int m_nOutlineStart1;
-	int m_nOutlineEnd0;
-	int m_nOutlineEnd1;
+	int m_nEnvMapLightScale;
 
+	int m_nPaintSplatNormal;
+	int m_nPaintSplatBubbleLayout;
+	int m_nPaintSplatBubble;
+	int m_nPaintEnvmap;
+};
+
+class CLightmappedGeneric_DX9_Context : public CBasePerMaterialContextData
+{
+public:
+	uint8 *m_pStaticCmds;
+	CCommandBufferBuilder< CFixedCommandStorageBuffer< 900 > > m_SemiStaticCmdsOut;
+
+	bool m_bVertexShaderFastPath;
+	bool m_bPixelShaderFastPath;
+	bool m_bFullyOpaque;
+	bool m_bFullyOpaqueWithoutAlphaTest;
+
+	void ResetStaticCmds( void )
+	{
+		if ( m_pStaticCmds )
+		{
+			delete[] m_pStaticCmds;
+			m_pStaticCmds = NULL;
+		}
+	}
+
+	CLightmappedGeneric_DX9_Context( void )
+	{
+		m_pStaticCmds = NULL;
+	}
+
+	~CLightmappedGeneric_DX9_Context( void )
+	{
+		ResetStaticCmds();
+	}
 };
 
 void InitParamsLightmappedGeneric_DX9( CBaseVSShader *pShader, IMaterialVar** params, const char *pMaterialName, LightmappedGeneric_DX9_Vars_t &info );
@@ -94,6 +114,5 @@ void InitLightmappedGeneric_DX9( CBaseVSShader *pShader, IMaterialVar** params, 
 void DrawLightmappedGeneric_DX9( CBaseVSShader *pShader, IMaterialVar** params, 
 								 IShaderDynamicAPI *pShaderAPI, IShaderShadow* pShaderShadow, 
 								 LightmappedGeneric_DX9_Vars_t &info, CBasePerMaterialContextData **pContextDataPtr	 );
-
 
 #endif // LIGHTMAPPEDGENERIC_DX9_HELPER_H

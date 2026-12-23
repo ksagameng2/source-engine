@@ -68,6 +68,7 @@ enum
 
 bool R_CullNode( Frustum_t *pAreaFrustum, mnode_t *pNode, int &nClipMask );
 
+int GetAllAreaFrustums( Frustum_t **pFrustumList, int listMax );
 const Frustum_t* GetAreaFrustum( int area );
 
 

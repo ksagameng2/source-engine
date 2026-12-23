@@ -280,6 +280,9 @@ public:
 
 	virtual bool RequestInfo(VPANEL vguiPanel, KeyValues *outputData)
 	{
+		if ( !vguiPanel )
+			return false;
+
 		return Client(vguiPanel)->RequestInfo(outputData);
 	}
 
@@ -349,6 +352,16 @@ public:
 	virtual bool IsKeyBoardInputEnabled( VPANEL vguiPanel ) 
 	{
 		return ((VPanel *)vguiPanel)->IsKeyBoardInputEnabled();
+	}
+
+	virtual void SetMessageContextId( VPANEL vguiPanel, int nContextId )
+	{
+		((VPanel *)vguiPanel)->SetMessageContextId( nContextId );
+	}
+
+	virtual int GetMessageContextId( VPANEL vguiPanel )
+	{
+		return ((VPanel *)vguiPanel)->GetMessageContextId();
 	}
 
 	virtual void SetSiblingPin(VPANEL vguiPanel, VPANEL newSibling, byte iMyCornerToPin = 0, byte iSiblingCornerToPinTo = 0 )

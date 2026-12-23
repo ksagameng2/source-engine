@@ -1,4 +1,3 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
 #if !defined( CLIENTSTEAMCONTEXT_H )
 #define CLIENTSTEAMCONTEXT_H
 #ifdef _WIN32
@@ -32,7 +31,6 @@ public:
 	bool BLoggedOn() { return m_bLoggedOn; }
 	EUniverse GetConnectedUniverse() { return m_nUniverse; }
 	uint32 GetAppID() { return m_nAppID; }
-	const CSteamID & GetLocalPlayerSteamID() { return m_SteamIDLocalPlayer; }
 
 	// Allow others to register for a callback when the Steam logged on status changes	
 	void InstallCallback( CUtlDelegate< void ( const SteamLoggedOnChange_t & ) > delegate );

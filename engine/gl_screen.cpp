@@ -4,6 +4,7 @@
 //
 //=====================================================================================//
 
+#include "callqueue.h"
 #include "render_pch.h"
 #include "client.h"
 #include "console.h"
@@ -39,6 +40,7 @@
 extern bool V_CheckGamma( void );
 extern void	V_RenderView( void );
 extern void V_RenderVGuiOnly( void );
+extern bool HostState_IsTransitioningToLoad();
 
 bool		scr_initialized;		// ready to draw
 bool		scr_disabled_for_loading;
@@ -64,7 +66,7 @@ void SCR_Shutdown( void )
 //-----------------------------------------------------------------------------
 // Purpose: starts loading
 //-----------------------------------------------------------------------------
-void SCR_BeginLoadingPlaque( void )
+void SCR_BeginLoadingPlaque( const char *levelName )
 {
 	if ( !scr_drawloading )
 	{
@@ -77,6 +79,7 @@ void SCR_BeginLoadingPlaque( void )
 		scr_drawloading = true;
 
 		S_StopAllSounds( true );
+		S_PreventSound( true ); //this will stop audio from reaching the mixer until SCR_EndLoadingPlaque is called.
 		S_OnLoadScreen( true );
 
 		g_pFileSystem->AsyncFinishAll();
@@ -93,7 +96,7 @@ void SCR_BeginLoadingPlaque( void )
 		}
 
 		// let the UI know we're starting loading
-		EngineVGui()->OnLevelLoadingStarted();
+		EngineVGui()->OnLevelLoadingStarted( levelName, HostState_IsTransitioningToLoad() );
 
 		// Don't run any more simulation on the client!!!
 		g_ClientGlobalVariables.frametime = 0.0f;
@@ -106,7 +109,7 @@ void SCR_BeginLoadingPlaque( void )
 		g_ClientGlobalVariables.framecount = host_framecount;
 		SCR_UpdateScreen();
 
-		g_ClientGlobalVariables.frametime = cl.GetFrameTime();
+		g_ClientGlobalVariables.frametime = GetBaseLocalClient().GetFrameTime();
 
 		scr_disabled_for_loading = true;
 	}
@@ -131,7 +134,6 @@ void SCR_EndLoadingPlaque( void )
 		}
 	}
 
-	g_pMatchmaking->OnLevelLoadingFinished();
 
 	scr_disabled_for_loading = false;
 	scr_drawloading = false;
@@ -253,6 +255,20 @@ void SCR_UpdateScreen( void )
 	}
 
 	materials->BeginFrame( host_frametime );
+	CMatRenderContextPtr pRenderContext;
+	pRenderContext.GetFrom( materials );
+
+	if( EngineVGui()->IsGameUIVisible() )
+	{
+		pRenderContext->AntiAliasingHint( AA_HINT_MENU );
+	}
+
+	if ( pRenderContext->GetCallQueue() )
+	{
+		pRenderContext->GetCallQueue()->QueueCall( g_pMDLCache, &IMDLCache::BeginCoarseLock );
+	}
+	
+	pRenderContext.SafeRelease();
 	{
 		tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "EngineVGui_Simulate" );
 		EngineVGui()->Simulate();
@@ -270,7 +286,7 @@ void SCR_UpdateScreen( void )
 		toolframework->RenderFrameBegin();
 	}
 
-	cl.UpdateAreaBits_BackwardsCompatible();
+	GetBaseLocalClient().UpdateAreaBits_BackwardsCompatible();
 	
 	Shader_BeginRendering();
 				
@@ -294,17 +310,6 @@ void SCR_UpdateScreen( void )
 		toolframework->RenderFrameEnd();
 
 		g_EngineRenderer->FrameEnd();
-	}
-
-	// moved dynamic model update here because this takes the materials lock
-	// and materials->EndFrame() is where we will synchronize anyway.
-	// Moved here to leave as much of the frame as possible to overlap threads in the case
-	// where we actually have models to load here
-	{
-		tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "modelloader->UpdateDynamicModels" );
-		VPROF( "UpdateDynamicModels" );
-		CMDLCacheCriticalSection critsec( g_pMDLCache );
-		modelloader->UpdateDynamicModels();
 	}
 
 	{

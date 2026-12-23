@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: Defines a combine ball and a combine ball launcher which have certain properties
 //			overwritten to make use of them in portal game play.
@@ -8,7 +8,7 @@
 #include "cbase.h"					// for pch
 #include "prop_combine_ball.h"		// for base class
 #include "te_effect_dispatch.h"		// for the explosion/impact effects
-#include "prop_portal.h"			// Special case code for passing through portals. We need the class definition.
+#include "portal_base2d.h"			// Special case code for passing through portals. We need the class definition.
 #include "soundenvelope.h"
 #include "physicsshadowclone.h"
 
@@ -41,7 +41,10 @@ public:
 	virtual void StartTouch( CBaseEntity *pOther );
 	virtual void NotifySystemEvent( CBaseEntity *pNotify, notify_system_event_t eventType, const notify_system_event_params_t &params );
 
-	CHandle<CProp_Portal>		m_hTouchedPortal;	// Pointer to the portal we are touched most recently
+	void InputBallCaught( inputdata_t &data );	
+
+
+	CHandle<CPortal_Base2D>		m_hTouchedPortal;	// Pointer to the portal we are touched most recently
 	bool						m_bTouchingPortal1;	// Are we touching portal 1
 	bool						m_bTouchingPortal2;	// Are we touching portal 2
 
@@ -67,13 +70,15 @@ BEGIN_DATADESC( CPropEnergyBall )
 	DEFINE_FIELD( m_bTouchingPortal1,		FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_bTouchingPortal2,		FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_vLastKnownDirection,	FIELD_VECTOR ),
-	DEFINE_FIELD( m_fMinLifeAfterPortal,	FIELD_FLOAT ),
+	DEFINE_FIELD( m_fMinLifeAfterPortal,	FIELD_TIME ),
 	DEFINE_FIELD( m_bIsInfiniteLife,		FIELD_BOOLEAN ),
-	DEFINE_FIELD( m_fTimeTillDeath,			FIELD_FLOAT ),
+	DEFINE_FIELD( m_fTimeTillDeath,			FIELD_TIME ),
 
 	DEFINE_SOUNDPATCH( m_pAmbientSound ),
 
 	DEFINE_THINKFUNC( Think ),
+
+	DEFINE_INPUTFUNC( FIELD_VOID, "BallCaught", InputBallCaught ),
 
 END_DATADESC()
 
@@ -99,7 +104,8 @@ void CPropEnergyBall::Precache()
 	PrecacheScriptSound( "EnergyBall.Impact" );
 	PrecacheScriptSound( "EnergyBall.AmbientLoop" );
 	UTIL_PrecacheDecal( IMPACT_DECAL_NAME, false );
-
+	PrecacheEffect( "cball_bounce" );
+	PrecacheEffect( "ManhackSparks" );
 }
 
 
@@ -127,6 +133,23 @@ void CPropEnergyBall::StopLoopingSounds()
 	BaseClass::StopLoopingSounds();
 }
 
+//-----------------------------------------------------------------------------
+// Purpose: Pass a caught message on to our owner
+//			This is necessary because a catcher can't know where a ball came 
+//			from, only that it has caught a ball.
+//-----------------------------------------------------------------------------
+void CPropEnergyBall::InputBallCaught( inputdata_t &data )
+{
+	CBaseEntity *pSpawner = GetSpawner();
+	if ( pSpawner )
+	{
+		variant_t emptyVariant;
+		pSpawner->AcceptInput( "BallCaught", this, this, emptyVariant, USE_ON );
+	}
+
+	// Clean up
+	UTIL_Remove( this );
+}
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -182,7 +205,7 @@ void CPropEnergyBall::VPhysicsCollision( int index, gamevcollisionevent_t *pEven
 	if ( (m_bTouchingPortal2 || m_bTouchingPortal1) && m_hTouchedPortal.Get() )
 	{
 		// Force our velocity to be either towards or away from the portal, no bouncing at odd angles allowed
-		CProp_Portal* pPortal = m_hTouchedPortal.Get();
+		CPortal_Base2D* pPortal = m_hTouchedPortal.Get();
 
 		// Only lock to the portal's forward axis if we're in it's world bounds
 		// We use a tolerance of four, because the render bounds thickness for a portal is 4, and this function
@@ -228,11 +251,8 @@ void CPropEnergyBall::VPhysicsCollision( int index, gamevcollisionevent_t *pEven
 
 			// Cball impact effect (using same trace as the decal placement above)
 			CEffectData data;
-			data.m_flRadius = 16;
 			data.m_vNormal	= tr.plane.normal;
 			data.m_vOrigin	= tr.endpos + tr.plane.normal * 1.0f;
-
-
 			DispatchEffect( "cball_bounce", data );
 
 			if ( tr.m_pEnt )
@@ -260,7 +280,7 @@ void CPropEnergyBall::NotifySystemEvent(CBaseEntity *pNotify, notify_system_even
 	// On teleport, we record a pointer to the portal we are arriving at
 	if ( eventType == NOTIFY_EVENT_TELEPORT )
 	{
-		CProp_Portal *pEnteredPortal = dynamic_cast<CProp_Portal*>( pNotify );
+		CPortal_Base2D *pEnteredPortal = dynamic_cast<CPortal_Base2D*>( pNotify );
 		if( pEnteredPortal )
 		{
 			m_vLastKnownDirection = pEnteredPortal->m_matrixThisToLinked.ApplyRotation( m_vLastKnownDirection );
@@ -382,7 +402,7 @@ void CPropEnergyBall::StartTouch( CBaseEntity *pOther )
 		SetContextThink( &CPropCombineBall::ExplodeThink, gpGlobals->curtime, "ExplodeTimerContext" );
 	}
 
-	CProp_Portal* pPortal = dynamic_cast<CProp_Portal*>(pOther);
+	CPortal_Base2D* pPortal = dynamic_cast<CPortal_Base2D*>(pOther);
 	// If toucher is a prop portal
 	if ( pPortal )
 	{
@@ -406,7 +426,7 @@ void CPropEnergyBall::StartTouch( CBaseEntity *pOther )
 
 void CPropEnergyBall::EndTouch( CBaseEntity *pOther )
 {
-	CProp_Portal* pPortal = dynamic_cast<CProp_Portal*>(pOther);
+	CPortal_Base2D* pPortal = dynamic_cast<CPortal_Base2D*>(pOther);
 
 	if ( pPortal )
 	{
@@ -425,6 +445,7 @@ void CPropEnergyBall::EndTouch( CBaseEntity *pOther )
 	
 }
 
+
 class CEnergyBallLauncher : public CPointCombineBallLauncher
 {
 public:
@@ -435,13 +456,14 @@ public:
 	virtual void Precache();
 	virtual void Spawn();
 
+	virtual void InputBallCaught( inputdata_t &inputdata );
+
 private:
 	float	m_fBallLifetime;
 	float	m_fMinBallLifeAfterPortal;
 
 	COutputEvent		m_OnPostSpawnBall;
-
-
+	COutputEvent		m_OnBallCaught;
 };
 
 LINK_ENTITY_TO_CLASS( point_energy_ball_launcher, CEnergyBallLauncher );
@@ -451,7 +473,10 @@ BEGIN_DATADESC( CEnergyBallLauncher )
 	DEFINE_KEYFIELD( m_fBallLifetime, FIELD_FLOAT, "BallLifetime" ),
 	DEFINE_KEYFIELD( m_fMinBallLifeAfterPortal, FIELD_FLOAT, "MinLifeAfterPortal" ),
 
-	DEFINE_OUTPUT ( m_OnPostSpawnBall, "OnPostSpawnBall" ),
+	DEFINE_INPUTFUNC( FIELD_VOID, "BallCaught", InputBallCaught ),
+
+	DEFINE_OUTPUT( m_OnPostSpawnBall, "OnPostSpawnBall" ),
+	DEFINE_OUTPUT( m_OnBallCaught, "OnBallCaught" ),
 
 END_DATADESC()
 
@@ -540,8 +565,10 @@ void CEnergyBallLauncher::SpawnBall()
 	m_OnPostSpawnBall.FireOutput( this, this );
 }
 
-
-
+void CEnergyBallLauncher::InputBallCaught( inputdata_t &inputdata )
+{
+	m_OnBallCaught.FireOutput( this, this );
+}
 
 
 

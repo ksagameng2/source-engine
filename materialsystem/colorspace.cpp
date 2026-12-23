@@ -1,4 +1,4 @@
-//========= Copyright Valve Corporation, All rights reserved. ============//
+//========= Copyright © 1996-2005, Valve Corporation, All rights reserved. ============//
 //
 // Purpose: 
 //
@@ -8,7 +8,7 @@
 #include "mathlib/bumpvects.h"
 #include "colorspace.h"
 #include "materialsystem_global.h"
-#include "IHardwareConfigInternal.h"
+#include "ihardwareconfiginternal.h"
 #include "materialsystem/materialsystem_config.h"
 
 // NOTE: This has to be the last file included
@@ -203,8 +203,8 @@ int ColorSpace::LinearToScreenGamma( float f )
 uint16 ColorSpace::LinearFloatToCorrectedShort( float in )
 {
 	uint16 out;
-	in = min( in * 4096.0, 65535.0 );
-	out = max( in, 0.0f );
+	in = MIN( in * 4096.0, 65535.0 );
+	out = (uint16) MAX( in, 0.0f );
 
 	return out;
 }

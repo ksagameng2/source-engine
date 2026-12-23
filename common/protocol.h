@@ -87,16 +87,19 @@ enum
 #define net_Disconnect	1			// disconnect, last message in connection
 #define net_File		2			// file transmission message request/deny
 
-#define net_Tick		3			// send last world tick
-#define net_StringCmd	4			// a string command
-#define net_SetConVar	5			// sends one/multiple convar settings
-#define	net_SignonState	6			// signals current signon state
+#define net_LastControlMessage 2
+
+#define net_SplitScreenUser	3			// Changes split screen user
+#define net_Tick			4			// send last world tick
+#define net_StringCmd		5			// a string command
+#define net_SetConVar		6			// sends one/multiple convar settings
+#define	net_SignonState		7			// signals current signon state
+
 
 //
 // server to client
 //
 
-#define	svc_Print			7		// print text to console
 #define	svc_ServerInfo		8		// first message from server about game, map etc
 #define svc_SendTable		9		// sends a sendtable description for a game class
 #define svc_ClassInfo		10		// Info about classes (first byte is a CLASSINFO_ define).							
@@ -109,7 +112,7 @@ enum
 #define svc_VoiceInit		14		// inits used voice codecs & quality
 #define svc_VoiceData		15		// Voicestream data from the server
 
-// #define svc_HLTV			16		// HLTV control messages
+#define	svc_Print			16		// print text to console
 
 #define	svc_Sounds			17		// starts playing sound
 
@@ -120,6 +123,8 @@ enum
 #define	svc_BSPDecal		21		// add a static decal to the worl BSP
 // NOTE: This is now unused!
 //#define	svc_TerrainMod		22		// modification to the terrain/displacement
+#define	svc_SplitScreen		22		// split screen style message
+
 
 // Message from server side to client side entity
 #define svc_UserMessage		23	// a game specific message 
@@ -139,9 +144,10 @@ enum
 #define svc_GetCvarValue	31	// Server wants to know the value of a cvar on the client
 
 #define svc_CmdKeyValues	32	// Server submits KeyValues command for the client
-#define svc_SetPauseTimed	33	// Timed pause - to avoid breaking demos
+#define svc_PaintmapData	33	// paintmap data
+#define svc_SetPauseTimed	34	// Timed pause - to avoid breaking demos
 
-#define SVC_LASTMSG			33	// last known server messages
+#define SVC_LASTMSG			svc_SetPauseTimed	// last known server messages
 
 //
 // client to server
@@ -155,10 +161,11 @@ enum
 #define clc_RespondCvarValue	13		// client is responding to a svc_GetCvarValue message.
 #define clc_FileCRCCheck		14		// client is sending a file's CRC to the server to be verified.
 #define clc_SaveReplay			15		// client is sending a save replay request to the server.
-#define clc_CmdKeyValues		16
-#define clc_FileMD5Check		17		// client is sending a file's MD5 to the server to be verified.
-
-#define CLC_LASTMSG			17		//	last known client message
+#define clc_LoadingProgress		16		// client loading progress
+#define clc_SplitPlayerConnect	17
+#define clc_CmdKeyValues		18
+#define clc_FileMD5Check		19		// client is sending a file's MD5 to the server to be verified.
+#define CLC_LASTMSG			19		//	last known client message
 
 #define RES_FATALIFMISSING	(1<<0)   // Disconnect if we can't get this file.
 #define RES_PRELOAD			(1<<1)  // Load on client rather than just reserving name
