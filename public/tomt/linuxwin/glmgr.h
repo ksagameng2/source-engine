@@ -765,6 +765,8 @@ struct TomtTextureSlotCache
 {
 	MTL::Texture *base;
 	MTL::Texture *view;
+	int minMip;
+	int maxMip;
 	bool srgb;
 };
 

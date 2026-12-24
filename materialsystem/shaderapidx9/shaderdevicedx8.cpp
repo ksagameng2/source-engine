@@ -3090,23 +3090,15 @@ bool CShaderDeviceDx8::BuildStaticShader(	bool bVertexShader, void **ppShader, c
 #if defined(_X360) || !defined(DX_TO_GL_ABSTRACTION)
 		Dx9Device()->CreateVertexShader( shaderData, (IDirect3DVertexShader9 **)ppShader );
 #else
-#if defined( TOMT )
-		Dx9Device()->CreateVertexShader( shaderData, shaderSize, (IDirect3DVertexShader9 **)ppShader, pShaderName );
-#else
 		Dx9Device()->CreateVertexShader( shaderData, (IDirect3DVertexShader9 **)ppShader, pShaderName );
-#endif
 #endif
 	}
 	else
 	{
 #if defined(_X360) || !defined(DX_TO_GL_ABSTRACTION)
 		Dx9Device()->CreatePixelShader( shaderData, (IDirect3DPixelShader9 **)ppShader );
-#else	
-#if defined( TOMT )
-		Dx9Device()->CreatePixelShader( shaderData, shaderSize, (IDirect3DPixelShader9 **)ppShader, pShaderName );
 #else
 		Dx9Device()->CreatePixelShader( shaderData, (IDirect3DPixelShader9 **)ppShader, pShaderName );
-#endif
 #endif
 	}
 

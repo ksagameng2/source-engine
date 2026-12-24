@@ -955,6 +955,11 @@ CGLMTex::CGLMTex( GLMContext *ctx, GLMTexLayout *layout, uint levels, const char
 				WriteTexels( &desc, true, (layout->m_key.m_texFlags & kGLMTexRenderable)!=0 );					// write whole slice - but disable data source if it's an RT, as there's no backing
 			}
 		}
+
+		// The zero-fill loop above must not count as uploaded mip levels,
+		// otherwise partial-mip textures (e.g. TEXTUREFLAGS_BORDER) clamp GL_TEXTURE_MAX_LEVEL too high.
+		m_maxActiveMip = -1;
+		m_minActiveMip = 999;
 	}
 	GLMPRINTF(("-A- -**TEXNEW '%-60s' name=%06d  size=%09d  storage=%08x label=%s ", m_layout->m_layoutSummary, m_texName, m_layout->m_storageTotalSize, m_backing, m_debugLabel ? m_debugLabel : "-" ));
 

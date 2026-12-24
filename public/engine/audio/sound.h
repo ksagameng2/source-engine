@@ -54,7 +54,7 @@ private:
 	AudioState_t m_PerUser[ MAX_SPLITSCREEN_CLIENTS ];
 };
 
-void S_Update( CAudioState *pAudioState );
+void S_Update( const CAudioState *pAudioState );
 void S_ExtraUpdate (void);
 void S_ClearBuffer (void);
 void S_BlockSound (void);

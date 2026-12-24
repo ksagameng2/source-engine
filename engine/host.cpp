@@ -459,6 +459,8 @@ enum HostThreadMode
 };
 
 ConVar host_thread_mode( "host_thread_mode", ( IsX360() ) ? "1" : "0", 0, "Run the host in threaded mode, (0 == off, 1 == if multicore, 2 == force)" );
+ConVar host_threaded_sound( "host_threaded_sound", IsPlatformX360() ? "1" : "0", 0, "Run the sound on a thread (independent of mix)" );
+
 extern ConVar threadpool_affinity;
 void OnChangeThreadAffinity( IConVar *var, const char *pOldValue, float flOldValue )
 {

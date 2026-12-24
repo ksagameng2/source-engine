@@ -1558,6 +1558,20 @@ BEGIN_SIMPLE_DATADESC( musicsave_t )
 
 END_DATADESC()
 
+BEGIN_SIMPLE_DATADESC( channelsave )
+
+	DEFINE_ARRAY( soundName, FIELD_CHARACTER, 64 ),
+	DEFINE_FIELD( origin, FIELD_VECTOR ),
+	DEFINE_FIELD( soundLevel, FIELD_INTEGER ),
+	DEFINE_FIELD( soundSource, FIELD_INTEGER ),
+	DEFINE_FIELD( entChannel, FIELD_INTEGER ),
+	DEFINE_FIELD( pitch, FIELD_INTEGER ),
+	DEFINE_FIELD( opStackElapsedTime, FIELD_FLOAT ),
+	DEFINE_FIELD( opStackElapsedStopTime, FIELD_FLOAT ),
+	DEFINE_FIELD( masterVolume, FIELD_SHORT )
+	
+END_DATADESC()
+
 BEGIN_SIMPLE_DATADESC( decallist_t )
 
 	DEFINE_FIELD( position, FIELD_POSITION_VECTOR ),
@@ -1599,16 +1613,16 @@ struct baseclientsections_t
 	int entitysize;
 	int headersize;
 	int decalsize;
-	int musicsize;
+	int channelsize;
 	int symbolsize;
 
 	int decalcount;
-	int	musiccount;
+	int channelcount;
 	int symbolcount;
 
 	int SumBytes()
 	{
-		return entitysize + headersize + decalsize + symbolsize + musicsize;
+		return entitysize + headersize + decalsize + symbolsize + channelsize;
 	}
 };
 
@@ -1618,7 +1632,7 @@ struct clientsections_t : public baseclientsections_t
 	char	*entitydata;
 	char	*headerdata;
 	char	*decaldata;
-	char	*musicdata;
+	char	*channeldata;
 };
 
 int CSaveRestore::LookupRestoreSpotSaveIndex( RestoreLookupTable *table, int save )
@@ -1926,14 +1940,16 @@ void CSaveRestore::RestoreClientState( char const *fileName, bool adjacent )
 		}
 	}
 
-	for ( int i = 0; i < sections.musiccount; i++ )
+	for( int i = 0; i < sections.channelcount; ++i )
 	{
-		musicsave_t song;
+		// Read the saved fields
+		channelsave channel;
+		g_ClientDLL->SaveReadFields( pSaveData, "CHANNELLIST", &channel, NULL, channelsave::m_DataMap.dataDesc, channelsave::m_DataMap.dataNumFields );
 
-		g_ClientDLL->SaveReadFields( pSaveData, "MUSICLIST", &song, NULL, musicsave_t::m_DataMap.dataDesc, musicsave_t::m_DataMap.dataNumFields );
+		// Translate entity index
+		channel.soundSource = LookupRestoreSpotSaveIndex( table, channel.soundSource );
 
-		// Tell sound system to restart the music
-		S_RestartSong( &song );
+		S_RestartChannel( channel );
 	}
 
 	Finish( pSaveData );
@@ -2001,23 +2017,19 @@ bool CSaveRestore::SaveClientState( const char *name )
 
 	sections.decalsize = pSaveData->AccessCurPos() - sections.decaldata;
 
-	sections.musicdata = pSaveData->AccessCurPos();
+	// Ask sound system for channels with save/restore enabled
+	ChannelSaveVector channels;
+	S_GetActiveSaveRestoreChannels( channels );
+	sections.channelcount = channels.Count();
 
-	CUtlVector< musicsave_t >	music;
-
-	// Ask sound system for current music tracks
-	S_GetCurrentlyPlayingMusic( music );
-
-	sections.musiccount = music.Count();
-
-	for ( i = 0; i < sections.musiccount; ++i )
+	sections.channeldata = pSaveData->AccessCurPos();
+	for( i = 0; i < sections.channelcount; ++i )
 	{
-		musicsave_t *song = &music[ i ];
+		channelsave* channel = &channels[i];
 
-		g_ClientDLL->SaveWriteFields( pSaveData, "MUSICLIST", song, NULL, musicsave_t::m_DataMap.dataDesc, musicsave_t::m_DataMap.dataNumFields );
+		g_ClientDLL->SaveWriteFields( pSaveData, "CHANNELLIST", channel, NULL, channelsave::m_DataMap.dataDesc, channelsave::m_DataMap.dataNumFields );
 	}
-
-	sections.musicsize = pSaveData->AccessCurPos() - sections.musicdata;
+	sections.channelsize = pSaveData->AccessCurPos() - sections.channeldata;
 
 	// Write string token table
 	sections.symboldata = pSaveData->AccessCurPos();
@@ -2046,7 +2058,7 @@ bool CSaveRestore::SaveClientState( const char *name )
 						sections.headersize + 
 						sections.entitysize + 
 						sections.decalsize + 
-						sections.musicsize;
+						sections.channelsize;
 
 
 
@@ -2060,7 +2072,7 @@ bool CSaveRestore::SaveClientState( const char *name )
 	buffer.Put( sections.headerdata, sections.headersize );
 	buffer.Put( sections.entitydata, sections.entitysize );
 	buffer.Put( sections.decaldata, sections.decalsize );
-	buffer.Put( sections.musicdata, sections.musicsize );
+	buffer.Put( sections.channeldata, sections.channelsize );
 
 	SaveMsg( "Queue AsyncWrite (%s)\n", name );
 	g_AsyncSaveCallQueue.QueueCall( g_pSaveRestoreFileSystem, &ISaveRestoreFileSystem::AsyncWrite, CUtlEnvelope<const char *>(name), pBuffer, nBytes, true, false, (FSAsyncControl_t *)NULL );

@@ -687,7 +687,7 @@ void CHudPortalCredits::PreparePortalOutroCredits( void )
 	else if ( flVideoRatio < flPhysicalFrameRatio )
 	{
 		int iPlaybackWidth = (float)iTall * aspectRatioInfo.m_flPhysicalToFrameBufferScalar * flVideoRatio;
-		m_iPixelMarginX += iPlaybackWidth/2;
+		m_iPixelMarginX += ( iWidth - iPlaybackWidth ) / 2;
 	}
 
 	// For the credits, stop right before the extra effects on the background movie.

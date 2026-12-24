@@ -42,6 +42,9 @@ static MTL::Buffer *s_sharedVisBuffer = nullptr;
 static std::deque<uint32_t> s_freeVisSlots;
 static std::unordered_map<CGLMQuery *, uint32_t> s_querySlots;
 static std::unordered_map<CGLMQuery *, MTL::CommandBuffer *> s_queryCmdBuffers;
+static CGLMQuery *s_activeVisQuery = nullptr;
+static MTL::Buffer *s_activeVisBuffer = nullptr;
+static NS::UInteger s_activeVisOffset = 0;
 
 static MTL::Buffer *TomtEnsureSharedVisBuffer()
 {
@@ -92,6 +95,18 @@ static void TomtReleaseQueryCmdBuffer( CGLMQuery *query )
 		s_queryCmdBuffers.erase( it );
 	}
 }
+}
+
+void TomtPrepareActiveOcclusionQueryForPass( MTL::RenderPassDescriptor *pass )
+{
+	if ( s_activeVisQuery && s_activeVisBuffer && pass && pass->visibilityResultBuffer() != s_activeVisBuffer )
+		pass->setVisibilityResultBuffer( s_activeVisBuffer );
+}
+
+void TomtReapplyActiveOcclusionQuery( MTL::RenderCommandEncoder *encoder )
+{
+	if ( s_activeVisQuery && s_activeVisBuffer && encoder )
+		encoder->setVisibilityResultMode( MTL::VisibilityResultModeCounting, s_activeVisOffset );
 }
 
 #ifndef _WIN32
@@ -153,6 +168,13 @@ CGLMQuery::CGLMQuery( GLMContext *ctx, GLMQueryParams *params )
 CGLMQuery::~CGLMQuery()
 {
 	GLMPRINTF(("-A-> ~CGLMQuery"));
+
+	if ( s_activeVisQuery == this )
+	{
+		s_activeVisQuery = nullptr;
+		s_activeVisBuffer = nullptr;
+		s_activeVisOffset = 0;
+	}
 
 	TomtReleaseQueryCmdBuffer( this );
 
@@ -222,6 +244,9 @@ void	CGLMQuery::Start( void )		// "start counting"
 
 					if ( visBuffer )
 					{
+						s_activeVisQuery = this;
+						s_activeVisBuffer = visBuffer;
+						s_activeVisOffset = visOffset;
 						if ( pass->visibilityResultBuffer() != visBuffer )
 						{
 							if ( m_ctx->GetCurrentPassEncoder() )
@@ -235,6 +260,9 @@ void	CGLMQuery::Start( void )		// "start counting"
 						}
 						else
 						{
+							s_activeVisQuery = nullptr;
+							s_activeVisBuffer = nullptr;
+							s_activeVisOffset = 0;
 							m_nullQuery = true;
 						}
 					}
@@ -274,6 +302,12 @@ void	CGLMQuery::Stop( void )			// "stop counting"
 			}
 			else
 			{
+				if ( s_activeVisQuery == this )
+				{
+					s_activeVisQuery = nullptr;
+					s_activeVisBuffer = nullptr;
+					s_activeVisOffset = 0;
+				}
 				if ( MTL::RenderCommandEncoder *encoder = m_ctx->GetCurrentPassEncoder() )
 					encoder->setVisibilityResultMode( MTL::VisibilityResultModeDisabled, 0 );
 				if ( MTL::CommandBuffer *cb = g_pMetalRenderer->CommandBuffer() )

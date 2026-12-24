@@ -321,8 +321,6 @@ CBaseModPanel::CBaseModPanel(): BaseClass(0, "CBaseModPanel"),
 
 	m_nStartupFrames = 0;
 
-	// The scheme and button layouts both test this symbol.
-	KeyValuesSystem()->SetKeyValuesExpressionSymbol( "WIN32WIDE", engine->GetScreenAspectRatio() > 1.5f );
 	m_UIScheme = vgui::scheme()->LoadSchemeFromFileEx( 0, "resource/" GAMEUI_BASEMODPANEL_SCHEME ".res", GAMEUI_BASEMODPANEL_SCHEME );
 	SetScheme( m_UIScheme );
 

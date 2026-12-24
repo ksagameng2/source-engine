@@ -14,6 +14,11 @@
 extern ConVar snd_sos_show_operator_init;
 extern ConVar snd_sos_show_operator_shutdown;
 
+BEGIN_DEFINE_LOGGING_CHANNEL( LOG_SND_OPERATORS, "SndOperators", LCF_CONSOLE_ONLY, LS_MESSAGE );
+ADD_LOGGING_CHANNEL_TAG( "SndOperators" );
+ADD_LOGGING_CHANNEL_TAG( "SND" );
+END_DEFINE_LOGGING_CHANNEL();
+
 
 Color OpNameColor( 185, 215, 255, 255 );
 Color OpColor( 185, 185, 255, 255 );

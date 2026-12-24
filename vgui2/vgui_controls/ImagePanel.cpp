@@ -44,6 +44,9 @@ ImagePanel::ImagePanel(Panel *parent, const char *name) : Panel(parent, name)
 	m_DrawColor = Color(255,255,255,255);
 	m_iRotation = ROTATED_UNROTATED;
 
+	m_bFrameImage = false;
+	m_iFrame = 0;
+
 	SetImage( m_pImage );
 
 	REGISTER_COLOR_AS_OVERRIDABLE( m_FillColor, "fillcolor_override" );
@@ -90,21 +93,6 @@ void ImagePanel::SetImage(const char *imageName)
 	m_pszImageName = new char[ len ];
 	Q_strncpy(m_pszImageName, imageName, len );
 	InvalidateLayout(false, true); // force applyschemesettings to run
-
-	if (IsProportional() && m_pImage && !m_bScaleImage)
-	{
-		float scale = 1;
-		int screenW, screenH;
-		surface()->GetScreenSize(screenW, screenH);
-
-		int proW, proH;
-		surface()->GetProportionalBase(proW, proH);
-
-		scale = ((float)(screenH) / (float)(proH));
-
-		m_fScaleAmount = scale;
-		m_bScaleImage = true;
-	}
 }
 
 //-----------------------------------------------------------------------------
@@ -155,6 +143,9 @@ void ImagePanel::PaintBackground()
 		// surface()->DrawSetColor( 255, 255, 255, GetAlpha() );
 		m_pImage->SetColor( GetDrawColor() );
 		m_pImage->SetRotation( m_iRotation );
+
+		if ( m_bFrameImage )
+			m_pImage->SetFrame( m_iFrame );
 		
 		//=============================================================================
 		// HPE_END
@@ -314,6 +305,12 @@ void ImagePanel::ApplySettings(KeyValues *inResourceData)
 	if ( *imageName )
 	{
 		SetImage( imageName );
+	}
+
+	if ( KeyValues *pKeyFrame = inResourceData->FindKey( "frame" ) )
+	{
+		m_iFrame = inResourceData->GetInt( "frame", m_iFrame );
+		m_bFrameImage = true;
 	}
 
 	const char *pszFillColor = inResourceData->GetString("fillcolor", "");
@@ -481,10 +478,11 @@ int ImagePanel::GetNumFrames()
 
 void ImagePanel::SetFrame( int nFrame )
 {
-	if ( !m_pImage )
-	{
-		return;
-	}
+	m_bFrameImage = true;
+	m_iFrame = nFrame;
+}
 
-	return m_pImage->SetFrame( nFrame );
+int ImagePanel::GetFrame() const
+{
+	return m_iFrame;
 }

@@ -560,7 +560,10 @@ FORCEINLINE void GLMContext::FlushDrawStates( uint nStartIndex, uint nEndIndex, 
 			if ( pTex && pTex->m_texName )
 			{
 				extern MTL::Texture *TomtGetTexSRGBView( MTL::Texture *tex, bool wantSRGB );
+				extern MTL::Texture *TomtGetTexView( MTL::Texture *tex, bool wantSRGB, int minMip, int maxMip );
 				const bool wantSRGBTex = ( m_samplers[s].m_samp.m_packed.m_srgb != 0 );
+				const int minMip = pTex->m_minActiveMip;
+				const int maxMip = pTex->m_maxActiveMip;
 				TomtTextureSlotCache &texCache = m_textureSlotCache[s];
 				MTL::Texture *baseTex = pTex->m_texName;
 				if ( logSRGB && tomt_log_srgb.GetInt() >= 2 )
@@ -604,15 +607,18 @@ FORCEINLINE void GLMContext::FlushDrawStates( uint nStartIndex, uint nEndIndex, 
 					}
 				}
 				MTL::Texture *bindTex;
-				if ( texCache.base == baseTex && texCache.srgb == wantSRGBTex && texCache.view )
+				if ( texCache.base == baseTex && texCache.srgb == wantSRGBTex &&
+					 texCache.minMip == minMip && texCache.maxMip == maxMip && texCache.view )
 				{
 					bindTex = texCache.view;
 				}
 				else
 				{
-					bindTex = TomtGetTexSRGBView( baseTex, wantSRGBTex );
+					bindTex = TomtGetTexView( baseTex, wantSRGBTex, minMip, maxMip );
 					texCache.base = baseTex;
 					texCache.srgb = wantSRGBTex;
+					texCache.minMip = minMip;
+					texCache.maxMip = maxMip;
 					texCache.view = bindTex;
 				}
 				if ( m_lastFragmentTextures[s] != bindTex )

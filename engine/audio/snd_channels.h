@@ -16,7 +16,6 @@
 class CSfxTable;
 class CAudioMixer;
 class CSosOperatorStackList;
-typedef int SoundSource;
 typedef int SoundSource_t;
 
 // DO NOT REORDER: indices to fvolume arrays in channel_t 
@@ -37,18 +36,18 @@ typedef int SoundSource_t;
 
 #define CCHANVOLUMES	12
 
+struct gain_t
+{
+	float		ob_gain;		// gain drop if sound source obscured from listener
+	float		ob_gain_target;	// target gain while crossfading between ob_gain & ob_gain_target
+	float		ob_gain_inc;	// crossfade increment
+};
+
 //-----------------------------------------------------------------------------
 // Purpose: Each currently playing wave is stored in a channel
 //-----------------------------------------------------------------------------
 // NOTE: 128bytes.  These are memset to zero at some points.  Do not add virtuals without changing that pattern.
 // UNDONE: now 300 bytes...
-struct gain_t
-{
-	float		ob_gain;
-	float		ob_gain_target;
-	float		ob_gain_inc;
-};
-
 struct channel_t
 {
 	int			guid;			// incremented each time a channel is allocated (to match with channel free in tools, etc.)
@@ -58,8 +57,6 @@ struct channel_t
 	CAudioMixer	*pMixer;		// The sound's instance data for this channel
 	CSosOperatorStackList *m_pStackList;
 	HSOUNDSCRIPTHASH m_nSoundScriptHash;
-	float		m_flSoundLevel;
-	int			skipInitialSamples;
 	
 	// speaker channel volumes, indexed using IFRONT_LEFT to IFRONT_CENTER.
 	// NOTE: never access these fvolume[] elements directly! Use channel helpers in snd_dma.cpp.
@@ -67,9 +64,8 @@ struct channel_t
 	float		fvolume[CCHANVOLUMES];			// 0.0-255.0 current output volumes
 	float		fvolume_target[CCHANVOLUMES];	// 0.0-255.0 target output volumes
 	float		fvolume_inc[CCHANVOLUMES];		// volume increment, per frame, moves volume[i] to vol_target[i] (per spatialization)		
-	uint		nFreeChannelAtSampleTime;
 
-	SoundSource	soundsource;	// see iclientsound.h for description.
+	SoundSource_t	soundsource;	// see iclientsound.h for description.
 	int			entchannel;		// sound channel (CHAN_STREAM, CHAN_VOICE, etc.)
 	int			speakerentity;  // if a sound is being played through a speaker entity (e.g., on a monitor,), this is the
 								//  entity upon which to show the lips moving, if the sound has sentence data
@@ -85,6 +81,8 @@ struct channel_t
 	float		dist_mult;		// distance multiplier (attenuation/clipK)
 
 
+	float		m_flSoundLevel; // storing actual spl to avoid switching back and forth from dist_mult
+
 	float		dspmix;			// 0 - 1.0 proportion of dsp to mix with original sound, based on distance
 	float		dspface;		// -1.0 - 1.0 (1.0 = facing listener)
 	float		distmix;		// 0 - 1.0 proportion based on distance from listner (1.0 - 100% wav right - far)
@@ -93,9 +91,6 @@ struct channel_t
 
 	float		radius;			// Radius of this sound effect (spatialization is different within the radius)
 
-	float		ob_gain;		// gain drop if sound source obscured from listener
-	float		ob_gain_target;	// target gain while crossfading between ob_gain & ob_gain_target
-	float		ob_gain_inc;	// crossfade increment
 	gain_t		gain[MAX_SPLITSCREEN_CLIENTS];
 
 	short		activeIndex;
@@ -105,8 +100,7 @@ struct channel_t
 	char		sample_prev[8];	// last sample(s) in previous input data buffer - space for 2, 16 bit, stereo samples
 
 	int			initialStreamPosition;
-
-	int			special_dsp;
+	int			skipInitialSamples;
 
 	union
 	{
@@ -168,8 +162,6 @@ public:
 	int		m_count;
 	short	m_list[MAX_CHANNELS];
 	bool	m_quashed[MAX_CHANNELS]; // if true, the channel should be advanced, but not mixed, because it's been heuristically suppressed
-
-	CUtlVector< int >	m_nSpecialDSPs;
 
 	bool	m_hasSpeakerChannels : 1;
 	bool	m_hasDryChannels : 1;

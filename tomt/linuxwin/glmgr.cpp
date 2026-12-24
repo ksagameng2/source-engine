@@ -79,7 +79,16 @@ static MTL::PixelFormat TomtSRGBFormatForLinear( MTL::PixelFormat fmt )
 	}
 }
 
+struct TomtMipViewEntry
+{
+	MTL::Texture *view;
+	MTL::PixelFormat fmt;
+	int minMip;
+	int maxMip;
+};
+
 static std::unordered_map<MTL::Texture *, MTL::Texture *> s_texAltSRGBViews;
+static std::unordered_map<MTL::Texture *, TomtMipViewEntry> s_texMipViews;
 
 static MTL::Texture *TomtGetTexSRGBViewImpl( MTL::Texture *tex, bool wantSRGB )
 {
@@ -102,6 +111,55 @@ static MTL::Texture *TomtGetTexSRGBViewImpl( MTL::Texture *tex, bool wantSRGB )
 	return view ? view : tex;
 }
 
+static MTL::Texture *TomtGetTexViewImpl( MTL::Texture *tex, bool wantSRGB, int minMip, int maxMip )
+{
+	if ( !tex )
+		return nullptr;
+
+	const int totalMips = static_cast<int>( tex->mipmapLevelCount() );
+	const bool clampMips = ( totalMips > 1 && maxMip >= 0 && minMip <= maxMip && ( minMip > 0 || ( maxMip + 1 ) < totalMips ) );
+	if ( !clampMips )
+		return TomtGetTexSRGBViewImpl( tex, wantSRGB );
+
+	const int clampedMin = ( minMip < 0 ) ? 0 : ( minMip >= totalMips ? totalMips - 1 : minMip );
+	const int clampedMax = ( maxMip >= totalMips ) ? totalMips - 1 : ( maxMip < clampedMin ? clampedMin : maxMip );
+
+	const MTL::PixelFormat curFmt = tex->pixelFormat();
+	const MTL::PixelFormat altFmt = wantSRGB ? TomtSRGBFormatForLinear( curFmt ) : TomtLinearFormatForSRGB( curFmt );
+	const bool canAltFmt = ( altFmt != MTL::PixelFormatInvalid ) && ( tex->usage() & MTL::TextureUsagePixelFormatView );
+	const MTL::PixelFormat viewFmt = canAltFmt ? altFmt : curFmt;
+
+	auto it = s_texMipViews.find( tex );
+	if ( it != s_texMipViews.end() && it->second.view &&
+		 it->second.fmt == viewFmt && it->second.minMip == clampedMin && it->second.maxMip == clampedMax )
+	{
+		return it->second.view;
+	}
+
+	if ( it != s_texMipViews.end() && it->second.view )
+	{
+		it->second.view->release();
+		s_texMipViews.erase( it );
+	}
+
+	NS::UInteger slices = tex->arrayLength();
+	const MTL::TextureType texType = tex->textureType();
+	if ( texType == MTL::TextureTypeCube || texType == MTL::TextureTypeCubeArray )
+		slices *= 6;
+
+	MTL::Texture *view = tex->newTextureView(
+		viewFmt,
+		texType,
+		NS::Range::Make( static_cast<NS::UInteger>( clampedMin ), static_cast<NS::UInteger>( clampedMax - clampedMin + 1 ) ),
+		NS::Range::Make( 0, slices ) );
+	if ( view )
+	{
+		s_texMipViews.emplace( tex, TomtMipViewEntry{ view, viewFmt, clampedMin, clampedMax } );
+		return view;
+	}
+	return TomtGetTexSRGBViewImpl( tex, wantSRGB );
+}
+
 static void TomtReleaseTexSRGBView( MTL::Texture *tex )
 {
 	if ( !tex )
@@ -113,6 +171,13 @@ static void TomtReleaseTexSRGBView( MTL::Texture *tex )
 			it->second->release();
 		s_texAltSRGBViews.erase( it );
 	}
+	auto mit = s_texMipViews.find( tex );
+	if ( mit != s_texMipViews.end() )
+	{
+		if ( mit->second.view )
+			mit->second.view->release();
+		s_texMipViews.erase( mit );
+	}
 }
 } // namespace
 
@@ -121,7 +186,12 @@ MTL::Texture *TomtGetTexSRGBView( MTL::Texture *tex, bool wantSRGB )
 	return TomtGetTexSRGBViewImpl( tex, wantSRGB );
 }
 
-ConVar tomt_log_srgb( "tomt_log_srgb", "1", 0, "Log sRGB write state and color attachment formats." );
+MTL::Texture *TomtGetTexView( MTL::Texture *tex, bool wantSRGB, int minMip, int maxMip )
+{
+	return TomtGetTexViewImpl( tex, wantSRGB, minMip, maxMip );
+}
+
+ConVar tomt_log_srgb( "tomt_log_srgb", "0", 0, "Log sRGB write state and color attachment formats." );
 #include "glmgr_flush.inl"
 
 #ifdef OSX
@@ -1121,6 +1191,8 @@ MTL::RenderCommandEncoder *GLMContext::BeginRenderPass()
 	}
 
 	const bool appliedClear = TomtRenderPassPlanner::Instance().ApplyPendingClear( pass );
+	extern void TomtPrepareActiveOcclusionQueryForPass( MTL::RenderPassDescriptor *pass );
+	TomtPrepareActiveOcclusionQueryForPass( pass );
 	auto *pool = NS::AutoreleasePool::alloc()->init();
 	MTL::RenderCommandEncoder *encoder = g_pMetalRenderer->CommandBuffer()->renderCommandEncoder( pass );
 	if ( encoder )
@@ -1136,6 +1208,11 @@ MTL::RenderCommandEncoder *GLMContext::BeginRenderPass()
 	m_pCurrentPipeline = nullptr;
 	m_pCurrentDepthStencil = nullptr;
 	ResetEncoderState();
+	if ( m_pCurrentEncoder )
+	{
+		extern void TomtReapplyActiveOcclusionQuery( MTL::RenderCommandEncoder *encoder );
+		TomtReapplyActiveOcclusionQuery( m_pCurrentEncoder );
+	}
 	return m_pCurrentEncoder;
 }
 
@@ -1616,6 +1693,8 @@ ConVar glm_literefresh_capslock( "glm_literefresh_capslock", "0" );
 
 extern ConVar gl_blitmode;
 
+static ConVar tomt_log_perf( "tomt_log_perf", "0", 0, "Log TOMT per-frame performance counters every 60 frames." );
+
 void GLMContext::Present( CGLMTex *tex )
 {
 	++s_blitInvalidationGen;
@@ -1628,7 +1707,7 @@ void GLMContext::Present( CGLMTex *tex )
 	TomtUploadRing::Instance().OnFramePresented();
 	TomtPipelineManager::Instance().OnFramePresented();
 	++m_nCurFrame;
-	if ( ( m_nCurFrame % 60 ) == 0 )
+	if ( tomt_log_perf.GetBool() && ( m_nCurFrame % 60 ) == 0 )
 	{
 		Msg( "TOMT PERF: draws=%u beginPass=%u endPass=%u srgbBreaks=%u clearBreaks=%u blitBreaks=%u fboBreaks=%u qBreaks=%u detBreaks=%u resBreaks=%u presBreaks=%u pipeBinds=%u pipeSkips=%u flushUs=%llu shComp=%u(%lluus) psoComp=%u(%lluus) bufAlloc=%u(%llukB) texUp=%u(%llukB) qWait=%u(%lluus)\n",
 			g_tomtPerf.draws, g_tomtPerf.beginPass, g_tomtPerf.endPass,

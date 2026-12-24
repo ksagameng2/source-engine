@@ -39,3 +39,4 @@ waf3*/
 source-engine.sln
 Payload/
 *.ipa
+*.framework

@@ -78,6 +78,10 @@ extern IBik *bik;
 ConVar snd_sos_show_client_rcv("snd_sos_show_client_rcv", "0");
 ConVar snd_sos_allow_dynamic_chantype( "snd_sos_allow_dynamic_chantype", IsPlatformX360() ? "1" : "1" );
 
+BEGIN_DEFINE_LOGGING_CHANNEL( LOG_SOUND_OPERATOR_SYSTEM, "SoundOperatorSystem", LCF_CONSOLE_ONLY, LS_MESSAGE );
+ADD_LOGGING_CHANNEL_TAG( "SoundOperatorSystem" );
+END_DEFINE_LOGGING_CHANNEL();
+
 
 extern ConVar dsp_spatial;
 extern IPhysicsSurfaceProps	*physprop;
@@ -564,7 +568,7 @@ ConVar snd_mix_async( "snd_mix_async", "0" );
 static ConCommand snd_mixvol("snd_mixvol", MXR_DebugSetMixGroupVolume, "Set named Mixgroup to mix volume.");
 #endif
 
-//extern ConVar host_threaded_sound;
+extern ConVar host_threaded_sound;
 
 // vaudio DLL
 IVAudio *vaudio = NULL;
@@ -6782,7 +6786,7 @@ static int S_StartSound_( StartSoundParams_t& params )
 {
 	VPROF_( "S_StartSound_", 0, VPROF_BUDGETGROUP_OTHER_SOUND, false, BUDGETFLAG_OTHER );	
 
-	/*if ( host_threaded_sound.GetInt() )
+	if ( host_threaded_sound.GetInt() )
 	{
 		// queue the sounds up, drained when viable
 		// this also solves not losing inter-loading sounds from network events
@@ -6802,7 +6806,7 @@ static int S_StartSound_( StartSoundParams_t& params )
 			g_QueuedSounds.PushItem( params );
 			return params.m_nQueuedGUID;
 		}
-	}*/
+	}
 
 	return S_StartSound_Immediate( params );
 }
@@ -7268,7 +7272,7 @@ channel_t *S_FindChannelByScriptHash( HSOUNDSCRIPTHASH nHandle )
 //-----------------------------------------------------------------------------
 void S_StopSoundByGuid( int guid, bool bForceSync )
 {
-	/*if ( host_threaded_sound.GetInt() && !bForceSync )
+	if ( host_threaded_sound.GetInt() && !bForceSync )
 	{
 		// queued sounds, must also queue stops, volume & pitch changes
 		StartSoundParams_t params;
@@ -7276,7 +7280,7 @@ void S_StopSoundByGuid( int guid, bool bForceSync )
 		params.m_nQueuedGUID = guid;
 		g_QueuedSounds.PushItem( params );
 		return;
-	}*/
+	}
 	THREAD_LOCK_SOUND();
 	while ( true )
 	{
@@ -7356,7 +7360,7 @@ bool S_IsSoundStillPlaying( int guid )
 {
 	// sound was submitted after last channel queue went into the mix, won't have a channel yet
 	THREAD_LOCK_SOUND();
-	/*if ( host_threaded_sound.GetBool() )
+	if ( host_threaded_sound.GetBool() )
 	{ 
 		AUTO_LOCK( g_ActiveSoundListMutex );
 		if ( guid > s_nMaxQueuedGUID )
@@ -7372,7 +7376,7 @@ bool S_IsSoundStillPlaying( int guid )
 				return true;
 		}
 		return false;
-	}*/
+	}
 	channel_t *pChannel = S_FindChannelByGuid( guid );
 	return pChannel != NULL ? true : false;
 }
@@ -7384,7 +7388,7 @@ bool S_IsSoundStillPlaying( int guid )
 //-----------------------------------------------------------------------------
 void S_SetVolumeByGuid( int guid, float fvol )
 {
-	/*if ( host_threaded_sound.GetInt() )
+	if ( host_threaded_sound.GetInt() )
 	{
 		// queued sounds, must also queue stops, volume & pitch changes
 		StartSoundParams_t params;
@@ -7393,7 +7397,7 @@ void S_SetVolumeByGuid( int guid, float fvol )
 		params.m_nQueuedGUID = guid;
 		g_QueuedSounds.PushItem( params );
 		return;
-	}*/
+	}
 
 	if ( channel_t *pChannel = S_FindChannelByGuid( guid ) )
 	{
@@ -7434,7 +7438,7 @@ float S_GetElapsedTime( const channel_t * pChannel )
 //-----------------------------------------------------------------------------
 float S_GetElapsedTimeByGuid( int guid )
 {
-	/*if ( host_threaded_sound.GetBool() )
+	if ( host_threaded_sound.GetBool() )
 	{
 		AUTO_LOCK( g_ActiveSoundListMutex );
 		if ( guid < s_nMaxQueuedGUID )
@@ -7451,7 +7455,7 @@ float S_GetElapsedTimeByGuid( int guid )
 		// We did not find the GUID, that's an error condition returning 0.0f.
 		// Or we did not access it yet from the thread sound, in that case the elapsed time of the sound is 0.0f.
 		return 0.0f;
-	}*/
+	}
 
 	THREAD_LOCK_SOUND();
 	channel_t *pChannel = S_FindChannelByGuid( guid );
@@ -7845,7 +7849,7 @@ S_Update
 Called once each time through the main loop
 ============
 */
-void S_Update( CAudioState *pAudioState )
+void S_Update( const CAudioState *pAudioState )
 {
 	VPROF_BUDGET( "S_Update", VPROF_BUDGETGROUP_OTHER_SOUND );
 
@@ -7862,17 +7866,17 @@ void S_Update( CAudioState *pAudioState )
 	g_pSoundOperatorSystem->Update();
 
 	// start queued sounds
-	/*if ( host_threaded_sound.GetInt() )
+	if ( host_threaded_sound.GetInt() )
 	{
 		S_StartQueuedSounds();
-	}*/
+	}
 
 	g_SndMutex.Lock();
-	/*if ( host_threaded_sound.GetInt() )
+	if ( host_threaded_sound.GetInt() )
 	{
 		AUTO_LOCK( g_ActiveSoundListMutex );
 		g_ActiveChannels.CopyActiveSounds( g_ActiveSoundsLastUpdate );
-	}*/
+	}
 
 	g_SndMergeMethod = (ESndMergeMethod)clamp( snd_mergemethod.GetInt(), 0, SND_MERGE_COUNT - 1 );
 

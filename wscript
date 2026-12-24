@@ -3,7 +3,7 @@
 # nillerusr
 
 from __future__ import print_function
-from waflib import Logs, Context, Configure
+from waflib import Logs, Context, Configure, TaskGen
 import sys
 import os
 
@@ -366,6 +366,9 @@ def options(opt):
 	grp.add_option('--sanitize', action = 'store', dest = 'SANITIZE', default = '',
 		help = 'build with sanitizers [default: %default]')
 
+	grp.add_option('--disable-rpath', action = 'store_false', dest = 'ENABLE_RPATH', default = True,
+		help = 'disables rpath, duh!')
+
 	opt.load('compiler_optimizations subproject')
 
 	opt.load('xcompile compiler_cxx compiler_c sdl2 clang_compilation_database strip_on_install_v2 waf_unit_test subproject')
@@ -681,6 +684,17 @@ def configure(conf):
 
 	check_deps( conf )
 
+	if conf.options.ENABLE_RPATH and conf.env.DEST_OS not in ['nswitch', 'psvita', 'ps4']:
+		if conf.env.DEST_OS == 'openbsd':
+			conf.env.RPATH_ST = '-Wl,-z,origin,-rpath,%s'
+			conf.env.DEFAULT_RPATH = '$ORIGIN'
+		elif conf.env.DEST_OS == 'irix':
+			conf.env.DEFAULT_RPATH = '/usr/lib32:/usr/sgug/lib32'
+		elif conf.env.DEST_OS == 'darwin':
+			conf.env.DEFAULT_RPATH = '@loader_path'
+		else:
+			conf.env.DEFAULT_RPATH = '$ORIGIN'
+
 	# indicate if we are packaging for Linux/BSD
 	if conf.env.DEST_OS != 'android' and not conf.env.IOS:
 		conf.env.LIBDIR = conf.env.PREFIX+'/bin/'
@@ -699,6 +713,17 @@ def configure(conf):
 		conf.add_subproject(projects['dedicated'])
 	else:
 		conf.add_subproject(projects['game'])
+
+@TaskGen.feature('cshlib', 'cxxshlib')
+@TaskGen.after_method('apply_link', 'propagate_uselib_vars')
+def darwin_shlib_install_name(self):
+	if self.bld.env.DEST_OS != 'darwin':
+		return
+	link_task = getattr(self, 'link_task', None)
+	if not link_task or not link_task.outputs:
+		return
+	lib_name = link_task.outputs[0].name
+	link_task.env.append_unique('LINKFLAGS', ['-Wl,-install_name,@rpath/' + lib_name])
 
 def build(bld):
 	os.environ["CCACHE_DIR"] = os.path.abspath('.ccache/'+bld.env.COMPILER_CC+'/'+bld.env.DEST_OS+'/'+bld.env.DEST_CPU)

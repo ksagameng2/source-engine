@@ -67,7 +67,8 @@ def build(bld):
 		
 	install_path = bld.env.LIBDIR
 
-	bld.shlib(
+	bld.shlib(		rpath    = bld.env.DEFAULT_RPATH,
+
 		source   = source,
 		target   = PROJECT_NAME,
 		name     = PROJECT_NAME,

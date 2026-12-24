@@ -94,7 +94,8 @@ def build(bld):
 	if 'PORTAL2_PUZZLEMAKER' in defines:
 		defines.remove('PORTAL2_PUZZLEMAKER')
 
-	bld.shlib(
+	bld.shlib(		rpath    = bld.env.DEFAULT_RPATH,
+
 		source   = source,
 		target   = PROJECT_NAME,
 		name     = PROJECT_NAME,

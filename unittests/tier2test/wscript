@@ -25,7 +25,8 @@ def build(bld):
 		libs += ['USER32', 'SHELL32']
 
 	install_path = bld.env.TESTDIR
-	bld.shlib(
+	bld.shlib(		rpath    = bld.env.DEFAULT_RPATH,
+
 		source   = source,
 		target   = PROJECT_NAME,
 		name     = PROJECT_NAME,

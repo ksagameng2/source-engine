@@ -888,7 +888,8 @@ void CScheme::ReloadFontGlyphs()
 			float scaley = fontdata->GetFloat( "scaley", 1.0f );
 
 			// only grow this font if it doesn't have a resolution filter specified
-			if ( ( !fontYResMin && !fontYResMax ) && m_FontAliases[i].m_bProportional )
+			// ALFRED - allow proportional to still take effect for the far end of font selection
+			if ( ( ( !fontYResMin && !fontYResMax ) || fontYResMax > 4000 ) && m_FontAliases[i].m_bProportional )
 			{
 				tall = g_Scheme.GetProportionalScaledValueEx( this, tall );
 				blur = g_Scheme.GetProportionalScaledValueEx( this, blur );

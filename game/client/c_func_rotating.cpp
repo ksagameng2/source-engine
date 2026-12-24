@@ -21,6 +21,8 @@ public:
 
 	C_FuncRotating();
 
+	virtual bool ShouldRegenerateOriginFromCellBits() const { return false; }
+
 private:
 };
 
